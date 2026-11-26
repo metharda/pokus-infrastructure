@@ -18,6 +18,47 @@
       groups of infra or of the active platform; choose other names
     quiet: true
 
+# researchers_removed locks and expires the accounts it names: refuse one of
+# the lab's own accounts there before anything changes.
+- name: Refuse removed researchers named like an account or group of the lab
+  ansible.builtin.assert:
+    that: users_groups_removed_clashes | length == 0
+    fail_msg: >-
+      researchers_removed names {{ users_groups_removed_clashes | join(', ') }}, accounts or
+      groups of infra or of the active platform, which would be locked; remove them from
+      researchers_removed
+    quiet: true
+
+- name: Read the host's accounts before the refusals
+  ansible.builtin.getent:
+    database: passwd
+
+- name: Refuse removed researchers of UID 0
+  ansible.builtin.assert:
+    that: users_groups_removed_uid0 | length == 0
+    fail_msg: >-
+      researchers_removed names {{ users_groups_removed_uid0 | join(', ') }}, of UID 0 (root's),
+      which would be locked; remove them from researchers_removed
+    quiet: true
+
+- name: Refuse removed researchers this run does not list without a usable install record
+  ansible.builtin.assert:
+    that: users_groups_removed_unlisted | length == 0
+    fail_msg: >-
+      researchers_removed names {{ users_groups_removed_unlisted | join(', ') }}, which this run
+      does not list in researchers; the install record is legacy, so it cannot tell which
+      accounts are pinka's; lock any other account by hand (docs/how-to/manage-researchers.md)
+    quiet: true
+
+- name: Refuse removed researchers that are root or existed before pinka
+  ansible.builtin.assert:
+    that: users_groups_removed_preexisting | length == 0
+    fail_msg: >-
+      researchers_removed names {{ users_groups_removed_preexisting | join(', ') }}: root, or
+      accounts the install record lists as existing before pinka, which pinka never changes;
+      remove them from researchers_removed
+    quiet: true
+
 # An account or group with a reserved name that pinka did not create would
 # make it pinka's; refuse before anything changes.
 - name: Refuse accounts and groups of the lab's names that existed before pinka

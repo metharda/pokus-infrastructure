@@ -67,6 +67,15 @@ SECTIONS: dict[str, str] = {
         " /usr/local/libexec /usr/local/share /etc/systemd/system /etc/ssh /etc/sudoers.d"
         " /etc/sysctl.d /etc/modprobe.d /etc/tmpfiles.d /etc/docker -xdev 2>/dev/null; true"
     ),
+    # Debian's packages removed, not purged ("rc"): "<package> <file>" for
+    # each file dpkg still lists for them, their configuration (empty on the
+    # other families).
+    "config_left": (
+        "command -v dpkg-query >/dev/null && dpkg-query -W -f '${db:Status-Abbrev}"
+        " ${binary:Package}\\n' | awk '$1 == \"rc\" {print $2}'"
+        " | while read -r p; do dpkg-query -L \"$p\" 2>/dev/null | grep '^/'"
+        ' | sed "s|^|$p |"; done | sort -u; true'
+    ),
     "settings": (
         "sha256sum /etc/ssh/sshd_config /etc/docker/daemon.json /etc/wsl.conf 2>/dev/null;"
         ' echo "localtime $(readlink /etc/localtime)"'
@@ -221,6 +230,8 @@ class Kept:
         return section == self.section and re.search(self.pattern, line) is not None
 
 
+# Why a configuration file of a package removed without purging is kept.
+CONFIG_LEFT = "kept on purpose: a purge is not checked against the rule"
 # What uninstall leaves on purpose.
 KEPT = (
     Kept("files", r"^/srv/pinka(/|$)", "the lab's data, kept without --purge-data"),
@@ -234,6 +245,8 @@ KEPT = (
         r"^/var/lib/pinka-kept(/|$)",
         "what uninstall copies out of pinka's paths: the backups' key and settings, the records",
     ),
+    # Debian's family: a package not listed in purge_deletes is removed, not purged.
+    Kept("config_left", r".", CONFIG_LEFT),
     Kept(
         "files",
         r"^/var/lib/pinka(/kept-accounts\.json)?$",
@@ -254,6 +267,28 @@ VERSION_CHANGE = (
 # package's; only uninstall's note of what it kept excuses them (kept_account).
 PINKA_NAME = re.compile(r"^(pinka|researcher)")
 UID_MIN = 1000
+
+
+def config_left(
+    section: str,
+    line: str,
+    after: Mapping[str, list[str]],
+    before: Mapping[str, list[str]] | None = None,
+) -> str | None:
+    """Why a new file is kept: a configuration file of a package removed, not purged, or None.
+
+    Only on Debian's family, where a removal keeps the configuration; the
+    ``config_left`` section lists those files (``<package> <file>``) after the
+    uninstall. A package already left so before the install excuses nothing.
+    """
+    if section != "files" or not line.startswith("+"):
+        return None
+    earlier = {entry.split(" ", 1)[0] for entry in (before or {}).get("config_left", [])}
+    for entry in after.get("config_left", []):
+        package, _, path = entry.partition(" ")
+        if path == line[1:] and package not in earlier:
+            return CONFIG_LEFT
+    return None
 
 
 def system_account(section: str, line: str, platforms: Iterable[str]) -> str | None:
@@ -381,6 +416,7 @@ def differences(
                 reason = (
                     system_account(section, line, names)
                     or kept_account(section, line, note)
+                    or config_left(section, line, after, before)
                     or next((k.reason for k in KEPT if k.matches(section, line[1:])), None)
                 )
             if reason:

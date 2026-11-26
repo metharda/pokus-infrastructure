@@ -8,8 +8,10 @@ a temporary root and the commands' answers.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -28,6 +30,7 @@ DEBIAN: dict[str, Any] = {
     "test_remove": ["dpkg", "--dry-run", "--purge"],
     "remove": ["dpkg", "--purge"],
     "remove_keeping_config": ["dpkg", "--remove"],
+    "conffiles": ["dpkg-query", "-W", "-f", "${Conffiles}\n"],
     "purge_deletes": {
         "incus-base": [
             "/var/lib/incus",
@@ -140,9 +143,12 @@ class FakeDpkg:
         installed: set[str],
         scripts: dict[str, dict[str, list[str]]],
         readonly: set[str],
+        conffiles: dict[str, list[str]] | None = None,
     ) -> None:
         self.fake, self.installed, self.scripts, self.readonly = fake, installed, scripts, readonly
+        self.conffiles = conffiles or {}
         fake.answer_with("dpkg-query", call=self.listing)
+        fake.answer_with("dpkg-query", "-W", "-f", "${Conffiles}\n", call=self.conffile_lines)
         fake.answer("dpkg", "--dry-run", rc=0)
         fake.answer_with("dpkg", "--purge", call=self.remove)
         fake.answer_with("dpkg", "--remove", call=self.remove)
@@ -150,6 +156,10 @@ class FakeDpkg:
 
     def listing(self, argv: Sequence[str]) -> tuple[int, str, str]:
         return 0, "".join(f"{n}\t1\n" for n in sorted(self.installed)), ""
+
+    def conffile_lines(self, argv: Sequence[str]) -> tuple[int, str, str]:
+        """dpkg-query's Conffiles field: " <path> <md5>[ obsolete]" per file."""
+        return 0, "".join(f" {line}\n" for line in self.conffiles.get(argv[-1], [])), ""
 
     def remove(self, argv: Sequence[str]) -> tuple[int, str, str]:
         purge = argv[1] == "--purge"
@@ -239,6 +249,21 @@ def plan_of(fake: FakeHost, **overrides: Any) -> dict[str, Any]:
 
 def named(plan: dict[str, Any], kind: str) -> dict[str, dict[str, Any]]:
     return {i["name"]: i for i in plan["items"] if i["kind"] == kind}
+
+
+def home_line(fake: FakeHost, action: str, home: str = "/home/researcher1") -> str:
+    """The follow-up that names researcher1's home, which stays: no command."""
+    owner = (fake.root / home.lstrip("/")).lstat().st_uid
+    look = "uninstall never deletes a home. Look inside it before you remove it by hand"
+    if action == "remove":
+        return (
+            f"The home {home} of the removed account researcher1 stays (owner UID {owner}; the "
+            f"account's UID was 1001): {look}. Until it is gone, an account given UID 1001 "
+            "later owns it."
+        )
+    return (
+        f"The home {home} of researcher1 stays with the locked account (owner UID {owner}): {look}."
+    )
 
 
 def full_install(fake: FakeHost) -> None:
@@ -762,14 +787,20 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan["record"], "legacy")
         self.assertEqual(named(plan, "package"), {})
 
-    def test_purge_data_removes_the_data_and_the_researchers_homes(self) -> None:
+    def test_purge_data_removes_the_data_and_keeps_the_researchers_homes(self) -> None:
         full_install(self.fake)
-        plan = plan_of(self.fake, purge_data=True)
         self.fake.file("var/lib/docker/volumes/x", "")
         plan = plan_of(self.fake, purge_data=True)
         self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "remove")
         self.assertEqual(named(plan, "data")["/var/lib/docker"]["action"], "remove")
-        self.assertTrue(named(plan, "account")["researcher1"]["remove_home"])
+        researcher = named(plan, "account")["researcher1"]
+        self.assertEqual(researcher["action"], "remove")
+        self.assertEqual(researcher["reason"], f"pinka created it; {mod.HOME_STAYS}")
+        self.assertNotIn("remove_home", researcher)
+        # pinka's own account homes go with the lab's data, and say nothing.
+        self.assertEqual(named(plan, "account")["pinka-build"]["reason"], "pinka created it")
+        self.assertEqual(plan["follow_ups"][-1], home_line(self.fake, "remove"))
+        self.assertIn(f"  - {home_line(self.fake, 'remove')}", mod.plan_text(plan))
         self.assertIn("removed (--purge-data)", mod.plan_text(plan))
 
     def test_warnings_for_the_session_and_the_reboot(self) -> None:
@@ -955,6 +986,7 @@ class ApplyTest(unittest.TestCase):
         self.fake.answer_with("dpkg-query", call=listing)
         self.fake.answer_with("dpkg", "--dry-run", "--purge", call=test_remove)
         self.fake.answer_with("dpkg", "--purge", call=remove)
+        self.fake.answer_with("dpkg", "--remove", call=remove)
         self.fake.answer_with("apt-get", "--simulate", "autoremove", call=autoremove)
         answer_the_guard(self.fake)
         results = self.apply("packages")
@@ -997,8 +1029,15 @@ class ApplyTest(unittest.TestCase):
     def test_paths_keep_the_record_to_the_end_and_leave_the_tooling_to_bootstrap(self) -> None:
         results = self.apply("paths")
         self.assertEqual(results["/var/lib/pinka"]["result"], "removed")
-        self.assertEqual(results["/var/lib/pinka/install-record.json"]["result"], "removed")
-        self.assertFalse((self.fake.root / "var/lib/pinka").exists())
+        record = results["/var/lib/pinka/install-record.json"]
+        self.assertEqual(record["result"], "removed")
+        # Without --purge-data the locked kept accounts' homes lie below it: it stays, empty.
+        self.assertEqual(list((self.fake.root / "var/lib/pinka").iterdir()), [])
+        self.assertEqual(
+            record["reason"],
+            f"/var/lib/pinka {mod.RULE_KEEPS}it holds the home of pinka-build "
+            f"(/var/lib/pinka/pinka-build): {mod.HOMES_NEVER}",
+        )
         self.assertFalse((self.fake.root / "etc/pinka").exists())
         self.assertFalse((self.fake.root / "usr/local/bin/restic").is_symlink())
         self.assertEqual(results["/srv/pinka"]["result"], "kept")
@@ -1038,6 +1077,734 @@ SCRIPTS = {
     # A broken script that deletes the research space.
     "jq": {"remove": ["/srv/pinka"]},
 }
+
+
+class KeptHomeTest(unittest.TestCase):
+    """Uninstall never deletes a home or anything in one, --purge-data included."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fake = FakeHost(Path(self._tmp.name))
+        full_install(self.fake)
+        self.fake.file("home/researcher1/work/results.csv", "1,2\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_no_phase_removes_a_home_or_anything_in_it(self) -> None:
+        for answer in ("userdel", "groupdel", "gpasswd"):
+            self.fake.answer(answer, rc=0)
+        removed: list[str] = []
+        real_remove = mod.Host.remove
+
+        def remove(host: mod.Host, name: str) -> None:
+            removed.append(name)
+            real_remove(host, name)
+
+        p = params(self.fake, purge_data=True)
+        mod.run_module(p, run=self.fake.run)
+        with mock.patch.object(mod.Host, "remove", remove):
+            for phase in mod.PHASES:
+                mod.run_module({**p, "state": "apply", "phase": phase}, run=self.fake.run)
+        homes = ["/home/researcher1", "/home/owner1", "/root"]
+        touched = [n for n in removed for h in homes if n == h or n.startswith(f"{h}/")]
+        self.assertEqual(touched, [])
+        self.assertTrue(removed)  # the lab's data went
+        self.assertEqual(
+            (self.fake.root / "home/researcher1/work/results.csv").read_text(), "1,2\n"
+        )
+        self.assertTrue((self.fake.root / "home/researcher1/.profile").exists())
+        userdels = [call for call in self.fake.calls if call[:1] == ["userdel"]]
+        self.assertIn(["userdel", "researcher1"], userdels)
+        self.assertTrue(all(len(call) == 2 for call in userdels), userdels)  # no -r, no -f
+
+    def test_no_follow_up_prints_a_command(self) -> None:
+        # A plain home, a link, a home with a space, a system directory, a shared home.
+        cases = []
+        plan = plan_of(self.fake, purge_data=True)
+        cases.append(plan["follow_ups"][-1])
+        self.assertEqual(plan["follow_ups"][-1], home_line(self.fake, "remove"))
+        shutil.rmtree(self.fake.root / "home/researcher1")
+        (self.fake.root / "home/researcher1").symlink_to(self.fake.root / "srv")
+        cases.append(plan_of(self.fake, purge_data=True)["follow_ups"][-1])
+        (self.fake.root / "home/researcher1").unlink()
+        self.fake.file("home/research one/.profile", "")
+        self.set_home("researcher1", "/home/research one")
+        line = plan_of(self.fake, purge_data=True)["follow_ups"][-1]
+        self.assertEqual(line, home_line(self.fake, "remove", "/home/research one"))
+        cases.append(line)
+        self.set_home("researcher1", "/home")
+        cases.append(plan_of(self.fake, purge_data=True)["follow_ups"][-1])
+        for line in cases:
+            self.assertNotIn("rm ", line)
+            self.assertIn("Look inside it before you remove it by hand", line)
+
+    def test_a_missing_home_or_one_of_pinkas_own_says_nothing(self) -> None:
+        shutil.rmtree(self.fake.root / "home/researcher1")
+        (self.fake.root / "var/lib/pinka/pinka-build").mkdir(parents=True)
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "account")["researcher1"]["reason"], "pinka created it")
+        self.assertEqual(named(plan, "account")["pinka-build"]["reason"], "pinka created it")
+        self.assertFalse(any("/home/researcher1" in f for f in plan["follow_ups"]))
+        self.assertFalse(any("/var/lib/pinka/pinka-build" in f for f in plan["follow_ups"]))
+        # pinka's own account home goes with its state.
+        state = named(plan, "state_dir")["/var/lib/pinka"]
+        self.assertNotIn("/var/lib/pinka/pinka-build", state["keep"])
+
+    def test_no_follow_up_and_no_afterwards_when_nothing_stays(self) -> None:
+        shutil.rmtree(self.fake.root / "home/researcher1")
+        rec_path = self.fake.root / "var/lib/pinka/install-record.json"
+        rec = json.loads(rec_path.read_text())
+        rec["added"]["components"]["tailscale"] = False
+        rec_path.write_text(json.dumps(rec))
+        (self.fake.root / "var/lib/pinka/git/deploy_key.pub").unlink()
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(plan["follow_ups"], [])
+        self.assertNotIn("Afterwards:", mod.plan_text(plan))
+
+    def set_home(self, name: str, home: str) -> None:
+        lines = []
+        for line in (self.fake.root / "etc/passwd").read_text().splitlines():
+            fields = line.split(":")
+            if fields[0] == name:
+                fields[5] = home
+            lines.append(":".join(fields))
+        (self.fake.root / "etc/passwd").write_text("\n".join(lines) + "\n")
+
+    def test_a_data_path_that_holds_a_home_stays(self) -> None:
+        self.fake.file("srv/pinka/users/r1/notes.txt", "x")
+        self.set_home("researcher1", "/srv/pinka/users/r1")
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("it holds the home of researcher1 (/srv/pinka/users/r1)", data["reason"])
+        self.assertIn(f"{mod.RULE_KEEPS}it holds the home", data["reason"])
+        self.assertIn(mod.HOMES_NEVER, data["reason"])
+        self.assertTrue(data["reason"].endswith("so its files' UIDs become free"))
+
+    def test_a_data_path_inside_a_home_stays(self) -> None:
+        self.fake.answer("docker", "info", out="/home/owner1/docker\n")
+        (self.fake.root / "home/owner1/docker").mkdir(parents=True)
+        data = named(plan_of(self.fake, purge_data=True), "data")["/home/owner1/docker"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("it lies inside the home of owner1 (/home/owner1)", data["reason"])
+
+    def test_a_home_linked_into_a_data_path_keeps_that_path(self) -> None:
+        self.fake.file("srv/pinka/users/r1/notes.txt", "x")
+        shutil.rmtree(self.fake.root / "home/researcher1")
+        (self.fake.root / "home/researcher1").symlink_to(self.fake.root / "srv/pinka/users/r1")
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("it holds the home of researcher1 (/home/researcher1)", data["reason"])
+
+    def test_a_home_below_the_state_directory_stays_there(self) -> None:
+        self.fake.file("var/lib/pinka/r1home/notes.txt", "x")
+        self.set_home("researcher1", "/var/lib/pinka/r1home")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertIn("/var/lib/pinka/r1home", named(plan, "state_dir")["/var/lib/pinka"]["keep"])
+        self.assertIn("/var/lib/pinka/r1home", plan["follow_ups"][-1])
+
+    def test_an_account_locked_earlier_has_its_home_named(self) -> None:
+        locked_host(self.fake)
+        plan = plan_of(self.fake)
+        researcher = named(plan, "account")["researcher1"]
+        self.assertEqual(researcher["action"], "keep")
+        self.assertIn(home_line(self.fake, "lock"), plan["follow_ups"])
+
+
+class DeletionRuleTest(unittest.TestCase):
+    """One rule for every path uninstall deletes: no home, nothing across a mount point."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fake = FakeHost(Path(self._tmp.name))
+        full_install(self.fake)
+        self.fake.answer("systemctl", rc=0)
+        for answer in ("groupdel", "gpasswd"):
+            self.fake.answer(answer, rc=0)
+        self.userdel_removes()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def userdel_removes(self) -> None:
+        """userdel as on a host: it removes the account's first line from /etc/passwd."""
+
+        def userdel(argv: Sequence[str]) -> tuple[int, str, str]:
+            passwd = self.fake.root / "etc/passwd"
+            lines = passwd.read_text().splitlines()
+            first = next((n for n, x in enumerate(lines) if x.startswith(f"{argv[-1]}:")), None)
+            if first is None:
+                return 6, "", f"userdel: user '{argv[-1]}' does not exist"
+            del lines[first]
+            passwd.write_text("".join(f"{x}\n" for x in lines))
+            return 0, "", ""
+
+        self.fake.answers = [a for a in self.fake.answers if a[0][:1] != ("userdel",)]
+        self.fake.answer_with("userdel", call=userdel)
+
+    def set_home(self, name: str, home: str) -> None:
+        KeptHomeTest.set_home(self, name, home)  # type: ignore[arg-type]
+
+    def mount(self, *points: str) -> None:
+        # As the kernel writes it: a space in a mount point as \040.
+        lines = [
+            f"{n} 1 0:{n} / {p.replace(' ', chr(92) + '040')} rw - ext4 /dev/vda{n} rw"
+            for n, p in enumerate(points, 22)
+        ]
+        self.fake.file("proc/self/mountinfo", "".join(f"{line}\n" for line in lines))
+
+    def planned(self, **overrides: Any) -> dict[str, Any]:
+        p = params(self.fake, **overrides)
+        mod.run_module(p, run=self.fake.run)
+        return p
+
+    def apply(
+        self, p: dict[str, Any], phase: str, results: Sequence[dict[str, Any]] = ()
+    ) -> dict[str, dict[str, Any]]:
+        args = {**p, "state": "apply", "phase": phase, "results": list(results)}
+        result = mod.run_module(args, run=self.fake.run)
+        return {r["name"]: r for r in result["results"]}
+
+    def accounts_gone(self, p: dict[str, Any]) -> list[dict[str, Any]]:
+        """The accounts phase's results, as the play passes them to the later phases."""
+        args = {**p, "state": "apply", "phase": "accounts"}
+        return list(mod.run_module(args, run=self.fake.run)["results"])
+
+    def plan_file(self) -> Path:
+        return self.fake.root / "run/pinka-uninstall/plan.json"
+
+    def test_every_deletion_goes_through_the_rule(self) -> None:
+        # Only Context.delete and delete_empty_dir delete (and Host's own
+        # primitive they call, and Host.write's temporary file, which it moves
+        # into place); no command removes a path. Every node is visited:
+        # functions, methods, lambdas and module-level code.
+        source = Path(mod.__file__).read_text()
+        allowed = {"Context.delete", "Context.delete_empty_dir", "Host.remove", "Host.write"}
+        deleting = {"remove", "rmdir", "rmtree", "unlink", "removedirs", "move", "truncate"}
+        found: list[str] = []
+
+        def callee(node: ast.Call) -> tuple[str, str, int]:
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                owner = func.value.id if isinstance(func.value, ast.Name) else ""
+                return func.attr, owner, len(node.args)
+            return (func.id if isinstance(func, ast.Name) else ""), "", len(node.args)
+
+        def visit(node: ast.AST, where: tuple[str, ...]) -> None:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                where = (*where, node.name)
+            elif isinstance(node, ast.Lambda):
+                where = (*where, "<lambda>")
+            if isinstance(node, ast.Call):
+                name, owner, args = callee(node)
+                # Path.replace/rename take one argument, os's two; str.replace two or three.
+                moves = name in {"replace", "rename"} and (args == 1 or owner in {"os", "shutil"})
+                if (name in deleting or moves) and ".".join(where) not in allowed:
+                    found.append(f"{'.'.join(where) or '<module>'}:{node.lineno} {name}")
+            for child in ast.iter_child_nodes(node):
+                visit(child, where)
+
+        visit(ast.parse(source), ())
+        self.assertEqual(found, [])
+        for literal in re.findall(r'\["(rm|rmdir|find|shred|unlink|truncate|mv)"', source):
+            self.fail(f"a command deletes outside the rule: {literal}")
+
+    def test_each_kind_of_path_keeps_a_home_it_holds(self) -> None:
+        for path, kind in (
+            ("/etc/pinka", "config"),
+            ("/usr/local/lib/pinka", "path"),
+            ("/opt/pinka", "tooling"),
+            ("/srv/pinka", "data"),
+        ):
+            with self.subTest(path=path):
+                self.fake.file(f"{path.lstrip('/')}/r1/notes.txt", "x")
+                self.set_home("researcher1", f"{path}/r1")
+                it = named(plan_of(self.fake, purge_data=True), kind)[path]
+                self.assertEqual(it["action"], "keep")
+                self.assertIn(f"{mod.RULE_KEEPS}it holds the home of researcher1", it["reason"])
+
+    def test_a_home_written_with_dots_or_slashes_counts(self) -> None:
+        self.fake.file("srv/pinka/users/r1/notes.txt", "x")
+        for written in (
+            "/srv/pinka/users//r1/",
+            "/srv/pinka/models/../users/r1",
+            "//srv/pinka/users/r1",
+        ):
+            with self.subTest(written=written):
+                self.set_home("researcher1", written)
+                data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+                self.assertEqual(data["action"], "keep")
+
+    def test_the_record_and_the_state_entries_keep_a_home(self) -> None:
+        self.set_home("researcher1", "/var/lib/pinka")
+        plan = plan_of(self.fake, purge_data=True)
+        record = named(plan, "record")["/var/lib/pinka/install-record.json"]
+        self.assertEqual(record["action"], "keep")
+        self.assertIn("lies inside the home of researcher1 (/var/lib/pinka)", record["reason"])
+        p = self.planned(purge_data=True)
+        self.apply(p, "paths")
+        self.assertTrue((self.fake.root / "var/lib/pinka/install-record.json").exists())
+
+    def test_a_state_entry_that_becomes_a_home_after_the_plan_stays(self) -> None:
+        self.fake.file("var/lib/pinka/later/notes.txt", "x")
+        p = self.planned(purge_data=True)
+        self.set_home("owner1", "/var/lib/pinka/later")
+        results = self.apply(p, "paths")
+        self.assertIn(
+            f"/var/lib/pinka/later {mod.RULE_KEEPS}it is the home of owner1",
+            results["/var/lib/pinka"]["reason"],
+        )
+        self.assertEqual((self.fake.root / "var/lib/pinka/later/notes.txt").read_text(), "x")
+
+    def test_a_passwd_byte_that_is_not_utf8_still_protects_every_home(self) -> None:
+        self.fake.file("srv/pinka/users/r1/notes.txt", "x")
+        self.set_home("researcher1", "/srv/pinka/users/r1")
+        passwd = self.fake.root / "etc/passwd"
+        passwd.write_bytes(passwd.read_bytes().replace(b"::/home/owner1", b":Jos\xe9:/home/owner1"))
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("the home of researcher1 (/srv/pinka/users/r1)", data["reason"])
+
+    def test_a_hosts_passwd_that_cannot_be_read_keeps_every_path(self) -> None:
+        host = mod.Host(self.fake.run, str(self.fake.root))
+        ctx = mod.Context(host, params(self.fake, purge_data=True))
+        ctx.passwd_homes = None  # as on a host (root /) whose /etc/passwd cannot be read
+        why = mod.deletion_refusal(ctx, "/srv/pinka")
+        self.assertEqual(why, f"the host's accounts ({mod.ACCOUNTS_FILE}) cannot be read")
+        with mock.patch.object(mod.Host, "read_db", return_value=None):
+            self.assertIsNone(
+                mod.Context(mod.Host(self.fake.run, "/"), params(self.fake)).passwd_homes
+            )
+            self.assertEqual(mod.Context(host, params(self.fake)).passwd_homes, [])
+
+    def test_only_a_home_written_as_slash_is_exempt(self) -> None:
+        for written in ("/.", "/..", "///", "//"):
+            with self.subTest(written=written):
+                self.set_home("owner1", written)
+                plan = plan_of(self.fake, purge_data=True)
+                data = named(plan, "data")["/srv/pinka"]
+                self.assertEqual(data["action"], "keep")
+                self.assertIn("lies inside the home of owner1", data["reason"])
+
+    def test_every_home_of_a_repeated_name_counts(self) -> None:
+        self.fake.file("srv/pinka/users/r1/notes.txt", "x")
+        passwd = self.fake.root / "etc/passwd"
+        lines = passwd.read_text().splitlines()
+        first = next(n for n, line in enumerate(lines) if line.startswith("owner1:"))
+        lines.insert(first, "owner1:x:1000:1000::/srv/pinka/users/r1:/bin/bash")
+        passwd.write_text("".join(f"{line}\n" for line in lines))
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("the home of owner1 (/srv/pinka/users/r1)", data["reason"])
+
+    def test_a_service_account_from_before_pinka_is_no_exception(self) -> None:
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        rec_path = self.fake.root / "var/lib/pinka/install-record.json"
+        rec = json.loads(rec_path.read_text())
+        rec.setdefault("preexisting", {}).setdefault("users", []).append("pinka-build")
+        rec_path.write_text(json.dumps(rec))
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "account")["pinka-build"]["action"], "keep")
+        data = named(plan, "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("the home of pinka-build (/srv/pinka/svc)", data["reason"])
+
+    def test_tooling_goes_through_the_rule_only_when_it_existed_before_the_run(self) -> None:
+        self.mount("/", "/opt/pinka/build")
+        tooling = named(plan_of(self.fake, purge_data=True), "tooling")["/opt/pinka"]
+        self.assertEqual(tooling["action"], "keep")
+        p = self.planned(purge_data=True)
+        self.assertEqual(self.apply(p, "paths")["/opt/pinka"]["result"], "kept")
+        # Created by this run: bootstrap's own working directory, outside the rule.
+        tooling = named(plan_of(self.fake, purge_data=True, opt_existed=False), "tooling")
+        self.assertEqual(tooling["/opt/pinka"]["action"], "remove")
+        p = self.planned(purge_data=True, opt_existed=False)
+        self.assertEqual(self.apply(p, "paths")["/opt/pinka"]["result"], "pending")
+
+    def test_a_repository_file_under_a_mount_stays_in_the_plan(self) -> None:
+        self.mount("/", "/etc/apt/keyrings/pinka-docker-deb.asc")
+        plan = plan_of(self.fake, purge_data=True)
+        repo = named(plan, "repo_file")
+        self.assertEqual(repo["/etc/apt/keyrings/pinka-docker-deb.asc"]["action"], "keep")
+        self.assertEqual(
+            repo["/etc/apt/sources.list.d/pinka-docker-deb.sources"]["action"], "remove"
+        )
+
+    def test_a_repeated_service_account_name_is_no_exception(self) -> None:
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        passwd = self.fake.root / "etc/passwd"
+        passwd.write_text(passwd.read_text() + "pinka-build:x:991:991::/srv/pinka/svc:/bin/sh\n")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertFalse(named(plan, "account")["pinka-build"]["exempt_home"])
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "keep")
+        # At apply too, after its account went (as the plan's item says, as if
+        # the plan had been made before the second line was written).
+        p = self.planned(purge_data=True)
+        plan = json.loads(self.plan_file().read_text())
+        for it in plan["items"]:
+            if it["kind"] == "account" and it["name"] == "pinka-build":
+                it["exempt_home"] = True
+            if it["kind"] == "data":
+                it["action"] = "remove"
+        self.plan_file().write_text(json.dumps(plan))
+        results = self.apply(p, "paths", self.accounts_gone(p))
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertIn("the home of pinka-build (/srv/pinka/svc)", results["/srv/pinka"]["reason"])
+        self.assertEqual((self.fake.root / "srv/pinka/svc/notes.txt").read_text(), "x")
+
+    def test_a_service_account_name_written_again_after_its_removal_is_no_exception(
+        self,
+    ) -> None:
+        # The plan let pinka-build's home go with its account; after the accounts
+        # phase an account of that name is written again, once, with its home in
+        # the lab's data: it is not the account this run removed.
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        p = self.planned(purge_data=True)
+        earlier = self.accounts_gone(p)
+        passwd = self.fake.root / "etc/passwd"
+        self.assertNotIn("pinka-build:", passwd.read_text())
+        passwd.write_text(passwd.read_text() + "pinka-build:x:992:992::/srv/pinka/svc:/bin/sh\n")
+        results = self.apply(p, "paths", earlier)
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertIn("the home of pinka-build (/srv/pinka/svc)", results["/srv/pinka"]["reason"])
+        self.assertEqual((self.fake.root / "srv/pinka/svc/notes.txt").read_text(), "x")
+
+    def test_a_service_account_home_that_counts_as_slash_keeps_every_path(self) -> None:
+        for written in ("", "var/lib/x", "/.", "//"):
+            with self.subTest(written=written):
+                self.set_home("pinka-build", written)
+                plan = plan_of(self.fake, purge_data=True)
+                self.assertTrue(named(plan, "account")["pinka-build"]["exempt_home"])
+                data = named(plan, "data")["/srv/pinka"]
+                self.assertEqual(data["action"], "keep")
+                self.assertIn("pinka-build", data["reason"])
+
+    def test_an_empty_or_relative_home_counts_as_slash(self) -> None:
+        for written, word in (("", "empty"), ("home/owner1", "relative (home/owner1)")):
+            with self.subTest(written=written):
+                self.set_home("owner1", written)
+                plan = plan_of(self.fake, purge_data=True)
+                for kind in ("data", "config", "path"):
+                    for it in named(plan, kind).values():
+                        self.assertEqual(it["action"], "keep", it["name"])
+                        self.assertIn(
+                            f"the home of owner1 in /etc/passwd is {word}, which counts as /: "
+                            "fix its entry in /etc/passwd",
+                            it["reason"],
+                        )
+
+    def test_whether_tooling_existed_comes_from_the_plan_at_apply(self) -> None:
+        # The play passes opt_existed to the plan only (tasks/phase.yml does not).
+        self.mount("/", "/opt/pinka/build")
+        for existed, result in ((False, "pending"), (True, "kept")):
+            with self.subTest(existed=existed):
+                p = self.planned(purge_data=True, opt_existed=existed)
+                self.assertIs(json.loads(self.plan_file().read_text())["opt_existed"], existed)
+                play = {k: v for k, v in p.items() if k != "opt_existed"}
+                self.assertEqual(self.apply(play, "paths")["/opt/pinka"]["result"], result)
+
+    def test_the_report_names_what_stays_that_the_plan_let_go(self) -> None:
+        # A service account's home the plan let go stays when its account's
+        # removal failed; the report lists it with the kept homes.
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        p = self.planned(purge_data=True)
+        self.fake.answer("userdel", "pinka-build", rc=8, err="userdel: in use")
+        results = self.accounts_gone(p)
+        results += list(self.apply(p, "paths", results).values())
+        mod.run_module({**p, "state": "report", "results": results}, run=self.fake.run)
+        report = json.loads((self.fake.root / "var/log/pinka-uninstall/r.json").read_text())
+        self.assertIn(
+            "The home /srv/pinka/svc of pinka-build stays with the account, whose removal did "
+            "not happen (the report says why): uninstall never deletes a home. Look inside it "
+            "before you remove it by hand.",
+            report["follow_ups"],
+        )
+        self.assertFalse(any("removed account pinka-build" in f for f in report["follow_ups"]))
+
+    def test_the_report_names_a_removed_accounts_home_that_stayed(self) -> None:
+        # Its account went, but the data holding its home stayed (a mount below it).
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        p = self.planned(purge_data=True)
+        results = self.accounts_gone(p)
+        self.mount("/", "/srv/pinka/models")
+        results += list(self.apply(p, "paths", results).values())
+        mod.run_module({**p, "state": "report", "results": results}, run=self.fake.run)
+        report = json.loads((self.fake.root / "var/log/pinka-uninstall/r.json").read_text())
+        self.assertTrue(
+            any(
+                f.startswith("The home /srv/pinka/svc of the removed account pinka-build stays")
+                for f in report["follow_ups"]
+            )
+        )
+
+    def test_a_drop_in_directory_the_rule_keeps_is_named(self) -> None:
+        # A mount above the file keeps nothing of it (rule (b) looks at and below
+        # a path); the empty .d directory that is the mount point stays, named.
+        self.fake.answer("/usr/sbin/sshd", rc=0)
+        self.fake.answer("visudo", rc=0)
+        p = self.planned(purge_data=True)
+        drop_in = "/etc/systemd/system/nvidia-cdi-refresh.service.d"
+        self.mount("/", drop_in)
+        cdi = self.apply(p, "dropins")[f"{drop_in}/50-pinka.conf"]
+        self.assertEqual(cdi["result"], "removed")
+        self.assertEqual(
+            cdi["reason"],
+            f"{drop_in} {mod.RULE_KEEPS}a mount point lies at it or below it ({drop_in}): "
+            "uninstall never deletes across one",
+        )
+        self.assertTrue((self.fake.root / drop_in.lstrip("/")).is_dir())
+
+    def test_the_report_lists_the_packages_left_with_their_configuration(self) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus", "libfoo"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        self.fake.answer("apt-get", "--simulate", "autoremove", out="Remv libfoo [1]\n")
+        p = self.planned(purge_data=True)
+        results = list(self.apply(p, "packages").values())
+        deps = next(r for r in results if r["kind"] == "dependencies")
+        self.assertIn(f"{mod.DEPENDENCIES_NOT_PURGED}libfoo", deps["reason"])
+        mod.run_module({**p, "state": "report", "results": results}, run=self.fake.run)
+        report = json.loads((self.fake.root / "var/log/pinka-uninstall/r.json").read_text())
+        line = next(f for f in report["follow_ups"] if f.startswith("Removed, not purged"))
+        self.assertIn("containerd.io, docker-ce, incus, jq, libfoo.", line)
+        self.assertNotIn("tailscale", line)
+
+    def test_root_is_a_home_like_any_other(self) -> None:
+        self.fake.file("srv/pinka/root/notes.txt", "x")
+        self.set_home("root", "/srv/pinka/root")
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("the home of root (/srv/pinka/root)", data["reason"])
+
+    def test_only_the_written_home_slash_is_exempt(self) -> None:
+        self.set_home("owner1", "/")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "remove")
+        self.assertEqual(named(plan, "config")["/etc/pinka"]["action"], "remove")
+        # A home that is a link to / is not exempt: it holds everything.
+        (self.fake.root / "home/link").symlink_to(self.fake.root)
+        self.set_home("owner1", "/home/link")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "keep")
+
+    def test_a_service_accounts_home_goes_only_when_its_account_goes(self) -> None:
+        (self.fake.root / "var/lib/pinka/pinka-build").mkdir(parents=True)
+        # A researcher's home in the same place stays, --purge-data included.
+        self.fake.file("var/lib/pinka/r1/notes.txt", "x")
+        self.set_home("researcher1", "/var/lib/pinka/r1")
+        keep = named(plan_of(self.fake, purge_data=True), "state_dir")["/var/lib/pinka"]["keep"]
+        self.assertIn("/var/lib/pinka/r1", keep)
+        self.assertNotIn("/var/lib/pinka/pinka-build", keep)
+        p = self.planned(purge_data=True)
+        self.apply(p, "paths", self.accounts_gone(p))
+        self.assertFalse((self.fake.root / "var/lib/pinka/pinka-build").exists())
+        self.assertEqual((self.fake.root / "var/lib/pinka/r1/notes.txt").read_text(), "x")
+
+    def test_a_service_accounts_home_stays_while_its_account_is_there(self) -> None:
+        # Not yet removed (the paths phase without the accounts phase's results),
+        # or its removal failed: its home is no exception.
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "remove")
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "paths")
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertIn("the home of pinka-build (/srv/pinka/svc)", results["/srv/pinka"]["reason"])
+        self.fake.answer(
+            "userdel", "pinka-build", rc=8, err="userdel: user pinka-build is currently used"
+        )
+        earlier = self.accounts_gone(p)
+        self.assertEqual(
+            next(r for r in earlier if r["name"] == "pinka-build" and r["kind"] == "account")[
+                "result"
+            ],
+            "failed",
+        )
+        results = self.apply(p, "paths", earlier)
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertEqual((self.fake.root / "srv/pinka/svc/notes.txt").read_text(), "x")
+        # Once it went, its home goes with the data.
+        self.userdel_removes()
+        results = self.apply(p, "paths", self.accounts_gone(p))
+        self.assertEqual(results["/srv/pinka"]["result"], "removed")
+
+    def test_a_mount_point_at_or_below_a_path_keeps_it(self) -> None:
+        self.fake.file("srv/pinka/models/m.bin", "x")
+        for point in ("/srv/pinka", "/srv/pinka/models"):
+            with self.subTest(point=point):
+                self.mount("/", point)
+                data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+                self.assertEqual(data["action"], "keep")
+                self.assertIn(f"a mount point lies at it or below it ({point})", data["reason"])
+        # One above it does not.
+        self.mount("/", "/srv")
+        self.assertEqual(
+            named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]["action"], "remove"
+        )
+
+    def test_a_mount_point_with_an_escaped_space_counts(self) -> None:
+        self.mount("/", "/etc/pinka/a\\040b")
+        self.assertEqual(
+            mod.mount_points(mod.Host(self.fake.run, str(self.fake.root))), ["/", "/etc/pinka/a b"]
+        )
+        self.assertEqual(named(plan_of(self.fake), "config")["/etc/pinka"]["action"], "keep")
+
+    def test_the_rule_is_read_again_at_apply(self) -> None:
+        # A mount made after the plan keeps the path; so does a bind mount on a unit's leftovers.
+        p = self.planned(purge_data=True)
+        self.mount("/", "/etc/pinka/bound", "/usr/local/lib/pinka")
+        results = self.apply(p, "paths")
+        self.assertEqual(results["/etc/pinka"]["result"], "kept")
+        self.assertIn(
+            "a mount point lies at it or below it (/etc/pinka/bound)",
+            results["/etc/pinka"]["reason"],
+        )
+        self.assertEqual(results["/usr/local/lib/pinka"]["result"], "kept")
+        self.assertTrue((self.fake.root / "etc/pinka").exists())
+        self.assertFalse((self.fake.root / "srv/pinka").exists())
+
+    def test_a_file_bind_mounted_at_apply_stays(self) -> None:
+        # Drop-ins and the holds file go through the same rule.
+        self.fake.answer("/usr/sbin/sshd", rc=0)
+        self.fake.answer("visudo", rc=0)
+        p = self.planned(purge_data=True)
+        self.mount(
+            "/",
+            "/etc/ssh/sshd_config.d/10-pinka.conf",
+            "/etc/apt/preferences.d/pinka-pins",
+        )
+        dropins = self.apply(p, "dropins")
+        self.assertEqual(dropins["/etc/ssh/sshd_config.d/10-pinka.conf"]["result"], "kept")
+        self.assertIn(mod.RULE_KEEPS, dropins["/etc/ssh/sshd_config.d/10-pinka.conf"]["reason"])
+        self.assertTrue((self.fake.root / "etc/ssh/sshd_config.d/10-pinka.conf").exists())
+        self.assertFalse((self.fake.root / "etc/sudoers.d/90-pinka-admin").exists())
+
+    def test_a_removed_accounts_home_is_kept_after_its_passwd_line_is_gone(self) -> None:
+        p = self.planned(purge_data=True)
+        plan = json.loads(self.plan_file().read_text())
+        for it in plan["items"]:
+            if it["kind"] == "account" and it["name"] == "researcher1":
+                it["home"] = "/etc/pinka/r1"
+        self.plan_file().write_text(json.dumps(plan))
+        self.fake.file("etc/pinka/r1/notes.txt", "x")
+        passwd = self.fake.root / "etc/passwd"
+        passwd.write_text(
+            "".join(
+                f"{line}\n"
+                for line in passwd.read_text().splitlines()
+                if not line.startswith("researcher1:")
+            )
+        )
+        results = self.apply(p, "paths")
+        self.assertEqual(results["/etc/pinka"]["result"], "kept")
+        self.assertIn("the home of researcher1 (/etc/pinka/r1)", results["/etc/pinka"]["reason"])
+        self.assertEqual((self.fake.root / "etc/pinka/r1/notes.txt").read_text(), "x")
+
+    def test_an_unreadable_mount_table_keeps_every_path(self) -> None:
+        host = mod.Host(self.fake.run, "/")
+        with mock.patch.object(mod.Host, "read", return_value=None):
+            self.assertIsNone(mod.mount_points(host))
+        with mock.patch.object(mod, "mount_points", return_value=None):
+            plan = plan_of(self.fake, purge_data=True)
+            p = self.planned(purge_data=True)
+            results = self.apply(p, "paths")
+        for kind in ("data", "config", "path", "tooling"):
+            for it in named(plan, kind).values():
+                self.assertEqual(it["action"], "keep", it["name"])
+                self.assertIn(
+                    f"the host's mount table ({mod.MOUNTINFO}) cannot be read", it["reason"]
+                )
+        self.assertTrue((self.fake.root / "srv/pinka").exists())
+        self.assertNotIn(
+            "removed", {r["result"] for r in results.values() if r["kind"] in mod.DELETES_ITS_NAME}
+        )
+
+    def test_a_purge_that_would_delete_a_path_that_stays_is_a_removal(self) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        self.fake.file("var/lib/tailscale/r1/notes.txt", "x")
+        self.set_home("researcher1", "/var/lib/tailscale/r1")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertIn(
+            "its purge deletes /var/lib/tailscale, which stays: it holds the home",
+            named(plan, "package")["tailscale"]["reason"],
+        )
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "packages")
+        self.assertIn(
+            "removed, not purged: its purge deletes /var/lib/tailscale",
+            results["tailscale"]["reason"],
+        )
+        self.assertEqual(
+            self.fake.ran("dpkg", "--remove"),
+            [["dpkg", "--remove", "containerd.io", "docker-ce", "incus", "jq", "tailscale"]],
+        )
+        self.assertNotIn("tailscale", {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]})
+        self.assertEqual((self.fake.root / "var/lib/tailscale/r1/notes.txt").read_text(), "x")
+
+    def test_a_purge_that_would_delete_a_configuration_file_that_stays_is_a_removal(
+        self,
+    ) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus", "incus-base"}
+        conffiles = {
+            "tailscale": ["/etc/default/tailscaled 0123456789abcdef0123456789abcdef"],
+            "incus-base": ["/etc/incus/a b.conf 0123456789abcdef0123456789abcdef obsolete"],
+        }
+        rec_path = self.fake.root / "var/lib/pinka/install-record.json"
+        rec = json.loads(rec_path.read_text())
+        rec["added"]["packages"].append("incus-base")
+        rec_path.write_text(json.dumps(rec))
+        FakeDpkg(self.fake, installed, SCRIPTS, set(), conffiles)
+        self.mount("/", "/etc/default/tailscaled", "/etc/incus/a b.conf")
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "packages")
+        for name, path in (
+            ("tailscale", "/etc/default/tailscaled"),
+            ("incus-base", "/etc/incus/a b.conf"),
+        ):
+            self.assertIn(
+                f"removed, not purged: its purge deletes its configuration file {path}, which "
+                f"{mod.RULE_KEEPS}a mount point lies at it or below it ({path})",
+                results[name]["reason"],
+            )
+        self.assertEqual(self.fake.ran("dpkg", "--purge"), [])
+        # Without the mounts, both are purged.
+        self.mount("/")
+        FakeDpkg(self.fake, installed | {"tailscale", "incus-base"}, SCRIPTS, set(), conffiles)
+        self.apply(p, "packages")
+        self.assertEqual(
+            [c[2:] for c in self.fake.ran("dpkg", "--purge")], [["incus-base", "tailscale"]]
+        )
+
+    def test_configuration_files_that_cannot_be_read_mean_no_purge(self) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        self.fake.answer("dpkg-query", "-W", "-f", "${Conffiles}\n", rc=1, err="dpkg-query: error")
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "packages")
+        self.assertIn(
+            "its configuration files cannot be read (dpkg-query: error), "
+            "so its purge is not checked",
+            results["tailscale"]["reason"],
+        )
+        self.assertEqual(self.fake.ran("dpkg", "--purge"), [])
+
+    def test_a_purge_across_a_mount_point_is_a_removal(self) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        self.mount("/", "/var/lib/tailscale")
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "packages")
+        self.assertIn(
+            "a mount point lies at it or below it (/var/lib/tailscale)",
+            results["tailscale"]["reason"],
+        )
+        purged = {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]}
+        self.assertNotIn("tailscale", purged)
 
 
 class KeptDataTest(unittest.TestCase):
@@ -1095,17 +1862,32 @@ class KeptDataTest(unittest.TestCase):
             self.assertEqual(results[name]["result"], "removed", name)
         # Removed, not purged: their purge deletes the data and the configuration.
         self.assertIn("removed, not purged", results["tailscale"]["reason"])
-        removed_keeping = [c for c in self.fake.ran("dpkg", "--remove")]
-        self.assertEqual(removed_keeping, [["dpkg", "--remove", "incus-base", "tailscale"]])
-        purged = {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]}
-        self.assertFalse({"tailscale", "incus-base"} & purged)
+        # Every package goes without purging: the listed ones' purge deletes the
+        # kept data, the others' purge is not checked against the deletion rule.
+        self.assertEqual(
+            self.fake.ran("dpkg", "--remove"),
+            [
+                [
+                    "dpkg",
+                    "--remove",
+                    "containerd.io",
+                    "docker-ce",
+                    "incus",
+                    "incus-base",
+                    "jq",
+                    "tailscale",
+                ]
+            ],
+        )
+        self.assertEqual(self.fake.ran("dpkg", "--purge"), [])
+        self.assertIn(mod.NOT_LISTED, results["jq"]["reason"])
         # Tailscale's removal masks tailscaled; uninstall unmasks it.
         self.assertIn(["systemctl", "unmask", "tailscaled.service"], self.fake.calls)
         # The services stop first, the guard is up while packages go, then released.
         calls = self.fake.calls
         stop = calls.index(["systemctl", "stop", *mod.NAMES["component_units"]["docker"]])
         first_mount = next(n for n, c in enumerate(calls) if c[:1] == ["mount"])
-        first_removal = next(n for n, c in enumerate(calls) if c[:2] == ["dpkg", "--purge"])
+        first_removal = next(n for n, c in enumerate(calls) if c[:2] == ["dpkg", "--remove"])
         last_umount = max(n for n, c in enumerate(calls) if c[:1] == ["umount"])
         self.assertLess(stop, first_mount)
         self.assertLess(first_mount, first_removal)
@@ -1134,7 +1916,12 @@ class KeptDataTest(unittest.TestCase):
         self.assertNotIn("the kept data", named(plan, "guard"))
         results = self.apply("packages", purge_data=True)
         self.assertEqual(self.fake.ran("mount"), [])
-        self.assertEqual(self.fake.ran("dpkg", "--remove"), [])
+        # Only the packages whose purge is listed, and checked, are purged.
+        purged = {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]}
+        self.assertEqual(purged, {"incus-base", "tailscale"})
+        removed = {n for c in self.fake.ran("dpkg", "--remove") for n in c[2:]}
+        self.assertEqual(removed, {"containerd.io", "docker-ce", "incus", "jq"})
+        self.assertIn(f"removed, not purged: {mod.NOT_LISTED}", results["docker-ce"]["reason"])
         self.assertEqual(results["tailscale"]["result"], "removed")
         self.assertEqual(self.surviving(), set())
 
@@ -2101,8 +2888,7 @@ class RecordsLastTest(unittest.TestCase):
         plan = plan_of(self.fake, purge_data=True)
         accounts = named(plan, "account")
         self.assertEqual(accounts["researcher1"]["action"], "remove")
-        self.assertEqual(accounts["researcher1"]["reason"], mod.KEPT_EARLIER)
-        self.assertTrue(accounts["researcher1"]["remove_home"])
+        self.assertEqual(accounts["researcher1"]["reason"], f"{mod.KEPT_EARLIER}; {mod.HOME_STAYS}")
         self.assertEqual(accounts["refplat-api"]["action"], "remove")
         self.assertEqual(named(plan, "group")["refplat-db"]["action"], "remove")
         # Docker's group goes only with Docker's data, which stays without
@@ -2145,7 +2931,7 @@ class RecordsLastTest(unittest.TestCase):
         plan = plan_of(self.fake, purge_data=True)
         accounts = named(plan, "account")
         self.assertNotIn("owner1", accounts)
-        self.assertEqual(accounts["researcher1"]["reason"], mod.KEPT_EARLIER)
+        self.assertEqual(accounts["researcher1"]["reason"], f"{mod.KEPT_EARLIER}; {mod.HOME_STAYS}")
         groups = named(plan, "group")
         self.assertNotIn("owner1", groups)
         self.assertEqual(groups["pinka"]["action"], "remove")
@@ -2204,6 +2990,7 @@ class FollowUpTest(unittest.TestCase):
                 "Revoke the platform's read-only deploy key SHA256:examplefingerprint on the Git "
                 "host of git@git.example.com:example-org/refplat.git: uninstall removes its "
                 "private half from this host.",
+                home_line(self.fake, "lock"),
                 mod.KEPT_FOLLOW_UP,
             ],
         )
@@ -2220,11 +3007,10 @@ class FollowUpTest(unittest.TestCase):
         rec_path.write_text(json.dumps(rec))
         (self.fake.root / "var/lib/pinka/git/deploy_key.pub").unlink()
         plan = plan_of(self.fake)
-        self.assertEqual(plan["follow_ups"], [mod.KEPT_FOLLOW_UP])
-        # With --purge-data nothing stays to say anything about.
+        self.assertEqual(plan["follow_ups"], [home_line(self.fake, "lock"), mod.KEPT_FOLLOW_UP])
+        # With --purge-data only the researcher's home stays to say anything about.
         plan = plan_of(self.fake, purge_data=True)
-        self.assertEqual(plan["follow_ups"], [])
-        self.assertNotIn("Afterwards:", mod.plan_text(plan))
+        self.assertEqual(plan["follow_ups"], [home_line(self.fake, "remove")])
 
     def test_the_report_says_whether_to_reboot(self) -> None:
         plan = plan_of(self.fake)

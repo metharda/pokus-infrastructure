@@ -978,6 +978,8 @@ UNINSTALL_REPORT=''
 # removes after the play that runs from it.
 readonly PENDING_ITEM='"result": "pending"'
 readonly PENDING_REASON='bootstrap removes it after the play'
+# The host's mount table (tests point it at a file of their own).
+MOUNTINFO_FILE=/proc/self/mountinfo
 
 # json_field FILE KEY: print a top-level value of a JSON object file, a
 # string as it is and anything else as JSON; nothing when it is missing.
@@ -1147,19 +1149,75 @@ for step in report.get("follow_ups") or []:
 ' "$1"
 }
 
+# mount_keeps DIR: why DIR stays when a mount point lies at it or below it,
+# written or resolved, in the host's mount table (octal escapes decoded), or
+# when the table cannot be read; false when it may go. rm --one-file-system
+# does not skip a bind mount from the same file system, so the table is read
+# first.
+mount_keeps() {
+  local dir=${1%/} real point
+  # The mount table lists real paths: compare the written and the resolved one.
+  real=$(realpath -m -- "$1" 2>/dev/null) || real=$dir
+  if [[ ! -r $MOUNTINFO_FILE ]]; then
+    printf "stays: the host's mount table (%s) cannot be read\n" "$MOUNTINFO_FILE"
+    return 0
+  fi
+  while read -r _ _ _ _ point _; do
+    point=$(printf '%b' "${point//\\/\\0}")
+    if [[ $point == "$dir" || $point == "$dir"/* || $point == "$real" || $point == "$real"/* ]]; then
+      printf 'stays: a mount point lies at it or below it (%s): uninstall never deletes across one\n' "$point"
+      return 0
+    fi
+  done <"$MOUNTINFO_FILE"
+  return 1
+}
+
 # remove_tooling DIR: remove /opt/pinka last, after the play that ran from
-# it, and close the report's pending item with the result.
+# it, and close the report's pending item with the result. When it existed
+# before this run, uninstall's deletion rule decided at apply time: it goes
+# only while the report's item is pending, and stays without a report. When
+# this run created it, it is bootstrap's own working directory. Never across
+# a mount point.
 remove_tooling() {
-  local result=removed reason='removed last, after the play'
-  if ! rm -rf -- "$1"; then
+  local result=removed reason='removed last, after the play' why
+  if "$OPT_EXISTED"; then
+    if [[ ! -f $UNINSTALL_REPORT ]]; then
+      log_warn "$1 stays: there is no uninstall report that lets it go"
+      return 0
+    fi
+    if ! grep -q -- "$PENDING_ITEM" "$UNINSTALL_REPORT"; then
+      log_warn "$1 stays: the uninstall report says why"
+      return 0
+    fi
+  fi
+  if why=$(mount_keeps "$1"); then
+    result=kept
+    reason=$why
+    log_warn "$1 $reason"
+  elif ! rm -rf --one-file-system -- "$1"; then
     result=failed
     reason='could not be removed; the error is in the log'
     log_error "$1 could not be removed; remove it yourself: rm -rf $1"
   fi
   [[ -f $UNINSTALL_REPORT ]] || return 0
+  reason=$(json_escape "$reason")
+  reason=${reason//\\/\\\\}
+  reason=${reason//&/\\&}
+  reason=${reason//|/\\|}
   sed -i -e "s|$PENDING_ITEM|\"result\": \"$result\"|" \
     -e "s|\"reason\": \"$PENDING_REASON\"|\"reason\": \"$reason\"|" \
     -- "$UNINSTALL_REPORT"
+}
+
+# remove_own_tooling DIR: remove an /opt/pinka this run created when no
+# uninstall ran from it (a dry run, nothing to remove); never across a mount.
+remove_own_tooling() {
+  local why
+  if why=$(mount_keeps "$1"); then
+    log_warn "$1 $why"
+    return 0
+  fi
+  rm -rf --one-file-system -- "$1"
 }
 
 # finish_uninstall: from the EXIT trap: with --json, print the report, or the
@@ -1207,7 +1265,7 @@ uninstall_flow() {
   [[ -z $refusal ]] || fail "$EXIT_UNINSTALL_REFUSED" "uninstall refused: $refusal"
   count=$(json_field "$plan" to_remove)
   if "$OPT_DRY_RUN" || [[ $count == 0 ]]; then
-    "$OPT_EXISTED" || rm -rf -- "$PINKA_OPT"
+    "$OPT_EXISTED" || remove_own_tooling "$PINKA_OPT"
     if "$OPT_DRY_RUN"; then
       log_info "dry run: nothing was removed"
     else

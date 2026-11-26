@@ -483,7 +483,7 @@ def test_the_roles_that_manage_kept_accounts_undo_their_lock_first() -> None:
     assert names.index(unlock["name"]) < first_change
     # After the refusals, which stop the run before anything changes.
     refusals = [i for i, n in enumerate(names) if n.startswith("Refuse ")]
-    assert len(refusals) == 2 and max(refusals) < names.index(unlock["name"])
+    assert len(refusals) == 6 and max(refusals) < names.index(unlock["name"])
     render = load_yaml(ROLES / "platform" / "tasks" / "render.yml")
     names = [t["name"] for t in render]
     unlock = next(t for t in render if "pinka_install_record" in t)

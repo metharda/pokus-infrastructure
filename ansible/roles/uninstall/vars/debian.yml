@@ -16,6 +16,9 @@ uninstall_family:
   # Tailscale's tailscale (the same releases); Docker CE, containerd.io,
   # their plugins and the NVIDIA container toolkit delete no data.
   remove_keeping_config: [dpkg, --remove]
+  # What a listed package's purge also deletes: its configuration files
+  # (dpkg-query's Conffiles field), each checked against the deletion rule.
+  conffiles: [dpkg-query, -W, -f, "${Conffiles}\n"]
   purge_deletes:
     incus-base: [/var/lib/incus, /var/cache/incus, /var/log/incus, /var/lib/incus-lxcfs]
     tailscale: [/var/lib/tailscale]

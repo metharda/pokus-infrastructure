@@ -10,6 +10,29 @@ users_groups_taken: >-
      + ((active_platform | default({}, true)).infra_groups | default([], true)) }}
 users_groups_clashes: >-
   {{ researchers | map(attribute='name') | select('in', users_groups_taken) | list }}
+# researchers_removed locks the accounts it names: one of the lab's accounts
+# there (by a slip in host_vars) would lock an account the lab runs on.
+users_groups_removed_clashes: >-
+  {{ researchers_removed | select('in', users_groups_taken) | list }}
+# Nor root, nor an account that existed before pinka (it is never changed),
+# unless the install record knows it as pinka's (a researcher pinka created).
+# Whether the install record can say what is pinka's: present and not legacy.
+users_groups_record_usable: >-
+  {{ pinka_preexisting is defined and not (pinka_record_legacy | default(false) | bool) }}
+# Without it, researchers_removed takes only names this run lists in researchers.
+users_groups_removed_unlisted: >-
+  {{ [] if users_groups_record_usable | bool
+     else researchers_removed | reject('in', researchers | map(attribute='name') | list) | list }}
+# Never an account of UID 0, whatever its name (the host's accounts, read first).
+users_groups_removed_uid0: >-
+  {{ (ansible_facts.getent_passwd | default({})) | dict2items
+     | selectattr('key', 'in', researchers_removed) | selectattr('value.1', 'equalto', '0')
+     | map(attribute='key') | list }}
+users_groups_removed_preexisting: >-
+  {{ researchers_removed
+     | select('in', ['root'] + (users_groups_before_users
+         | reject('in', (pinka_record_added | default({})).accounts | default([])) | list))
+     | list }}
 # What existed before pinka (install record; empty for a legacy record):
 # infra's accounts and groups of those names are refused, pre-existing
 # researcher accounts are kept as they are.
