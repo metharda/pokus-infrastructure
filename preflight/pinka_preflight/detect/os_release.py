@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pinka_preflight.fs import FileSystem
 
 OS_RELEASE_PATHS = ("/etc/os-release", "/usr/lib/os-release")
-_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
+_LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)\Z")
 
 
 @dataclass

@@ -215,7 +215,7 @@ def test_a_model_pinned_without_sizes_is_refused() -> None:
         plan_mod.plan(DEFAULTS, {"vllm_default_deployment": {"model_id": "example-model"}}, lock)
 
 
-def test_host_vars_win_over_group_vars(tmp_path: Path) -> None:
+def test_host_vars_win_over_group_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     host_vars = tmp_path / "ansible" / "inventory" / "host_vars"
     group_vars = tmp_path / "ansible" / "group_vars" / "all"
     host_vars.mkdir(parents=True)
@@ -244,6 +244,19 @@ def test_host_vars_win_over_group_vars(tmp_path: Path) -> None:
         match=r"^vllm_profile 'ada-12gb' is not a serving profile \(vllm/profiles/: ada-12g\)$",
     ):
         plan_mod.machine_plan(Paths(infra=tmp_path), "lab3")
+    # A control character in any host variable, or in the plan from group_vars.
+    (host_vars / "lab4.yml").write_text('node_role: full\nnote: "a\\tb"\n', encoding="utf-8")
+    with pytest.raises(plan_mod.PlanError, match=r"host_vars/note: holds a control character"):
+        plan_mod.machine_plan(Paths(infra=tmp_path), "lab4")
+    # The plan itself, whatever field (one no field check of its own looks at).
+    computed = plan_mod.plan
+
+    def with_newline(*args: Any) -> dict[str, Any]:
+        return {**computed(*args), "future_field": "x\n"}
+
+    monkeypatch.setattr(plan_mod, "plan", with_newline)
+    with pytest.raises(plan_mod.PlanError, match=r"plan/future_field: holds a control character"):
+        plan_mod.machine_plan(Paths(infra=tmp_path), "lab1")
 
 
 def test_the_checkouts_example_machine_needs_a_pinned_model() -> None:
@@ -279,6 +292,22 @@ def test_pinned_files_carry_their_sizes() -> None:
     tree[0] = {"type": "file", "path": "model.safetensors", "lfs": {"oid": "a" * 64}}
     with pytest.raises(models.HubError, match="no size"):
         models.pin_files("example-org/example-model", REVISION, "", get)
+    # What the Hub answers goes into models.lock.yml: no control character
+    # in a path, a sha256 of 64 hex digits, nothing odd in the operator's notes.
+    tree[0] = {"type": "file", "path": "model\n.safetensors", "lfs": {"oid": "a" * 64, "size": 7}}
+    with pytest.raises(
+        models.HubError, match=r"a file's path: holds a control character \(U\+000A at 5\)"
+    ):
+        models.pin_files("example-org/example-model", REVISION, "", get)
+    tree[0] = {
+        "type": "file",
+        "path": "model.safetensors",
+        "lfs": {"oid": "a" * 63 + "\n", "size": 7},
+    }
+    with pytest.raises(models.HubError, match="not 64 hex digits"):
+        models.pin_files("example-org/example-model", REVISION, "", get)
+    with pytest.raises(models.HubError, match=r"models.lock.yml entry/notes: holds a control"):
+        models.lock_entry("m", "example-org/example-model", REVISION, files, {"notes": "a\x1b"})
 
 
 def test_retention_validators() -> None:

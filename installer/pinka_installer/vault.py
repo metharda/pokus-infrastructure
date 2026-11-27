@@ -20,6 +20,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from pinka_installer.answers import PROVIDED, Answers, platform_secret_variable
+from pinka_platform import controlchars
 
 TOKEN_BYTES = 32
 MIN_GRAFANA_ADMIN = 8
@@ -156,7 +157,8 @@ def build(
         The content, the generated names and the shown-once secrets.
 
     Raises:
-        VaultError: If a secret the answers call provided is missing.
+        VaultError: If a secret the answers call provided is missing, or a
+            secret holds a control character.
     """
     data: dict[str, Any] = {k: v for k, v in (existing or {}).items()}
     generated: list[str] = []
@@ -185,6 +187,15 @@ def build(
     elif answers.secrets.hf_token == "provided" and not data.get("vault_hf_token"):  # noqa: S105
         raise VaultError("the answers need a Hugging Face token: set PINKA_SECRET_HF_TOKEN")
     data.setdefault("vault_hf_token", "")
+    # Every secret reaches rendered files: none may hold a control character
+    # (a secret pasted with a tab or an escape, or read from an environment
+    # file with Windows line ends). The problems name the secret, never its value.
+    found = controlchars.problems(data)
+    if found:
+        raise VaultError(
+            "secrets hold control characters (C0, C1 or DEL; a file with Windows "
+            "line ends leaves a carriage return): " + "; ".join(found)
+        )
     ordered = {k: data[k] for k in ORDER if k in data}
     ordered.update({k: v for k, v in data.items() if k not in ordered})
     return Result(ordered, generated, shown_once)

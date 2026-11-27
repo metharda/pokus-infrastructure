@@ -721,7 +721,7 @@ def dpkg_packages(text: str | None) -> list[dict[str, str]]:
     return [packages[key] for key in sorted(packages)]
 
 
-TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+TOML_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 
 def _toml_key(key: str) -> str:
@@ -888,9 +888,9 @@ def vault_keys(
     return sorted(keys)
 
 
-CPUSET_RE = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$")
+CPUSET_RE = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*\Z")
 # Sizes as Incus (1GiB, 512MiB, 2GB) and Docker (24G, 512m) write them.
-SIZE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([KMGT]i?B|[kKmMgGtT]|B)?$")
+SIZE_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)([KMGT]i?B|[kKmMgGtT]|B)?\Z")
 SIZE_FACTORS = {
     "": 1,
     "B": 1,
@@ -1285,7 +1285,7 @@ def subnet(pools: Sequence[Mapping[str, Any]], index: int) -> str:
     raise ValueError(f"{network} has no subnet {index} of size /{pool['size']}")
 
 
-LISTENER_RE = re.compile(r"^(?P<proto>tcp|udp)/(?P<port>[0-9]{1,5})$")
+LISTENER_RE = re.compile(r"^(?P<proto>tcp|udp)/(?P<port>[0-9]{1,5})\Z")
 WILDCARDS = ("0.0.0.0", "::")  # noqa: S104 - addresses read from the host profile
 DOCKER_PROXY = "docker-proxy"
 ACCEPTED_LOGIN_RE = re.compile(

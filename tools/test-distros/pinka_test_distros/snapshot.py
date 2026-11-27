@@ -120,7 +120,7 @@ SETTLE = (
 # Linux's default ip_local_port_range: a listener there has a port picked
 # at random, which a reboot changes.
 EPHEMERAL = range(32768, 61000)
-ADDRESS_PORT = re.compile(r"^(?P<proto>\S+) (?P<address>.*):(?P<port>\d+)$")
+ADDRESS_PORT = re.compile(r"^(?P<proto>\S+) (?P<address>.*):(?P<port>\d+)\Z")
 
 
 def sysctl_keys(defaults: Path = BASE_DEFAULTS) -> list[str]:

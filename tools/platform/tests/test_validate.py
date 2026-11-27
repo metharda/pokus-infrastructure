@@ -471,6 +471,26 @@ INVALID: list[tuple[str, str, Mutation, str]] = [
         _drop_requirement("postgres"),
         "facility-undeclared",
     ),
+    # control characters: any string, whatever its field (a service's command
+    # reaches its unit's ExecStart=)
+    (
+        "newline in a service's command",
+        "refplat",
+        _set("services.0.start", [".venv/bin/refplat-ctl", "a\nExecStartPre=/bin/true"]),
+        "control-character",
+    ),
+    (
+        "escape in a job's command",
+        "refplat",
+        _set("jobs.0.command.1", "-I\x1b"),
+        "control-character",
+    ),
+    (
+        "C1 in a job's command",
+        "refplat",
+        _set("jobs.0.command.0", "python3\x85"),
+        "control-character",
+    ),
 ]
 
 
@@ -705,3 +725,29 @@ def test_summary_marks_dedicated_sockets_and_restricted_access() -> None:
     assert f"socket {service}/{socket}: untrusted-agent  [dedicated to the agent]" in text
     assert f"content {data['content'][0]['name']} (restricted)" in text
     assert yaml.safe_load(dump(data))["name"] == summary["name"]
+
+
+def test_a_control_character_is_refused_in_any_string_keys_included() -> None:
+    data = manifest("refplat")
+    data["services"][0]["config\x07"] = "x"
+    data["services"][1]["name"] = "agent\n"
+    result = validate.validate_text(dump(data), CONTRACT)
+    control = [(p.where, p.message) for p in result.problems if p.code == "control-character"]
+    assert control == [
+        ("services/0/(a key)", "holds a control character (U+0007 at 6)"),
+        ("services/1/name", "holds a control character (U+000A at 5)"),
+    ]
+
+
+def test_a_jobs_command_may_carry_newlines_and_tabs_only() -> None:
+    data = manifest("refplat")
+    assert "\n" in data["jobs"][0]["command"][3]
+    data["jobs"][0]["command"][3] += "\tx = 1\n"
+    assert codes(data) == set()
+    data["jobs"][0]["command"][3] += "\r\n"
+    result = validate.validate_text(dump(data), CONTRACT)
+    assert [(p.code, p.where) for p in result.problems] == [
+        ("control-character", "jobs/0/command/3")
+    ]
+    assert "only newlines and tabs" in result.problems[0].message
+    assert "U+000D" in result.problems[0].message

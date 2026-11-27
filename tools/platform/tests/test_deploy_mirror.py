@@ -73,6 +73,19 @@ def test_branches_and_commits_are_named_by_the_commit(bare: Path, source: Path) 
     assert other_prefix.tag == "cases-v1"
 
 
+def test_a_release_tag_with_a_control_character_is_refused(bare: Path, source: Path) -> None:
+    # git allows C1 characters (bytes 0x80-0x9f) in a ref name; such a tag
+    # is never recorded in the deployment records.
+    git(source, "tag", "allprof-v1.2.4\u009b31m")
+    mirror.fetch(mirror.run_git, bare, str(source), {})
+    with pytest.raises(mirror.SourceError) as raised:
+        mirror.resolve(mirror.run_git, bare, "main", "platform", "allprof-v")
+    assert raised.value.code == "source-tag"
+    assert "\u009b" not in str(raised.value)
+    # A ref of the settings is checked there (REF_RE), and so is every tag.
+    assert mirror.resolve(mirror.run_git, bare, "main", "cases", "cases-v").tag == "cases-v1"
+
+
 def test_the_root_of_the_repository(bare: Path, source: Path) -> None:
     resolved = mirror.resolve(mirror.run_git, bare, "main", "", "")
     assert resolved.tree == git(source, "rev-parse", "HEAD^{tree}")

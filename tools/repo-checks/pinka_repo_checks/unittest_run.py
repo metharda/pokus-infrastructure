@@ -34,7 +34,7 @@ RUN = "py39"
 # The unittest runs: the oldest Python the code supports, and the newest
 # supported distribution's (Ubuntu 26.04's 3.14).
 RUNS = (RUN, "py314")
-FIXTURE_RE = re.compile(r"^(?P<fixture>\w+) \((?P<owner>[\w.]+)\)$")
+FIXTURE_RE = re.compile(r"^(?P<fixture>\w+) \((?P<owner>[\w.]+)\)\Z")
 
 
 def test_id(test: unittest.TestCase, prefix: str) -> str:

@@ -82,7 +82,7 @@ COMMENTS = {
     "observability_loki_retention": "Loki's retention of logs.",
     "observability_tempo_retention": "Tempo's retention of traces (hours).",
 }
-ONCALENDAR_RE = re.compile(r"^\*-\*-\* ([0-2][0-9]):([0-5][0-9]):00$")
+ONCALENDAR_RE = re.compile(r"^\*-\*-\* ([0-2][0-9]):([0-5][0-9]):00\Z")
 
 
 def host_vars(answers: Answers) -> dict[str, Any]:

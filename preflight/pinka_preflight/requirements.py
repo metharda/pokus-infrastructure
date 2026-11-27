@@ -31,7 +31,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from pinka_preflight import schema_check, vram
+from pinka_preflight import controlchars, schema_check, vram
 from pinka_preflight.detect.hardware import DiskInfo, disk_info
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import EXIT_NOT_FOUND, Runner
@@ -579,6 +579,11 @@ def load_plan(
             raise PlanError(f"--plan {path}: must contain a JSON object")
         plan.update(given)
         label = path
+    # Every value of the plan (the file's, the research space given), whatever
+    # field it is, before anything is decided from it.
+    found = controlchars.problems(plan)
+    if found:
+        raise PlanError(f"plan ({label}): " + "; ".join(found))
     with open(PLAN_SCHEMA, encoding="utf-8") as handle:
         schema = json.load(handle)
     errors = schema_check.validate(plan, schema)

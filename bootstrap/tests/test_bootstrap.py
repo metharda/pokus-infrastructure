@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,7 @@ import yaml
 from bashlib import BOOTSTRAP, INFRA, bash, q
 
 FIXTURES = INFRA / "preflight" / "tests" / "fixtures"
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 UNPRIVILEGED = (
     ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"] if os.geteuid() == 0 else []
 )
@@ -125,6 +127,10 @@ def test_help_lists_every_option() -> None:
         (["--machine", "lab1", "--replace-platform", "Old-One"], "invalid platform name"),
         (["--machine", "lab1", "--replace-platform", "x"], "invalid platform name"),
         (["--machine", "lab1", "--restore=yes"], "option --restore takes no value"),
+        (["--machine", "lab1", "--ref", "v1\x7f"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "v1\x85"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "v1\x1b[31m"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "-x"], "invalid --ref"),
         (["--machine", "lab1", "--skip-tags=images,"], "invalid tag list"),
         (["--machine", "lab1", "--inspect-platform", "--check"], "--inspect-platform excludes"),
         (["--machine", "lab1", "--inspect-platform", "--restore"], "--inspect-platform excludes"),
@@ -138,6 +144,13 @@ def test_usage_errors_exit_64(args: list[str], message: str) -> None:
     res = run_unprivileged(["bash", str(BOOTSTRAP / "bootstrap.sh"), *args])
     assert res.returncode == 64
     assert message in res.stderr
+    assert not CONTROL.search(res.stderr.replace("\n", "")), res.stderr  # never echoed
+
+
+def test_a_ref_of_the_ref_characters_is_accepted() -> None:
+    for ref in ("v1.2.3", "main", "release/2026.11", "0" * 40):
+        res = bash(f"parse_args --machine lab1 --ref {ref} && validate_args && echo ok")
+        assert res.stdout.strip() == "ok", (ref, res.stderr)
 
 
 def test_an_option_value_may_follow_an_equals_sign() -> None:

@@ -66,6 +66,15 @@ def test_ci_answers_satisfy_the_schema_and_the_checks(repo: Paths) -> None:
     assert answers_mod.schema_problems(loaded.to_dict()) == []
 
 
+def test_a_control_character_anywhere_in_the_answers_is_refused() -> None:
+    data = full_answers().to_dict()
+    data["machine"]["name"] = "lab1\n"
+    data["extra\x1b"] = 1
+    found = answers_mod.schema_problems(data)
+    assert "machine/name: holds a control character (U+000A at 4)" in found
+    assert "(a key): holds a control character (U+001B at 5)" in found
+
+
 def test_round_trip_through_the_file(repo: Paths, tmp_path: Path) -> None:
     answers = full_answers()
     assert answers_mod.schema_problems(answers.to_dict()) == []

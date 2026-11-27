@@ -3207,7 +3207,7 @@ def strip_blocks(text: str, names: Sequence[str] | None = None) -> str:
     """
     kept, inside = [], False
     for line in text.splitlines(keepends=True):
-        begin = re.match(r"^# BEGIN pinka (.+?)\s*$", line)
+        begin = re.match(r"^# BEGIN pinka (.+?)\s*\Z", line)
         if begin and (names is None or begin.group(1) in names):
             inside = True
         elif inside and re.match(r"^# END pinka ", line):

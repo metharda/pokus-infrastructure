@@ -49,7 +49,7 @@ PY_SOURCES := tools/repo-checks tools/gen tools/lockcheck preflight bootstrap/te
 	  ansible/roles/incus/files ansible/roles/models/files ansible/roles/vllm/files ansible/roles/images/files \
   ansible/roles/lab_session/files ansible/roles/backup/files \
   ansible/roles/platform/files ansible/roles/inference_control/files ansible/roles/gpu_arbiter/files ansible/roles/firewall/files ansible/tests tools/pinka-lab \
-  tools/test-distros installer ansible/callback_plugins tools/platform tests/reference-platform
+  tools/test-distros installer ansible/callback_plugins ansible/action_plugins tools/platform tests/reference-platform
 PLAYBOOKS := ansible/site.yml ansible/check-mode.yml ansible/restore.yml ansible/rotate.yml $(sort $(wildcard images/*/provision.yml)) images/base/agent.yml
 # Pinned Ansible collections for linting (ansible/requirements.yml).
 DEV_COLLECTIONS := .ansible-collections
@@ -171,7 +171,7 @@ lint-python: setup ## ruff, ruff format, mypy --strict
 	  ansible/roles/platform/files ansible/roles/inference_control/files ansible/roles/gpu_arbiter/files \
 	  ansible/roles/firewall/files \
 	  ansible/tests tools/test-distros/pinka_test_distros tools/test-distros/tests \
-	  installer/pinka_installer installer/tests ansible/callback_plugins tools/platform/pinka_platform
+	  installer/pinka_installer installer/tests ansible/callback_plugins ansible/action_plugins tools/platform/pinka_platform
 	@# The reference platform: its two packages and its job script.
 	$(BIN)/mypy tests/reference-platform/src/refplat \
 	  tests/reference-platform/packages/refplat-agent/src/refplat_agent tests/reference-platform/jobs/tune.py

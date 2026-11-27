@@ -54,7 +54,7 @@ from typing import TextIO
 
 SETUP = "setup"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-PYTEST_SUMMARY_RE = re.compile(r"^=+ (?P<body>.+?) in \d+(?:\.\d+)?s(?: \([0-9:]+\))? =+$")
+PYTEST_SUMMARY_RE = re.compile(r"^=+ (?P<body>.+?) in \d+(?:\.\d+)?s(?: \([0-9:]+\))? =+\Z")
 PYTEST_PART_RE = re.compile(
     r"(?P<n>\d+) (?P<kind>passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b"
 )
@@ -63,7 +63,7 @@ ISOLATED_RE = re.compile(  # pinka_repo_checks.isolated.summary
     r"^test-isolated: (?:FAILED: )?(?P<passed>\d+) passed, (?P<failed>\d+) failed, "
     r"(?P<skipped>\d+) skipped, (?P<warnings>\d+) warnings \("
 )
-UNITTEST_RESULT_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<detail>[^)]*)\))?$")
+UNITTEST_RESULT_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<detail>[^)]*)\))?\Z")
 UNITTEST_PART_RE = re.compile(r"(?P<kind>[a-z ]+)=(?P<n>\d+)")
 ANSIBLE_LINT_RE = re.compile(r"\b(?P<n>\d+) warning\(s\)")
 SKIPPED_TEST_PREFIX = "skipped test: "  # pinka_repo_checks.ci_skips.line

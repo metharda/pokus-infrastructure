@@ -35,7 +35,7 @@ PSQL_SCRIPT = (
 KEY_MODE = 0o600
 # The zones the firewall role creates on firewalld hosts (tasks/firewalld.yml).
 FIREWALLD_ZONES = ("pinka-tailnet", "pinka-run")
-SQL_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+SQL_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*\Z")
 PROCESS_RE = re.compile(r'\(\("([^"]+)"')
 PID_RE = re.compile(r"pid=([0-9]+)")
 LOOPBACK_V4 = "127."
@@ -2053,7 +2053,7 @@ DATASET_DIR_MODE = 0o750
 DATASETS_GROUP = "pinka-datasets"
 FORBIDDEN_SPLIT = "test"
 JOB_TMP = "/tmp"  # noqa: S108 - a job container's own tmpfs
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def _arbiter(ctx: Context) -> dict[str, Any]:

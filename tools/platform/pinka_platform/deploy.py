@@ -75,8 +75,8 @@ RETIRED = "retired.json"
 DEPLOYMENTS = "deployments.jsonl"
 CURRENT = "current"
 RECORD_VERSION = 1
-PLATFORM_NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,11}$")
-SQL_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
+PLATFORM_NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,11}\Z")
+SQL_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}\Z")
 # Paths the build sandbox never sees (the "-" makes a missing path harmless).
 BUILD_HIDDEN = (
     "/var/lib/pinka/git",

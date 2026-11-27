@@ -1491,7 +1491,10 @@ def test_required_play_is_the_provider_agnostic_roles() -> None:
     assert len(plays) == 1
     roles = [task["ansible.builtin.import_role"]["name"] for task in plays[0]["tasks"]]
     assert roles == ["platform_facts", *checkmode.REQUIRED_ROLES]
-    assert "ansible_check_mode" in plays[0]["pre_tasks"][0]["ansible.builtin.assert"]["that"]
+    # First the control-character check (it changes nothing), then the
+    # check-mode assertion, before any role.
+    assert plays[0]["pre_tasks"][0]["pinka_input_check"] == {}
+    assert "ansible_check_mode" in plays[0]["pre_tasks"][1]["ansible.builtin.assert"]["that"]
     assert not set(checkmode.REQUIRED_ROLES) & set(checkmode.SOURCED_ROLES)
 
 

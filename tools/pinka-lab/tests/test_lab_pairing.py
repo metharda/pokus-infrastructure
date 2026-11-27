@@ -121,6 +121,29 @@ class PairingTest(unittest.TestCase):
         with self.assertRaisesRegex(pairing.PairingError, "malformed"):
             pairing.accept_lab(self.code, {"node": "x"}, self.inference)
 
+    def test_a_control_character_in_a_peers_message_is_refused(self) -> None:
+        # Python's PEM decoding skips bytes outside base64: the fingerprint
+        # would match, and the character would reach peer.crt.
+        server_sha = pairing.cert_sha256(self.inference.cert_pem)
+        lines = self.lab.cert_pem.split("\n")
+        lines[1] = lines[1][:10] + "\x1b" + lines[1][10:]
+        tampered = "\n".join(lines)
+        self.assertEqual(pairing.cert_sha256(tampered), pairing.cert_sha256(self.lab.cert_pem))
+        sneaky = pairing.Identity("pinka-lab", "production", tampered)
+        hello = pairing.lab_hello(self.code, sneaky, server_sha)
+        with self.assertRaisesRegex(pairing.PairingError, "not one plain PEM block"):
+            pairing.accept_lab(self.code, hello, self.inference)
+        named = pairing.Identity("pinka-lab\x85", "production", self.lab.cert_pem)
+        hello = pairing.lab_hello(self.code, named, server_sha)
+        with self.assertRaisesRegex(pairing.PairingError, "not a host name"):
+            pairing.accept_lab(self.code, hello, self.inference)
+        # The lab side checks the answer the same way.
+        hello = pairing.lab_hello(self.code, self.lab, server_sha)
+        _, answer = pairing.accept_lab(self.code, hello, self.inference)
+        answer["cert"] = self.inference.cert_pem.replace("\n", "\r\n")
+        with self.assertRaisesRegex(pairing.PairingError, "not one plain PEM block"):
+            pairing.accept_inference(self.code, answer, self.lab, server_sha)
+
     def run_server(self, port: int, result: dict[str, Any], **kwargs: Any) -> threading.Thread:
         def target() -> None:
             try:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shlex
 import tempfile
 import unittest
@@ -488,6 +489,23 @@ class SwitchTest(ComputeCase):
                 )
             with self.assertRaisesRegex(reqs.PlanError, "needs inference: auto"):
                 reqs.load_plan(path, DEFAULTS)
+
+    def test_a_control_character_in_any_plan_value_is_refused(self) -> None:
+        # Whatever field it is in (keys too), the research space given included.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "plan.json")
+            for given, problem in (
+                ({"schema_version": 1, "images": ["base\n"]}, "images/0"),
+                ({"schema_version": 1, "unknown\u0085": 1}, "(a key)"),
+            ):
+                with open(path, "w", encoding="utf-8") as handle:
+                    json.dump(given, handle)
+                with self.assertRaisesRegex(
+                    reqs.PlanError, re.escape(problem) + ": holds a control"
+                ):
+                    reqs.load_plan(path, DEFAULTS)
+        with self.assertRaisesRegex(reqs.PlanError, "srv_path: holds a control character"):
+            reqs.load_plan(None, DEFAULTS, "/data/pinka\n")
 
 
 class TrainingCapTest(ComputeCase):

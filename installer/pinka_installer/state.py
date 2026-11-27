@@ -17,6 +17,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from pinka_platform import controlchars
+
 STATE_VERSION = 1
 
 
@@ -80,7 +82,14 @@ def save(state: State, path: Path) -> None:
     Args:
         state: The state.
         path: ``state.json``.
+
+    Raises:
+        ValueError: If an answer holds a control character (C0, C1 or DEL):
+            the state is not written; the answers' check refuses it later.
     """
+    found = controlchars.problems(asdict(state))
+    if found:
+        raise ValueError("; ".join(found))
     state.updated_at = utc_now()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")

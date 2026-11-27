@@ -270,6 +270,18 @@ def test_ssh_keys_are_parsed_and_fingerprinted() -> None:
     assert found[0].line == lines[0]
 
 
+def test_a_control_character_in_a_key_file_is_refused_by_line() -> None:
+    good = public_key()
+    _, errors = validators.parse_ssh_keys(f"{good}\n{good} a\x1bb\n")
+    assert errors == ["line 2: holds a control character (U+001B)"]
+    _, errors = validators.parse_ssh_keys(f"{good}\r\n")
+    assert errors[0].startswith("line 1: holds a control character (U+000D) (a Windows")
+    # Only "\n" separates lines: U+0085 and U+2028 stay inside their line.
+    _, errors = validators.parse_ssh_keys(f"{good} a\x85b\n")
+    assert errors == ["line 1: holds a control character (U+0085)"]
+    assert "\x85" not in errors[0]
+
+
 def test_bad_ssh_keys_are_rejected_with_a_reason() -> None:
     _, errors = validators.parse_ssh_keys(private_key())
     assert errors and "PRIVATE" in errors[0]

@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import re
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -24,6 +25,7 @@ from typing import Any
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
 from pinka_installer import validators, yamlio
+from pinka_platform import controlchars
 
 HUB = "https://huggingface.co"
 TIMEOUT = 30
@@ -46,6 +48,9 @@ LFS_SIZE = ("lfs", "size")
 SIZE = "size"
 
 Getter = Callable[[str, str], bytes]
+
+
+SHA256_RE = re.compile("[0-9a-f]{64}")
 
 
 class HubError(RuntimeError):
@@ -190,7 +195,13 @@ def pin_files(repo: str, revision: str, token: str, get: Getter = hub_get) -> li
             digest = hashlib.sha256(body).hexdigest()
             size = len(body)
         if not isinstance(size, int) or isinstance(size, bool) or size < 0:
-            raise HubError(f"{repo}@{revision}: no size for {path}")
+            raise HubError(f"{repo}@{revision}: no size for {path!r}")
+        # The path and the digest go into models.lock.yml and the play's files.
+        found = controlchars.problems(path, "a file's path")
+        if found:
+            raise HubError(f"{repo}@{revision}: " + "; ".join(found))
+        if not SHA256_RE.fullmatch(digest):
+            raise HubError(f"{repo}@{revision}: {path}: the sha256 is not 64 hex digits")
         files.append(PinnedFile(path, digest, size))
     if not any(f.path.endswith(".safetensors") for f in files):
         raise HubError(f"{repo}@{revision}: no .safetensors weights")
@@ -216,6 +227,9 @@ def lock_entry(
 
     Returns:
         The entry.
+
+    Raises:
+        HubError: If a value holds a control character (C0, C1 or DEL).
     """
     entry: dict[str, Any] = {
         "id": model_id,
@@ -229,6 +243,9 @@ def lock_entry(
         entry["quantization"] = str(meta["quantization"])
     if meta.get("notes"):
         entry["notes"] = str(meta["notes"])
+    found = controlchars.problems(entry, "models.lock.yml entry")
+    if found:
+        raise HubError("; ".join(found))
     return entry
 
 

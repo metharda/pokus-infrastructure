@@ -40,7 +40,7 @@ FACILITY_UNITS = {
     "telemetry": "pinka-observability.service",
     "inference": "pinka-inference.service",
 }
-_PLAIN = re.compile(r"^[A-Za-z0-9_./:=@+,-]+$")
+_PLAIN = re.compile(r"^[A-Za-z0-9_./:=@+,-]+\Z")
 # The fixed part of the hardening baseline.
 BASELINE = (
     ("NoNewPrivileges", "yes"),

@@ -21,19 +21,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pinka_platform import checks
+from pinka_platform import checks, controlchars
 from pinka_platform.problems import Problem
 
 KEYS = frozenset({"repo", "ref", "path", "tag_prefix", "commit", "tree"})
-OBJECT_RE = re.compile(r"^[0-9a-f]{40}$")
+OBJECT_RE = re.compile(r"^[0-9a-f]{40}\Z")
 REQUIRED_KEYS = ("repo", "ref")
-SSH_URL_RE = re.compile(r"^ssh://(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+(?::[0-9]{1,5})?/\S+$")
-SCP_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/\s]\S*$")
-HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/\S+$")
-FILE_RE = re.compile(r"^file:///\S+$")
-REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
-TAG_PREFIX_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._/-]{0,63})?$")
-PACKAGE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
+SSH_URL_RE = re.compile(r"^ssh://(?:[A-Za-z0-9._-]+@)?[A-Za-z0-9.-]+(?::[0-9]{1,5})?/\S+\Z")
+SCP_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/\s]\S*\Z")
+HTTPS_RE = re.compile(r"^https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/\S+\Z")
+FILE_RE = re.compile(r"^file:///\S+\Z")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
+TAG_PREFIX_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._/-]{0,63})?\Z")
+PACKAGE_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
 RELEASE = "platform"
 
 
@@ -168,6 +168,12 @@ def _source(package: str | None, where: str, raw: Any) -> tuple[Source | None, l
     )
 
 
+def _control_problem(line: str) -> Problem:
+    """A ``controlchars`` line as a problem (its path as where; never the value)."""
+    where, marker, rest = line.rpartition(": holds a control character")
+    return Problem("control-character", where, marker.lstrip(": ") + rest)
+
+
 def parse(
     platform: Mapping[str, Any] | None, content: object
 ) -> tuple[Source | None, dict[str, Source], list[Problem]]:
@@ -179,8 +185,16 @@ def parse(
 
     Returns:
         The release's source, the content packages' sources and the problems.
-        Overlapping paths in one repository are problems too.
+        Overlapping paths in one repository are problems too; a control
+        character anywhere in the settings refuses them all.
     """
+    # A setting reaches the mirror's git configuration, the known hosts and
+    # the deployment records: no string, keys included, may hold a control
+    # character (the problems name the path, never the value).
+    settings = {"platform": platform or {}, "content": content if content is not None else {}}
+    controls = [_control_problem(line) for line in controlchars.problems(settings)]
+    if controls:
+        return None, {}, controls
     problems: list[Problem] = []
     release, found = _source(None, RELEASE, platform or {})
     problems += found

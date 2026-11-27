@@ -498,7 +498,7 @@ def _raise(error: OSError) -> None:
 
 
 # What a path in a dataset's or adapter's hash may not hold (as the arbiter).
-_HASH_PATH_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f\\]")
+_HASH_PATH_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\\]")
 
 
 def _hashable_path(relative: str) -> bool:

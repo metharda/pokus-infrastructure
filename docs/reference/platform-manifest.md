@@ -11,7 +11,7 @@ description: Every field of platform-manifest.yaml and the reserved names (contr
 
 # Platform manifest
 
-The manifest every platform release carries at its root as platform-manifest.yaml. Unknown fields are errors. Infra validates it, derives every name it would create and checks the invariants of contract v2 before anything on the host changes. Schema file: `contract/platform-manifest.schema.json` (JSON Schema draft 2020-12). Check a release with [pinka-platform](cli/pinka-platform.md); the profiles are in [Platform privilege profiles](platform-profiles.md).
+The manifest every platform release carries at its root as platform-manifest.yaml. Unknown fields are errors. No string (keys included) may hold a control character (C0, DEL or C1), except the newlines and tabs of a job's command. Infra validates it, derives every name it would create and checks the invariants of contract v2 before anything on the host changes. Schema file: `contract/platform-manifest.schema.json` (JSON Schema draft 2020-12). Check a release with [pinka-platform](cli/pinka-platform.md); the profiles are in [Platform privilege profiles](platform-profiles.md).
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -37,7 +37,7 @@ The manifest every platform release carries at its root as platform-manifest.yam
 | `jobs[].name` | string | yes | Job name: 1-10 lowercase letters and digits, starting with a letter. |
 | `jobs[].profile` | constant `gpu-trainer` | yes | Always gpu-trainer. |
 | `jobs[].image` | string | yes | OCI reference with registry, pinned by @sha256: digest. |
-| `jobs[].command` | array | yes | Command inside the container. |
+| `jobs[].command` | array | yes | Command inside the container, one argument per element (no shell). An argument may carry newlines and tabs (a program passed with -c); no other control character. |
 | `jobs[].inputs` | object | yes | What the job reads. |
 | `jobs[].inputs.base_model` | boolean | no | Mount the base model read-only. |
 | `jobs[].inputs.datasets` | array | no | Dataset kinds mounted read-only. |
@@ -86,7 +86,7 @@ A relative, normalized path inside the release: no leading /, no empty, . or .. 
 
 ### command
 
-A command: the first element is a relative path to a regular file inside the release, the others are its arguments.
+A command: the first element is a relative path to a regular file inside the release, the others are its arguments. No element may hold a control character (it is written into the unit).
 
 ### size
 

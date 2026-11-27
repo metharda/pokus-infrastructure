@@ -18,7 +18,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+from pinka_platform.sources import REF_RE
+
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SIGNER_RE = re.compile(r'Good "git" signature for (\S+) with')
 FETCH_REFSPECS = ("+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*")
 GIT = shutil.which("git") or "/usr/bin/git"
@@ -226,7 +228,18 @@ def resolve(git: Git, mirror: Path, ref: str, path: str, tag_prefix: str) -> Res
         "--sort=-version:refname",
         "--list",
         f"{tag_prefix}*",
-    ).stdout.split()
+    ).stdout.split("\n")
+    tags = [name for name in tags if name]
+    # A tag is recorded in the deployment records: one with a character a
+    # ref of the settings may not hold (git allows C1 characters, for
+    # example) is refused, never recorded; the message does not show it.
+    odd = [name for name in tags if not REF_RE.match(name)]
+    if odd:
+        raise SourceError(
+            "source-tag",
+            f"commit {commit} carries {len(odd)} release tag(s) with characters a tag may "
+            "not hold here (only letters, digits and . _ / -); remove or rename them",
+        )
     tag = ref if ref in tags else (tags[0] if tags else None)
     name = ref if ref in tags else commit
     return Resolved(commit, tree.stdout.strip(), tag, name)

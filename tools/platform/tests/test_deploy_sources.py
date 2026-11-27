@@ -135,3 +135,22 @@ def test_file_repositories_must_be_safe(tmp_path: Path) -> None:
     assert "not a directory" in str(sources.file_repo_problem(f"file://{tmp_path}/file", uid))
     if uid != 0:
         assert "not owned by root" in str(sources.file_repo_problem(url, 0))
+
+
+@pytest.mark.parametrize(
+    ("platform", "content", "where"),
+    [
+        ({**GOOD, "repo": GOOD["repo"] + "\x1b"}, None, "platform/repo"),
+        ({**GOOD, "path": "plat\x9bform"}, None, "platform/path"),
+        ({**GOOD, "tag_prefix": "v\x7f"}, None, "platform/tag_prefix"),
+        (GOOD, {"cases": {**GOOD, "ref": "main\n"}}, "content/cases/ref"),
+        (GOOD, {"cases\t": GOOD}, "content/(a key)"),
+    ],
+)
+def test_a_control_character_in_the_settings_refuses_them_all(
+    platform: Any, content: Any, where: str
+) -> None:
+    release, packages, problems = sources.parse(platform, content)
+    assert release is None and packages == {}
+    assert [(p.code, p.where) for p in problems] == [("control-character", where)]
+    assert problems[0].message.startswith("holds a control character (U+")

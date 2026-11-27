@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pinka_platform import checks, names, release, schema
+from pinka_platform import checks, controlchars, names, release, schema
 from pinka_platform.contract import Contract, size_bytes
 from pinka_platform.loader import MANIFEST_NAME, load_file, load_text
 from pinka_platform.problems import ManifestError, Problem
@@ -34,10 +34,13 @@ class Result:
 def check_manifest(
     manifest: dict[str, Any], contract: Contract, host: names.HostFacts | None = None
 ) -> list[Problem]:
-    """Check a parsed manifest: schema, invariants, derived names.
+    """Check a parsed manifest: control characters, schema, invariants, derived names.
 
-    The invariant and name checks run only on a manifest that passed the
-    schema, since they rely on its shape.
+    No string of the manifest (keys included) may hold a control character
+    (C0, C1 or DEL), whatever field it is: its values reach rendered files
+    (units, the principals and endpoints files). The invariant and name
+    checks run only on a manifest that passed the schema, since they rely
+    on its shape.
 
     Args:
         manifest: The parsed manifest.
@@ -48,6 +51,11 @@ def check_manifest(
         Problems.
     """
     found = [
+        _control_problem(line)
+        for line in controlchars.problems(manifest, exempt=_job_commands(manifest))
+    ]
+    found += _job_command_problems(manifest)
+    found += [
         Problem("schema", where or "manifest", message)
         for where, message in schema.errors(manifest, contract.schema)
     ]
@@ -58,6 +66,48 @@ def check_manifest(
         names.derive(manifest, contract), names.derived_paths(manifest), contract, host
     )
     return found
+
+
+# The one exception to the control-character rule: a job's command may carry
+# newlines and tabs (a program passed with ``python3 -c``, as the reference
+# platform's jobs do). It is written JSON-escaped into the arbiter's file and
+# passed as one argument each to the job's container, never as a line of a
+# unit; every other control character is refused there too (its own check).
+JOB_COMMAND_ALLOWED = frozenset("\n\t")
+
+
+def _job_commands(manifest: Mapping[str, Any]) -> list[str]:
+    jobs = manifest.get("jobs")
+    return [f"jobs/{i}/command" for i in range(len(jobs))] if isinstance(jobs, list) else []
+
+
+def _job_command_problems(manifest: Mapping[str, Any]) -> list[Problem]:
+    found = []
+    for where in _job_commands(manifest):
+        job = manifest["jobs"][int(where.split("/")[1])]
+        command = job.get("command") if isinstance(job, Mapping) else None
+        values = command if isinstance(command, list) else [command]
+        for index, value in enumerate(values):
+            if not isinstance(value, str):
+                continue  # the schema refuses it
+            for position, char in enumerate(value):
+                if controlchars.CONTROL.match(char) and char not in JOB_COMMAND_ALLOWED:
+                    found.append(
+                        Problem(
+                            "control-character",
+                            f"{where}/{index}",
+                            f"holds a control character (U+{ord(char):04X} at {position}); "
+                            "a job's command may carry only newlines and tabs",
+                        )
+                    )
+                    break
+    return found
+
+
+def _control_problem(line: str) -> Problem:
+    """A ``controlchars`` line as a problem (its path as where; never the value)."""
+    where, marker, rest = line.rpartition(": holds a control character")
+    return Problem("control-character", where or "manifest", marker.lstrip(": ") + rest)
 
 
 def validate_text(text: str, contract: Contract, host: names.HostFacts | None = None) -> Result:

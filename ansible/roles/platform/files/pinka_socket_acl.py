@@ -37,7 +37,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 PATH_RE = re.compile(
-    r"^/run/pinka/platform/[a-z][a-z0-9]{0,9}/[a-z]([a-z0-9-]{0,14}[a-z0-9])?\.sock$"
+    r"^/run/pinka/platform/[a-z][a-z0-9]{0,9}/[a-z]([a-z0-9-]{0,14}[a-z0-9])?\.sock\Z"
 )
 HUMAN_GROUPS = ("pinka", "pinka-admin")
 FALLBACK_MODE = 0o666

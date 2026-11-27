@@ -205,6 +205,11 @@ class InstallerApp(App[int]):
         saved.answers = self.ctx.wizard.resume_data()
         try:
             state.save(saved, path)
+        except ValueError as exc:
+            self.notify(
+                f"not saved for a resume: an answer holds a control character ({exc})",
+                severity="warning",
+            )
         except OSError as exc:
             if not self._state_warned:
                 self._state_warned = True

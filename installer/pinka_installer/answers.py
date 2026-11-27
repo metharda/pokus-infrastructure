@@ -23,6 +23,7 @@ import jsonschema
 from ruamel.yaml import YAML
 
 from pinka_installer import validators, yamlio
+from pinka_platform import controlchars
 from pinka_platform.schema import end_anchored
 
 SCHEMA_VERSION = 1
@@ -556,7 +557,8 @@ def schema_problems(data: object) -> list[str]:
         One ``path: message`` per violation.
     """
     validator = Validator(schema())
-    found = []
+    # Every string of the file, keys included, whatever field it is.
+    found = controlchars.problems(data)
     for error in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
         where = "/".join(str(p) for p in error.absolute_path) or "(top)"
         found.append(f"{where}: {error.message}")

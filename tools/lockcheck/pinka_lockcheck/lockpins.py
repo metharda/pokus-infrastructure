@@ -103,7 +103,7 @@ APT_ARCHES = checks.APT_ARCHES
 DCGM_IMAGE = "nvcr.io/nvidia/k8s/dcgm-exporter"
 DCGM_VERSIONS = "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/{tag}/hack/versions.env"
 # Release tags of the exporter since 4.8.4 are its own version only.
-DCGM_TAG_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+DCGM_TAG_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
 IMAGE_REMOTES = {"images": "https://images.linuxcontainers.org"}
 SIMPLESTREAMS = "/streams/v1/images.json"
 # The fingerprint field and the root file system of each image type.
@@ -528,7 +528,7 @@ def pin_dcgm(network: Network) -> ImagePin:
         raise PinError(f"{versions_url} names EXPORTER_VERSION {env.get('EXPORTER_VERSION')}")
     headers, manifest = network.registry_json(DCGM_IMAGE, f"manifests/{tag}")
     digest = str(headers.get("docker-content-digest") or "")
-    if not re.match(r"^sha256:[0-9a-f]{64}$", digest):
+    if not re.match(r"^sha256:[0-9a-f]{64}\Z", digest):
         raise PinError(f"{DCGM_IMAGE}:{tag}: no digest in the registry's answer")
     platforms = sorted(
         {

@@ -36,7 +36,7 @@ DOC_TOOLING = frozenset(
 # Tests: test files, fixtures, conftest files and test helpers wherever they
 # are, and what runs them (the isolated workflow's inputs and more).
 TEST_TOOLING = frozenset({"pyproject.toml", "uv.lock", "Makefile"})
-TEST_NAME_RE = re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$")
+TEST_NAME_RE = re.compile(r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py\Z")
 # Either: the gate's own tooling.
 CHECKS_DIRS = ("tools/repo-checks/",)
 NO_COMMIT = "0" * 40
