@@ -72,6 +72,17 @@ never deleted: a researcher who leaves is locked and their files are kept.
 
     `<machine>` is the name of this lab host's host_vars file.
 
+    On a host an earlier uninstall removed accounts from (with
+    `--purge-data`), `/var/lib/pinka-kept/removed-accounts.json` names their
+    UIDs and GIDs. A new researcher and their primary group then get the next
+    free UID and GID above every one in it (and at least 1000), and so do the
+    groups `pinka` and `pinka-admin` when bootstrap creates them. A new
+    researcher whose name is already a group's is refused (its primary group
+    could not get such a GID): remove or rename that group first (also when
+    an earlier, interrupted bootstrap created it). The record
+    must be root's own, writable by root only and well formed, or bootstrap
+    stops before it changes anything.
+
 ## Rotate a researcher's SSH key
 
 `sudo pinka user keys <name> --key-file <key-file>` replaces the key file

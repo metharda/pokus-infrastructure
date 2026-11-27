@@ -204,8 +204,20 @@ def test_the_kept_copies_are_where_the_roles_write() -> None:
     assert not NAMES["keep_dir"].startswith(NAMES["state_dir"] + "/")
     # The README's commands name the copies they use.
     readme = mod.KEEP_README.format(
-        when="x", copies="", keep=NAMES["keep_dir"], parent="/var/lib", name="pinka-kept"
+        when="x",
+        copies="",
+        keep=NAMES["keep_dir"],
+        parent="/var/lib",
+        name="pinka-kept",
+        deletion=mod.keep_deletion(NAMES["keep_dir"]),
+        record_note="",
     )
+    # The record of removed accounts is below the keep directory, where
+    # users_groups reads it, and the README's deletion leaves it.
+    users = load_yaml(ROLES / "users_groups" / "vars" / "main.yml")
+    assert users["users_groups_removed_record"] == NAMES["removed_accounts"]
+    assert NAMES["removed_accounts"].startswith(NAMES["keep_dir"] + "/")
+    assert f"! -path {NAMES['removed_accounts']}" in readme
     for dest in ("backup/secrets/repository", "backup/secrets/password", "backup/restic"):
         assert f"{NAMES['keep_dir']}/{dest}" in readme
     # What grants access to the backups is marked, and the README says to take it away.
@@ -213,7 +225,10 @@ def test_the_kept_copies_are_where_the_roles_write() -> None:
         backup["backup_secrets_dir"],
         vault[1],
     }
-    assert f"find {NAMES['keep_dir']} -type f -exec shred -u {{}} +" in readme
+    assert (
+        f"find {NAMES['keep_dir']} -type f ! -path {NAMES['removed_accounts']} "
+        "-exec shred -u {} +" in readme
+    )
     backup_tasks = (ROLES / "backup" / "tasks" / "main.yml").read_text(encoding="utf-8")
     for name in ("repository", "password", "ssh_key"):
         assert f"{{{{ backup_secrets_dir }}}}/{name}" in backup_tasks, name
@@ -483,7 +498,7 @@ def test_the_roles_that_manage_kept_accounts_undo_their_lock_first() -> None:
     assert names.index(unlock["name"]) < first_change
     # After the refusals, which stop the run before anything changes.
     refusals = [i for i, n in enumerate(names) if n.startswith("Refuse ")]
-    assert len(refusals) == 6 and max(refusals) < names.index(unlock["name"])
+    assert len(refusals) == 9 and max(refusals) < names.index(unlock["name"])
     render = load_yaml(ROLES / "platform" / "tasks" / "render.yml")
     names = [t["name"] for t in render]
     unlock = next(t for t in render if "pinka_install_record" in t)

@@ -43,3 +43,28 @@ users_groups_reserved_existing: >-
      + ((pinka_groups | map(attribute='name') | list) | select('in', users_groups_before_groups) | list) }}
 users_groups_existing_researchers: >-
   {{ researchers | map(attribute='name') | select('in', users_groups_before_users) | list }}
+# The record of the accounts uninstall removed (/var/lib/pinka-kept, written by
+# the uninstall module before each removal): new researchers and their
+# primary groups get UIDs and GIDs above every recorded one, so that no new
+# account owns a removed account's files.
+users_groups_removed_record: /var/lib/pinka-kept/removed-accounts.json
+users_groups_removed_entries: >-
+  {{ ((users_groups_removed_slurp.content | default('') | b64decode | from_json).accounts)
+     if (users_groups_removed_stat.stat.exists | default(false)) else [] }}
+# The researchers this run creates (not in /etc/passwd yet), with their IDs;
+# empty without a recorded entry (the system picks them as before).
+users_groups_new_researchers: >-
+  {{ researchers | map(attribute='name')
+     | reject('in', (ansible_facts.getent_passwd | default({})).keys() | list) | list }}
+# pinka's ordinary groups (pinka, pinka-admin) not there yet come from the same
+# allocation, so they never take a recorded GID or one chosen for a researcher.
+users_groups_fresh_ids: >-
+  {{ users_groups_new_researchers | pinka_fresh_ids(users_groups_removed_entries,
+     ansible_facts.getent_passwd | default({}), ansible_facts.getent_group | default({}),
+     pinka_groups | rejectattr('system') | map(attribute='name') | list) }}
+# With a record, a new researcher's primary group gets a GID above every
+# recorded one; a group of the researcher's name that exists already would
+# not, so such a researcher is refused (rename or remove the group first).
+users_groups_new_with_group: >-
+  {{ users_groups_new_researchers | select('in', (ansible_facts.getent_group | default({})).keys() | list) | list
+     if users_groups_removed_entries | length > 0 else [] }}

@@ -216,13 +216,22 @@ usable; they should not stay on this host.
     works as well (`sudo cp -a /var/lib/pinka-kept /media/<stick>/`).
 
 2. Check the copy there (`tar -tvf pinka-kept.tar` lists
-   `pinka-kept/backup/secrets/password`), then delete the directory here:
+   `pinka-kept/backup/secrets/password`), then delete the directory here,
+   all but the record of removed accounts:
 
     <!-- qa:skip reason="deletes the kept secrets" -->
     ```bash
-    sudo find /var/lib/pinka-kept -type f -exec shred -u {} +
-    sudo rm -rf /var/lib/pinka-kept
+    sudo find /var/lib/pinka-kept -type f ! -path /var/lib/pinka-kept/removed-accounts.json -exec shred -u {} +
+    sudo find /var/lib/pinka-kept -mindepth 1 ! -type d ! -type f -delete
+    sudo find /var/lib/pinka-kept -mindepth 1 -depth -type d -empty -delete
     ```
+
+    Leave `/var/lib/pinka-kept/removed-accounts.json` on the host. It holds
+    no secret: the name, UID, primary group and GID and the home of each
+    account uninstall removed, noted before it went. A later install reads it
+    and gives new researchers, their primary groups and the groups `pinka`
+    and `pinka-admin` (when it creates them) UIDs and GIDs above every one in
+    it; a later uninstall keeps those accounts' homes that are still there.
 
 3. On an SSD or a copy-on-write file system (btrfs), `shred` cannot reach
    every old copy of a file. There, also change the repository's password

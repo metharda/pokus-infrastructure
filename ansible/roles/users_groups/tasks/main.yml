@@ -69,6 +69,63 @@
       account or group of the lab; rename or remove it, then re-run bootstrap
     quiet: true
 
+- name: Read the host's groups
+  ansible.builtin.getent:
+    database: group
+
+# A later install never gives a removed account's UID or GID to a new
+# researcher: the record uninstall wrote must be root's own, readable and
+# well formed, or nothing changes.
+- name: Look for the record of removed accounts
+  ansible.builtin.stat:
+    path: "{{ users_groups_removed_record }}"
+  register: users_groups_removed_stat
+
+- name: Refuse a record of removed accounts that is not root's own
+  ansible.builtin.assert:
+    that:
+      - users_groups_removed_stat.stat.isreg
+      - users_groups_removed_stat.stat.uid == 0
+      - not users_groups_removed_stat.stat.wgrp
+      - not users_groups_removed_stat.stat.woth
+    fail_msg: >-
+      {{ users_groups_removed_record }} is no regular file of root's that only root can write;
+      check it, then re-run bootstrap
+    quiet: true
+  when: users_groups_removed_stat.stat.exists
+
+- name: Read the record of removed accounts
+  ansible.builtin.slurp:
+    src: "{{ users_groups_removed_record }}"
+  register: users_groups_removed_slurp
+  when: users_groups_removed_stat.stat.exists
+
+- name: Refuse a record of removed accounts that cannot be read
+  ansible.builtin.assert:
+    that: (users_groups_removed_slurp.content | b64decode | pinka_removed_record_problems) == ''
+    fail_msg: >-
+      {{ users_groups_removed_record }} cannot be read as the record of removed accounts
+      ({{ users_groups_removed_slurp.content | b64decode | pinka_removed_record_problems }});
+      check it, then re-run bootstrap
+    quiet: true
+  when: users_groups_removed_stat.stat.exists
+
+- name: Refuse new researchers whose group exists while removed accounts are recorded
+  ansible.builtin.assert:
+    that: users_groups_new_with_group | length == 0
+    fail_msg: >-
+      {{ users_groups_new_with_group | join(', ') }}: a group of that name exists already, so the
+      new account's primary group could not get a GID above the removed accounts'
+      ({{ users_groups_removed_record }}); remove or rename that group (where an earlier,
+      interrupted bootstrap created it, no account uses it yet), then re-run bootstrap
+    quiet: true
+
+# Chosen once, from the host's accounts and groups read above (a later getent
+# in this role reads one group only).
+- name: Choose the IDs of new researchers above the removed accounts'
+  ansible.builtin.set_fact:
+    users_groups_ids: "{{ users_groups_fresh_ids }}"
+
 # An uninstall without --purge-data kept these accounts locked with the lab's
 # data; this lab names them again: their lock is undone as the install record
 # noted it, before the tasks below change them. Kept researchers this lab no
@@ -92,7 +149,9 @@
     state: add
     added:
       groups: >-
-        {{ ((pinka_groups + infra_accounts) | map(attribute='name') | list)
+        {{ (((pinka_groups + infra_accounts) | map(attribute='name') | list)
+            + (users_groups_ids.accounts | dict2items | rejectattr('value.gid', 'equalto', '')
+               | map(attribute='key') | list))
            | reject('in', users_groups_before_groups) | list }}
       accounts: >-
         {{ ((infra_accounts + researchers) | map(attribute='name') | list)
@@ -103,6 +162,7 @@
   ansible.builtin.group:
     name: "{{ item.name }}"
     system: "{{ item.system }}"
+    gid: "{{ users_groups_ids.groups[item.name] | default(omit) }}"
     state: present
   loop: "{{ pinka_groups }}"
 
@@ -130,9 +190,24 @@
     state: present
   loop: "{{ infra_accounts }}"
 
+# With a record of removed accounts, each new researcher's primary group and
+# account get IDs above every recorded one (users_groups_ids).
+- name: Create the primary groups of new researchers above the removed accounts' GIDs
+  ansible.builtin.group:
+    name: "{{ item.key }}"
+    gid: "{{ item.value.gid }}"
+    state: present
+  loop: "{{ users_groups_ids.accounts | dict2items | rejectattr('value.gid', 'equalto', '') | list }}"
+  loop_control:
+    label: "{{ item.key }}"
+
 - name: Create the researchers
   ansible.builtin.user:
     name: "{{ item.name }}"
+    uid: "{{ (users_groups_ids.accounts[item.name] | default({})).uid | default(omit, true) }}"
+    group: >-
+      {{ item.name if (users_groups_ids.accounts[item.name] | default({})).gid | default('') != ''
+         else omit }}
     shell: "{{ item.shell | default('/bin/bash') }}"
     groups: "{{ ['pinka'] + (['pinka-admin'] if item.admin | default(false) else []) }}"
     append: true

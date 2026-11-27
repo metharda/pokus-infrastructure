@@ -1008,6 +1008,109 @@ def account_ids(
     return found
 
 
+# The system's default UID_MIN/GID_MIN and UID_MAX/GID_MAX (login.defs): the
+# IDs above the removed accounts' stay in the range of ordinary accounts.
+ID_MIN = 1000
+ID_MAX = 60000
+
+
+def _decimal(value: Any) -> bool:  # noqa: ANN401 - a getent or record field
+    return re.fullmatch(r"[0-9]+", str(value)) is not None
+
+
+def _recorded_max(entries: Iterable[Mapping[str, Any]], key: str) -> int:
+    values = [str(e.get(key) or "") for e in entries]
+    return max((int(v) for v in values if re.fullmatch(r"[0-9]+", v)), default=0)
+
+
+def _next_free(floor: int, used: set[int], what: str) -> int:
+    candidate = max(floor, ID_MIN - 1) + 1
+    while candidate in used:
+        candidate += 1
+    if candidate > ID_MAX:
+        raise PinkaFilterError(
+            f"no free {what} above {floor} up to {ID_MAX} for a new researcher or group of pinka; "
+            "the record of "
+            "removed accounts takes them"
+        )
+    used.add(candidate)
+    return candidate
+
+
+def removed_record_problems(text: str | None) -> str:
+    """Why the record of removed accounts cannot be read, or "" (as the uninstall module reads it).
+
+    Args:
+        text: The record's content.
+
+    Returns:
+        "" for a JSON object whose ``accounts`` is a list of objects, each
+        with a decimal ``uid`` and ``gid``; else what is wrong.
+    """
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return "it is no JSON"
+    entries = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        return "its accounts are no list of entries"
+    for entry in entries:
+        if not (
+            re.fullmatch(r"[0-9]+", str(entry.get("uid", "")))
+            and re.fullmatch(r"[0-9]+", str(entry.get("gid", "")))
+        ):
+            return f"the entry of {entry.get('name')!r} has no numeric UID and GID"
+    return ""
+
+
+def fresh_ids(
+    names: Iterable[str],
+    removed: Iterable[Mapping[str, Any]] | None,
+    passwd: Mapping[str, Sequence[Any]],
+    group: Mapping[str, Sequence[Any]],
+    groups: Iterable[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """IDs for what a later install creates, above every one the record of removed accounts holds.
+
+    Args:
+        names: The researchers to create (not in ``/etc/passwd`` yet).
+        removed: The record of removed accounts' entries (``uid``, ``gid``).
+        passwd: ``getent passwd`` (name to fields; the UID is the second).
+        group: ``getent group`` (name to fields; the GID is the second).
+        groups: Other groups pinka creates with ordinary GIDs (``pinka``,
+            ``pinka-admin``): one that does not exist yet gets a GID from the
+            same allocation, so it never takes a recorded or a chosen GID.
+
+    Returns:
+        ``{"groups": {name: gid}, "accounts": {name: {"uid": ..., "gid": ...}}}``:
+        the next free IDs above every recorded one (and never below
+        ID_MIN); a researcher's ``gid`` is "" when a group of the name
+        exists already (users_groups refuses such a researcher). Both empty
+        without a recorded entry: the system picks the IDs as before.
+
+    Raises:
+        PinkaFilterError: No free ID is left up to ID_MAX.
+    """
+    entries = [e for e in removed or [] if isinstance(e, Mapping)]
+    if not entries:
+        return {"groups": {}, "accounts": {}}
+    used_uids = {int(f[1]) for f in passwd.values() if len(f) > 1 and _decimal(f[1])}
+    used_gids = {int(f[1]) for f in group.values() if len(f) > 1 and _decimal(f[1])}
+    used_gids |= {int(f[2]) for f in passwd.values() if len(f) > 2 and _decimal(f[2])}  # noqa: PLR2004
+    uid_floor, gid_floor = _recorded_max(entries, "uid"), _recorded_max(entries, "gid")
+    chosen_groups = {
+        str(name): str(_next_free(gid_floor, used_gids, "GID"))
+        for name in groups
+        if name not in group
+    }
+    accounts = {}
+    for name in names:
+        uid = _next_free(uid_floor, used_uids, "UID")
+        gid = "" if name in group else str(_next_free(gid_floor, used_gids, "GID"))
+        accounts[str(name)] = {"uid": str(uid), "gid": gid}
+    return {"groups": chosen_groups, "accounts": accounts}
+
+
 def researcher_memberships(
     researchers: Sequence[Mapping[str, Any]], existing: Sequence[str]
 ) -> list[dict[str, str]]:
@@ -1505,6 +1608,8 @@ class FilterModule:
             "pinka_vault_keys": vault_keys,
             "pinka_researcher_memberships": researcher_memberships,
             "pinka_account_ids": account_ids,
+            "pinka_fresh_ids": fresh_ids,
+            "pinka_removed_record_problems": removed_record_problems,
             "pinka_key_entries": key_entries,
             "pinka_new_memberships": new_memberships,
             "pinka_incus_new_objects": incus_new_objects,

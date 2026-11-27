@@ -40,9 +40,11 @@ import fnmatch
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import tempfile
+import textwrap
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -215,6 +217,11 @@ NAMES: dict[str, Any] = {
     # grants access to the backups; the first follow-up says to take it off
     # the host and delete it.
     "keep_dir": "/var/lib/pinka-kept",
+    # The record of the accounts uninstall removed (name, UID, GID, primary
+    # group, home), written before each removal: a later uninstall keeps their
+    # homes that are still there, and a later install gives new researchers
+    # UIDs and GIDs above every recorded one (users_groups). No secret in it.
+    "removed_accounts": "/var/lib/pinka-kept/removed-accounts.json",
     "kept_copies": [
         {
             "source": "/etc/pinka/secrets/backup",
@@ -570,6 +577,25 @@ def read_json(host: Host, name: str) -> Any:  # noqa: ANN401 - JSON value
         return None
 
 
+def removed_record(host: Host, path: str) -> tuple[list[dict[str, Any]], str]:
+    """The record of removed accounts' entries, and why it cannot be trusted or read, or ""."""
+    if not host.exists(path):
+        return [], ""
+    why = untrusted(host, path)
+    if why:
+        return [], why
+    data = read_json(host, path)
+    entries = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(entries, list) or not all(
+        isinstance(e, dict)
+        and re.fullmatch(r"[0-9]+", str(e.get("uid", "")))
+        and re.fullmatch(r"[0-9]+", str(e.get("gid", "")))
+        for e in entries
+    ):
+        return [], f"{path} cannot be read as the record of removed accounts"
+    return [dict(e) for e in entries], ""
+
+
 def passwd_homes(text: str | None) -> list[tuple[str, str]]:
     """Every /etc/passwd entry's name and home as written, a repeated name included."""
     found = []
@@ -692,6 +718,8 @@ class Context:
         # homes of the accounts the plan names (deletion_refusal).
         self.exempt: set[str] | None = None
         self.plan_homes: list[tuple[str, str]] = []
+        # At apply time, the plan's run mark: the entries this run writes carry it.
+        self.run = ""
         self.purge = bool(params.get("purge_data"))
         self.remove_components = [str(c) for c in params.get("remove_components") or []]
         self.machine = str(params.get("machine") or "")
@@ -741,6 +769,8 @@ class Context:
         self.passwd_homes: list[tuple[str, str]] | None = (
             None if passwd is None and host.root == "/" else passwd_homes(passwd)
         )
+        # The accounts earlier uninstalls removed (record_removed writes it).
+        self.removed, self.removed_refused = removed_record(host, self.names["removed_accounts"])
         self.shadow = parse_db(host.read_db("/etc/shadow"), 8)
         self.groups = parse_db(host.read_db("/etc/group"), 3)
         self.pinka_root = str(
@@ -1874,8 +1904,12 @@ def deletion_refusal(ctx: Context, path: str, exempt: bool = True) -> str:
     table that cannot be read keeps it, and so does an /etc/passwd that cannot be
     read. Without ``exempt`` no home is exempt (rule_homes).
     """
-    host = ctx.host
-    paths = list(dict.fromkeys([os.path.normpath(path), host.real(path)]))
+    paths = list(dict.fromkeys([os.path.normpath(path), ctx.host.real(path)]))
+    return home_refusal(ctx, paths, exempt) or mount_refusal(ctx.host, paths)
+
+
+def home_refusal(ctx: Context, paths: Sequence[str], exempt: bool) -> str:
+    """Rule (a): why the paths meet a home and stay, or "" (deletion_refusal)."""
     homes = rule_homes(ctx, exempt)
     if homes is None:
         return f"the host's accounts ({ACCOUNTS_FILE}) cannot be read"
@@ -1886,11 +1920,23 @@ def deletion_refusal(ctx: Context, path: str, exempt: bool = True) -> str:
                 f"{f' ({written})' if written else ''}, which counts as /: fix its entry in "
                 f"{ACCOUNTS_FILE}"
             )
-        for there in dict.fromkeys([home, host.real(home)]):
-            how = next((meets(p, there) for p in paths if meets(p, there)), "")
-            if how:
-                verb = {"same": "is", "holds": "holds", "inside": "lies inside"}[how]
-                return f"it {verb} the home of {name} ({home}): {HOMES_NEVER}"
+        verb = home_met(ctx.host, paths, home)
+        if verb:
+            return f"it {verb} the home of {name} ({home}): {HOMES_NEVER}"
+    if ctx.removed_refused:
+        return f"the record of removed accounts cannot be trusted: {ctx.removed_refused}"
+    for name, home in recorded_homes(ctx, exempt):
+        verb = home_met(ctx.host, paths, home)
+        if verb:
+            return (
+                f"it {verb} the kept home of {name} ({home}), whose account an earlier "
+                f"uninstall removed: {HOMES_NEVER}"
+            )
+    return ""
+
+
+def mount_refusal(host: Host, paths: Sequence[str]) -> str:
+    """Rule (b): why a mount point keeps the paths, or "" (deletion_refusal)."""
     points = mount_points(host)
     if points is None:
         return f"the host's mount table ({MOUNTINFO}) cannot be read"
@@ -1898,6 +1944,41 @@ def deletion_refusal(ctx: Context, path: str, exempt: bool = True) -> str:
         if any(meets(p, point) in ("same", "holds") for p in paths):
             return f"a mount point lies at it or below it ({point}): uninstall never deletes across one"
     return ""
+
+
+def home_met(host: Host, paths: Sequence[str], home: str) -> str:
+    """How a path (written and resolved) meets a home (written and resolved): a verb, or ""."""
+    for there in dict.fromkeys([home, host.real(home)]):
+        how = next((meets(p, there) for p in paths if meets(p, there)), "")
+        if how:
+            return {"same": "is", "holds": "holds", "inside": "lies inside"}[how]
+    return ""
+
+
+def recorded_homes(ctx: Context, exempt: bool = True) -> list[tuple[str, str]]:
+    """The homes in the record of removed accounts that are still there, normalized.
+
+    The exception covers only an entry this run wrote (its run mark) that is
+    the home of an exempt account of this run (the same name and home, from
+    /etc/passwd or the plan): this run records its accounts before it removes
+    them. Every other entry, an earlier run's with the same name and home
+    included, belongs to an account an earlier uninstall removed.
+    """
+    skip = exempt_accounts(ctx) if exempt else set()
+    this_run = {
+        (n, os.path.normpath(h))
+        for n, h in [*(ctx.passwd_homes or []), *ctx.plan_homes]
+        if n in skip and h.startswith("/")
+    }
+    found = []
+    for entry in ctx.removed:
+        name, home = str(entry.get("name") or ""), str(entry.get("home") or "")
+        if not (home.startswith("/") and home != "/" and ctx.host.exists(home)):
+            continue
+        mine = bool(ctx.run) and entry.get("run") == ctx.run
+        if not (mine and (name, os.path.normpath(home)) in this_run):
+            found.append((name, os.path.normpath(home)))
+    return sorted(set(found))
 
 
 HOMES_NEVER = "uninstall never deletes a home or anything in one"
@@ -1993,6 +2074,13 @@ LOCK_REASON = (
 )
 
 
+def primary_group(ctx: Context, name: str, gid: str) -> str:
+    """The name of an account's primary group: the group of its own name when it has the GID."""
+    if (ctx.groups.get(name) or [])[1:2] == [gid]:
+        return name
+    return next((g for g, e in sorted(ctx.groups.items()) if e[1:2] == [gid]), "")
+
+
 def account_item(ctx: Context, name: str, why: str) -> Item:
     """An account uninstall would remove: removed with --purge-data, else locked and kept.
 
@@ -2013,6 +2101,8 @@ def account_item(ctx: Context, name: str, why: str) -> Item:
             why,
             home=home,
             uid=state["uid"],
+            gid=state["gid"],
+            group=primary_group(ctx, name, state["gid"]),
             exempt_home=name in exempt_accounts(ctx),
         )
     details = {"uid": state["uid"], "gid": state["gid"], "home": home}
@@ -2689,6 +2779,8 @@ def build_plan(ctx: Context) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "created_at": utc_now(),
+        # This run's mark in the record of removed accounts (record_removed).
+        "run": secrets.token_hex(8),
         "machine": ctx.machine,
         "record": ctx.record_state,
         "purge_data": ctx.purge,
@@ -2800,17 +2892,39 @@ def kept_secrets(ctx: Context, items: Sequence[Item]) -> list[str]:
 
 
 def secrets_follow_up(keep: str, secrets: Sequence[str]) -> str:
-    """The first follow-up: take the kept secrets off the host, then delete them securely."""
+    """The first follow-up: take the kept secrets off the host, then delete them securely.
+
+    The record of removed accounts stays (keep_deletion).
+    """
     parent, name = str(Path(keep).parent), Path(keep).name
     return (
         f"{keep} holds {' and '.join(secrets)}: they grant access to the backups. Copy it off "
         f"this host, then delete it securely, as root: tar -C {parent} -cf - {name} | ssh "
         "<you>@<safe-host> 'umask 077; cat > pinka-kept.tar' (or copy it to removable media), "
-        f"then find {keep} -type f -exec shred -u {{}} + && rm -rf {keep}. On an SSD or a "
+        f"then {keep_deletion(keep)}. {KEEP_RECORD.format(record=NAMES['removed_accounts'])} "
+        "On an SSD or a "
         "copy-on-write file system (btrfs) shred cannot reach every old copy: then also change "
         "the repository's password (restic key passwd, from the copy) and replace the SFTP key "
         "on the backup server."
     )
+
+
+def keep_deletion(keep: str) -> str:
+    """The commands that delete the keep directory securely, all but the record of removed accounts."""
+    record = NAMES["removed_accounts"]
+    return (
+        f"find {keep} -type f ! -path {record} -exec shred -u {{}} + && "
+        f"find {keep} -mindepth 1 ! -type d ! -type f -delete && "
+        f"find {keep} -mindepth 1 -depth -type d -empty -delete"
+    )
+
+
+# Why the record of removed accounts stays when the keep directory is deleted.
+KEEP_RECORD = (
+    "Leave {record} on the host: it holds no secret, and a later install reads it to give new "
+    "researchers UIDs, and their primary groups and pinka's groups GIDs, above every removed "
+    "account's, and a later uninstall keeps those accounts' homes that are still there."
+)
 
 
 def follow_ups(ctx: Context, items: Sequence[Item]) -> list[str]:
@@ -3335,15 +3449,20 @@ def apply_account(ctx: Context, it: Item) -> tuple[str, str]:  # noqa: PLR0911, 
     if kind == "account" and it["action"] == "lock":
         return lock_account(ctx, it)
     if kind == "account":
+        why = record_removed(ctx, it)
+        if why:
+            return "failed", f"not removed: the record of removed accounts: {why}"
         rc, out, err = host.run(["userdel", it["name"]])
         if rc == 6:  # noqa: PLR2004 - userdel: the account does not exist
             result, why = "already_gone", ""
         elif rc == 8:  # noqa: PLR2004 - userdel: the account is logged in
+            unrecord_removed(ctx, it)
             return (
                 "failed",
                 f"{it['name']} is logged in or runs processes; end them and run uninstall again",
             )
         elif rc != 0:
+            unrecord_removed(ctx, it)
             return (
                 "failed",
                 f"userdel: {(err.strip() or out.strip() or f'exit status {rc}').splitlines()[-1]}",
@@ -3360,6 +3479,54 @@ def apply_account(ctx: Context, it: Item) -> tuple[str, str]:  # noqa: PLR0911, 
             f"groupdel: {(err.strip() or out.strip() or f'exit status {rc}').splitlines()[-1]}",
         )
     return "removed", ""
+
+
+# What the record of removed accounts notes of each.
+RECORDED = ("name", "uid", "gid", "group", "home")
+
+
+def record_removed(ctx: Context, it: Item) -> str:
+    """Note an account in the record of removed accounts before it goes; why it cannot be, or ""."""
+    if ctx.removed_refused:
+        return ctx.removed_refused
+    path = ctx.names["removed_accounts"]
+    entry = {k: str(it.get(k) or "") for k in RECORDED}
+    entries = list(ctx.removed)
+    # One entry per account and run: a re-run of the same plan adds none; an
+    # earlier run's entry stays apart, so its home stays kept (recorded_homes).
+    if not any(
+        e.get("run") == ctx.run and all(e.get(k) == v for k, v in entry.items()) for e in entries
+    ):
+        entries.append({**entry, "removed_at": utc_now(), "run": ctx.run})
+    try:
+        write_json(ctx.host, path, {"schema_version": 1, "accounts": entries}, 0o600)
+    except OSError as exc:
+        return f"{path} cannot be written ({exc})"
+    ctx.removed = entries
+    return ""
+
+
+def unrecord_removed(ctx: Context, it: Item) -> None:
+    """Take this run's entry of an account whose removal failed out of the record again.
+
+    The account is still there; a later run records it anew. When the record
+    cannot be written the entry stays (its home stays kept: the safe side).
+    """
+    entries = [
+        e for e in ctx.removed if not (e.get("run") == ctx.run and e.get("name") == it["name"])
+    ]
+    if len(entries) == len(ctx.removed):
+        return
+    try:
+        write_json(
+            ctx.host,
+            ctx.names["removed_accounts"],
+            {"schema_version": 1, "accounts": entries},
+            0o600,
+        )
+    except OSError:
+        return
+    ctx.removed = entries
 
 
 def reload_after(ctx: Context, reload: str) -> tuple[bool, str]:
@@ -3556,10 +3723,12 @@ The signing keys' public halves stay in the research space
 
 This directory grants access to the backups (the repository's password,
 the SFTP key, the vault password). Copy it off this host, then delete it
-securely, as root:
+securely, as root, all but the record of removed accounts:
 
   tar -C {parent} -cf - {name} | ssh <you>@<safe-host> 'umask 077; cat > pinka-kept.tar'
-  find {keep} -type f -exec shred -u {{}} + && rm -rf {keep}
+  {deletion}
+
+{record_note}
 
 On an SSD or a copy-on-write file system (btrfs) shred cannot reach every
 old copy: then also change the repository's password (restic key passwd,
@@ -3610,6 +3779,8 @@ def apply_keep_copy(ctx: Context, it: Item) -> tuple[str, str]:
             keep=ctx.names["keep_dir"],
             parent=str(Path(ctx.names["keep_dir"]).parent),
             name=Path(ctx.names["keep_dir"]).name,
+            deletion=keep_deletion(ctx.names["keep_dir"]),
+            record_note=textwrap.fill(KEEP_RECORD.format(record=ctx.names["removed_accounts"]), 72),
         ),
         0o600,
     )
@@ -4184,6 +4355,7 @@ def run_module(
         }
         ctx.exempt = {str(i["name"]) for i in accounts if i.get("exempt_home")} & gone
         ctx.plan_homes = [(str(i["name"]), str(i["home"])) for i in accounts if "home" in i]
+        ctx.run = str(plan.get("run") or "")
         results = apply_phase(ctx, plan, phase, earlier)
         return {
             "changed": any(

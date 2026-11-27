@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable, Sequence
@@ -1572,6 +1573,301 @@ class DeletionRuleTest(unittest.TestCase):
         self.assertIn("containerd.io, docker-ce, incus, jq, libfoo.", line)
         self.assertNotIn("tailscale", line)
 
+    def record_path(self) -> Path:
+        return Path(self.fake.root, str(mod.NAMES["removed_accounts"]).lstrip("/"))
+
+    def test_each_removed_account_is_recorded_before_it_goes(self) -> None:
+        order: list[str] = []
+        record = self.record_path()
+
+        def userdel(argv: Sequence[str]) -> tuple[int, str, str]:
+            entries = json.loads(record.read_text())["accounts"] if record.exists() else []
+            order.append(f"{argv[-1]}:{any(e['name'] == argv[-1] for e in entries)}")
+            return 0, "", ""
+
+        self.fake.answer_with("userdel", call=userdel)
+        p = self.planned(purge_data=True)
+        results = self.accounts_gone(p)
+        self.assertEqual(
+            sorted(order), ["pinka-build:True", "refplat-api:True", "researcher1:True"]
+        )
+        data = json.loads(record.read_text())
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((record.parent.stat().st_mode & 0o777), 0o700)
+        r1 = next(e for e in data["accounts"] if e["name"] == "researcher1")
+        self.assertEqual(
+            {k: r1[k] for k in mod.RECORDED},
+            {
+                "name": "researcher1",
+                "uid": "1001",
+                "gid": "1001",
+                "group": "researcher1",
+                "home": "/home/researcher1",
+            },
+        )
+        self.assertRegex(r1["removed_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertTrue(all(r["result"] == "removed" for r in results if r["kind"] == "account"))
+        self.assertEqual(r1["run"], json.loads(self.plan_file().read_text())["run"])
+        # A second run of the plan records nothing twice; the accounts are gone.
+        self.fake.answer("userdel", rc=6, err="userdel: user does not exist")
+        results = [r for r in self.accounts_gone(p) if r["kind"] == "account"]
+        self.assertEqual(len(json.loads(record.read_text())["accounts"]), 3)
+        self.assertEqual(len(results), 3)
+        self.assertEqual({r["result"] for r in results}, {"already_gone"})
+
+    def test_no_account_goes_when_the_record_cannot_be_written_or_trusted(self) -> None:
+        p = self.planned(purge_data=True)
+        record = self.record_path()
+        for case in ("unwritable", "others_write", "malformed", "no_numeric_ids", "other_digits"):
+            with self.subTest(case=case):
+                self.fake.calls.clear()
+                shutil.rmtree(record.parent, ignore_errors=True)
+                if case == "unwritable":
+                    record.parent.parent.mkdir(parents=True, exist_ok=True)
+                    record.parent.write_text("not a directory")
+                elif case == "others_write":
+                    self.fake.file(
+                        mod.NAMES["removed_accounts"].lstrip("/"), '{"accounts": []}', 0o666
+                    )
+                elif case == "malformed":
+                    self.fake.file(mod.NAMES["removed_accounts"].lstrip("/"), "{", 0o600)
+                elif case == "no_numeric_ids":
+                    self.fake.file(
+                        mod.NAMES["removed_accounts"].lstrip("/"),
+                        '{"accounts": [{"name": "r", "uid": "x", "gid": "1"}]}',
+                        0o600,
+                    )
+                else:
+                    self.fake.file(
+                        mod.NAMES["removed_accounts"].lstrip("/"),
+                        '{"accounts": [{"name": "r", "uid": "\u00b2", "gid": "1"}]}',
+                        0o600,
+                    )
+                results = [r for r in self.accounts_gone(p) if r["kind"] == "account"]
+                self.assertTrue(all(r["result"] == "failed" for r in results), results)
+                self.assertTrue(
+                    all(
+                        "not removed: the record of removed accounts" in r["reason"]
+                        for r in results
+                    )
+                )
+                self.assertEqual(self.fake.ran("userdel"), [])
+                if record.parent.is_file():
+                    record.parent.unlink()
+        # A record that cannot be trusted keeps every path too.
+        self.fake.file(mod.NAMES["removed_accounts"].lstrip("/"), '{"accounts": []}', 0o666)
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("the record of removed accounts cannot be trusted", data["reason"])
+
+    def test_a_kept_home_of_an_earlier_uninstall_stays_on_a_later_one(self) -> None:
+        # An earlier uninstall removed researcher2 and kept its home inside the
+        # lab's data; the account is gone from /etc/passwd.
+        self.fake.file("srv/pinka/users/r2/notes.txt", "x")
+        entry = {
+            "name": "researcher2",
+            "uid": "1002",
+            "gid": "1002",
+            "group": "researcher2",
+            "home": "/srv/pinka/users/r2",
+            "removed_at": "2026-11-01T00:00:00Z",
+        }
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [entry]}),
+            0o600,
+        )
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn(
+            "it holds the kept home of researcher2 (/srv/pinka/users/r2), whose account an "
+            "earlier uninstall removed",
+            data["reason"],
+        )
+        p = self.planned(purge_data=True)
+        plan = json.loads(self.plan_file().read_text())
+        for it in plan["items"]:
+            if it["kind"] == "data":
+                it["action"] = "remove"
+        self.plan_file().write_text(json.dumps(plan))
+        results = self.apply(p, "paths", self.accounts_gone(p))
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertEqual((self.fake.root / "srv/pinka/users/r2/notes.txt").read_text(), "x")
+        # Gone from the disk, it keeps nothing; a service account's entry of an
+        # earlier run is no exception, unless it is this run's account's home.
+        shutil.rmtree(self.fake.root / "srv/pinka/users/r2")
+        self.assertEqual(
+            named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]["action"], "remove"
+        )
+        entry = {**entry, "name": "pinka-build", "home": "/srv/pinka/old-build"}
+        self.fake.file("srv/pinka/old-build/x", "x")
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [entry]}),
+            0o600,
+        )
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+        self.assertIn("kept home of pinka-build (/srv/pinka/old-build)", data["reason"])
+
+    def test_a_failed_removal_takes_its_entry_out_and_a_later_run_records_it_once(self) -> None:
+        # pinka-build's removal fails (logged in): its entry goes again, so a
+        # later uninstall (a new plan, a new run mark) treats it as this run's
+        # account: its home goes with the data, and the record holds it once.
+        self.fake.file("srv/pinka/svc/notes.txt", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        self.fake.answer(
+            "userdel", "pinka-build", rc=8, err="userdel: user pinka-build is logged in"
+        )
+        p = self.planned(purge_data=True)
+        results = {r["name"]: r for r in self.accounts_gone(p) if r["kind"] == "account"}
+        self.assertEqual(results["pinka-build"]["result"], "failed")
+        entries = json.loads(self.record_path().read_text())["accounts"]
+        self.assertNotIn("pinka-build", [e["name"] for e in entries])
+        self.assertIn("researcher1", [e["name"] for e in entries])
+        self.userdel_removes()
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "paths", self.accounts_gone(p))
+        self.assertEqual(results["/srv/pinka"]["result"], "removed")
+        entries = json.loads(self.record_path().read_text())["accounts"]
+        self.assertEqual([e["name"] for e in entries].count("pinka-build"), 1)
+
+    def test_an_earlier_runs_entry_is_never_exempt_from_a_purge_or_otherwise(self) -> None:
+        # recorded_homes itself: this run's entry of an exempt account's home is
+        # exempt in the paths phase only; with exempt=False (a package's purge)
+        # it counts; an earlier run's entry always counts.
+        (self.fake.root / "srv/svc").mkdir(parents=True)
+        ctx = mod.Context(make_host(self.fake), params(self.fake, purge_data=True))
+        ctx.run, ctx.exempt = "now", {"pinka-build"}
+        ctx.plan_homes = [("pinka-build", "/srv/svc")]
+        ctx.passwd_homes = [n for n in ctx.passwd_homes or [] if n[0] != "pinka-build"]
+        entry = {"name": "pinka-build", "uid": "990", "gid": "990", "home": "/srv/svc"}
+        ctx.removed = [{**entry, "run": "now"}]
+        self.assertEqual(mod.recorded_homes(ctx), [])
+        self.assertEqual(mod.recorded_homes(ctx, exempt=False), [("pinka-build", "/srv/svc")])
+        ctx.removed = [{**entry, "run": "earlier"}]
+        self.assertEqual(mod.recorded_homes(ctx), [("pinka-build", "/srv/svc")])
+
+    def test_a_purge_keeps_a_recorded_home_its_package_would_delete(self) -> None:
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        self.fake.file("var/lib/tailscale/old/notes.txt", "x")
+        entry = {
+            "name": "researcher2",
+            "uid": "1002",
+            "gid": "1002",
+            "group": "researcher2",
+            "home": "/var/lib/tailscale/old",
+            "removed_at": "2026-11-01T00:00:00Z",
+        }
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [entry]}),
+            0o600,
+        )
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "packages")
+        self.assertIn(
+            "kept home of researcher2 (/var/lib/tailscale/old)", results["tailscale"]["reason"]
+        )
+        self.assertNotIn("tailscale", {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]})
+
+    def test_a_recorded_home_that_is_a_dangling_link_still_counts(self) -> None:
+        (self.fake.root / "srv/pinka/users").mkdir(parents=True, exist_ok=True)
+        (self.fake.root / "srv/pinka/users/r2").symlink_to("/nonexistent/r2")
+        entry = {
+            "name": "researcher2",
+            "uid": "1002",
+            "gid": "1002",
+            "group": "researcher2",
+            "home": "/srv/pinka/users/r2",
+            "removed_at": "2026-11-01T00:00:00Z",
+        }
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [entry]}),
+            0o600,
+        )
+        data = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(data["action"], "keep")
+
+    def test_the_deletion_commands_leave_only_the_record(self) -> None:
+        keep = self.fake.root / "var/lib/pinka-kept"
+        self.fake.file("var/lib/pinka-kept/backup/secrets/password", "x", 0o600)
+        self.fake.file("var/lib/pinka-kept/README.txt", "x", 0o600)
+        self.fake.file("var/lib/pinka-kept/removed-accounts.json", "{}", 0o600)
+        (keep / "backup/restic").symlink_to("/nowhere/restic")
+        command = mod.keep_deletion(str(keep)).replace(
+            f"! -path {mod.NAMES['removed_accounts']}", f"! -path {keep}/removed-accounts.json"
+        )
+        subprocess.run(["bash", "-c", command], check=True)
+        self.assertEqual(sorted(p.name for p in keep.rglob("*")), ["removed-accounts.json"])
+
+    def test_an_earlier_runs_entry_of_the_same_service_home_keeps_it(self) -> None:
+        # An earlier uninstall recorded pinka-build with this home and kept it
+        # (a mount, an interruption); a reinstall made the account again with
+        # the same home. This run exempts its own entry only, not the earlier.
+        self.fake.file("srv/pinka/svc/old-files", "x")
+        self.set_home("pinka-build", "/srv/pinka/svc")
+        earlier = {
+            "name": "pinka-build",
+            "uid": "990",
+            "gid": "990",
+            "group": "pinka-build",
+            "home": "/srv/pinka/svc",
+            "removed_at": "2026-11-01T00:00:00Z",
+            "run": "earlier",
+        }
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [earlier]}),
+            0o600,
+        )
+        p = self.planned(purge_data=True)
+        results = self.apply(p, "paths", self.accounts_gone(p))
+        self.assertEqual(results["/srv/pinka"]["result"], "kept")
+        self.assertIn("kept home of pinka-build (/srv/pinka/svc)", results["/srv/pinka"]["reason"])
+        entries = json.loads(self.record_path().read_text())["accounts"]
+        runs = [e["run"] for e in entries if e["name"] == "pinka-build"]
+        self.assertEqual(runs[:1], ["earlier"])
+        self.assertEqual(len(runs), 2)
+
+    def test_a_purge_keeps_this_runs_service_home_until_its_account_is_gone(self) -> None:
+        # The packages phase runs before the accounts phase: no exemption there,
+        # not even for an entry of this run that is an exempt account's home.
+        installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        FakeDpkg(self.fake, installed, SCRIPTS, set())
+        (self.fake.root / "var/lib/tailscale/svc").mkdir(parents=True)
+        self.set_home("pinka-build", "/var/lib/tailscale/svc")
+        p = self.planned(purge_data=True)
+        run = json.loads(self.plan_file().read_text())["run"]
+        mine = {
+            "name": "pinka-build",
+            "uid": "990",
+            "gid": "990",
+            "group": "pinka-build",
+            "home": "/var/lib/tailscale/svc",
+            "removed_at": "2026-11-27T00:00:00Z",
+            "run": run,
+        }
+        self.fake.file(
+            mod.NAMES["removed_accounts"].lstrip("/"),
+            json.dumps({"schema_version": 1, "accounts": [mine]}),
+            0o600,
+        )
+        results = self.apply(p, "packages")
+        # Kept by its passwd line here (the account is still there before the
+        # accounts phase); recorded_homes' own part is tested directly above.
+        self.assertIn(
+            "the home of pinka-build (/var/lib/tailscale/svc)", results["tailscale"]["reason"]
+        )
+        self.assertNotIn("tailscale", {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]})
+
+    def test_the_uninstall_page_gives_the_same_deletion_commands(self) -> None:
+        page = (Path(mod.__file__).parents[4] / "docs/how-to/uninstall.md").read_text()
+        for part in mod.keep_deletion(mod.NAMES["keep_dir"]).split(" && "):
+            self.assertIn(f"sudo {part}\n", page)
+
     def test_root_is_a_home_like_any_other(self) -> None:
         self.fake.file("srv/pinka/root/notes.txt", "x")
         self.set_home("root", "/srv/pinka/root")
@@ -1986,7 +2282,15 @@ class KeptDataTest(unittest.TestCase):
             first,
         )
         self.assertIn("tar -C /var/lib -cf - pinka-kept | ssh <you>@<safe-host>", first)
-        self.assertIn(f"find {kept} -type f -exec shred -u {{}} + && rm -rf {kept}", first)
+        record = mod.NAMES["removed_accounts"]
+        self.assertIn(
+            f"find {kept} -type f ! -path {record} -exec shred -u {{}} + && "
+            f"find {kept} -mindepth 1 ! -type d ! -type f -delete && "
+            f"find {kept} -mindepth 1 -depth -type d -empty -delete",
+            first,
+        )
+        self.assertIn(f"Leave {record} on the host: it holds no secret", first)
+        self.assertNotIn(f"rm -rf {kept}", first)
         self.assertIn("\nAfterwards:\n  - " + first, text)
         results = self.apply("keep")
         self.assertEqual({r["result"] for r in results.values()}, {"kept"})
@@ -2001,7 +2305,13 @@ class KeptDataTest(unittest.TestCase):
         readme = (root / "README.txt").read_text()
         self.assertIn(f"RESTIC_PASSWORD_FILE={kept}/backup/secrets/password", readme)
         self.assertIn("This directory grants access to the backups", readme)
-        self.assertIn(f"find {kept} -type f -exec shred -u {{}} + && rm -rf {kept}", readme)
+        self.assertIn(
+            f"find {kept} -type f ! -path {record} -exec shred -u {{}} + && "
+            f"find {kept} -mindepth 1 ! -type d ! -type f -delete && "
+            f"find {kept} -mindepth 1 -depth -type d -empty -delete",
+            readme,
+        )
+        self.assertIn(f"Leave {record} on the host: it holds no secret", " ".join(readme.split()))
         self.assertIn(f"UserKnownHostsFile={kept}/backup/config/known_hosts", readme)
         self.assertEqual((root / "README.txt").stat().st_mode & 0o777, 0o600)
         # Then the paths go; the kept directory and the research space stay.
