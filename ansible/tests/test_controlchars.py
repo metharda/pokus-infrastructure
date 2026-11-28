@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -547,4 +548,161 @@ def test_raw_c1_bytes_of_a_file_that_is_not_utf8_count_as_c1(tmp_path: Path) -> 
         tmp_path, {"machine": "lab1"}, {"host.yml": "ok: 1\n"}, extra_files=["names.yml"]
     )
     assert res.returncode != 0 and "surrogates not allowed" in res.stdout + res.stderr
+    assert "after the check" not in res.stdout
+
+
+def test_only_the_repositorys_own_code_counts_as_code() -> None:
+    from ansible._internal._datatag._tags import Origin  # noqa: PLC0415 - ansible-core's tag
+
+    play = MODULES["play"]
+    ansible = INFRA / "ansible"
+    for path, code in (
+        (ansible / "roles/base/defaults/main.yml", True),
+        (ansible / "roles/base/vars/main.yml", True),
+        (ansible / "check-mode.yml", True),
+        (ansible / "roles/base/tasks/main.yml", False),
+        (ansible / "group_vars/all/main.yml", False),
+        (ansible / "inventory/host_vars/example-machine.yml", False),
+        (ansible / "group_vars/all/vault.yml", False),
+        (INFRA / "elsewhere.yml", False),
+    ):
+        assert play.from_code(Origin(path=str(path)).tag("{{ x }}")) is code, path
+    assert play.from_code("{{ x }}") is False  # extra variables carry no origin
+
+
+def test_the_check_mode_play_passes_its_first_task(tmp_path: Path) -> None:
+    # Its roles' defaults read facts platform_facts sets later: code, so
+    # checked by what their templates write, not refused. Run in check mode,
+    # only the tasks tagged always (an unknown tag), nothing changes.
+    profile = json.loads(
+        (INFRA / "preflight/tests/fixtures/ubuntu2404-wsl2-gpu-nokvm/expected.json").read_text()
+    )
+    extra = tmp_path / "vars.json"
+    extra.write_text(
+        json.dumps({"machine": "example-machine", "host_profile": profile, "pinka_bootstrap": {}})
+    )
+    res = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("ansible-playbook")),
+            "-i",
+            "localhost,",
+            "-c",
+            "local",
+            "--check",
+            "--tags",
+            "no_such_tag",
+            "check-mode.yml",
+            "-e",
+            f"ansible_python_interpreter={sys.executable}",
+            "-e",
+            f"@{extra}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=INFRA / "ansible",
+        env={
+            **os.environ,
+            "ANSIBLE_COLLECTIONS_PATH": str(INFRA / ".ansible-collections"),
+            "ANSIBLE_LOCALHOST_WARNING": "false",
+        },
+    )
+    check = res.stdout.split("TASK [Refuse control characters in the values the play is given]")
+    assert len(check) == 2, res.stdout + res.stderr
+    assert check[1].lstrip("* \n").startswith("ok: [localhost]"), res.stdout
+    assert "cannot be rendered" not in res.stdout
+
+
+class _Unrenderable:
+    """A templar whose every template fails (a fact a later task sets)."""
+
+    def template(self, value: Any) -> Any:
+        raise ValueError("undefined until a later task")
+
+
+def test_without_the_origin_api_or_tag_every_unrenderable_variable_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fail closed: the origin rule exempts nothing it cannot prove.
+    from ansible._internal._datatag._tags import Origin  # noqa: PLC0415 - ansible-core's tag
+
+    play = MODULES["play"]
+    action = object.__new__(play.ActionModule)
+    action._templar = _Unrenderable()
+    default = Origin(path=str(INFRA / "ansible/roles/base/defaults/main.yml")).tag("{{ later }}")
+    task_vars = {"base_x": default, "untagged": "{{ later }}"}
+    _, pending, code = action._rendered(task_vars)
+    assert sorted(pending) == ["base_x", "untagged"] and code == {"base_x"}
+    assert [p.split(":")[0] for p in play.unchecked(pending, code)] == ["untagged"]
+    monkeypatch.setattr(play, "Origin", None)  # the internal API is not there
+    _, pending, code = action._rendered(task_vars)
+    assert code == set()
+    assert [p.split(":")[0] for p in play.unchecked(pending, code)] == ["base_x", "untagged"]
+
+
+# The repository's own role defaults and vars whose templates produce text
+# their own words do not hold (a lookup, a decoding filter, a regex
+# replacement). When one cannot be rendered at the play's start it is
+# checked by its template text only, so each is named here with why what it
+# produces holds no control character; a new one fails until it is decided on.
+PRODUCERS = {
+    ("backup/vars/main.yml", "backup_paths"): "prefixes the lab's own paths (regex_replace '^')",
+    ("images/vars/main.yml", "images_selected"): "an environment variable, rendered at the start",
+    (
+        "images/vars/main.yml",
+        "images_rebuild_selected",
+    ): "an environment variable, rendered at the start",
+    (
+        "platform/vars/main.yml",
+        "platform_ssh_hosts",
+    ): (
+        "host names from the source URLs, which the platform tool's settings check "
+        "refuses with a control character"
+    ),
+    ("platform/vars/main.yml", "platform_github_keys"): "the lock's verified GitHub host keys",
+    (
+        "users_groups/vars/main.yml",
+        "users_groups_removed_entries",
+    ): "uninstall's record of removed accounts, root's own file whose shape users_groups checks",
+}
+PRODUCING = re.compile(
+    r"lookup\(|query\(|b64decode|from_json|from_yaml|urldecode|format\(|regex_replace"
+)
+
+
+def test_every_role_value_that_produces_text_is_named() -> None:
+    import yaml  # noqa: PLC0415
+
+    found = set()
+    for path in sorted((INFRA / "ansible/roles").glob("*/*/*.yml")):
+        if path.parent.name not in ("defaults", "vars"):
+            continue
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for key, value in data.items() if isinstance(data, dict) else ():
+            if PRODUCING.search(yaml.safe_dump(value)):
+                found.add((str(path.relative_to(INFRA / "ansible/roles")), key))
+    assert found == set(PRODUCERS)
+
+
+def test_an_input_is_never_code_under_merge_or_outside_the_plays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ansible._internal._datatag._tags import Origin  # noqa: PLC0415 - ansible-core's tag
+
+    play = MODULES["play"]
+    default = Origin(path=str(INFRA / "ansible/roles/base/defaults/main.yml")).tag("{{ x }}")
+    # Not a play: a data file at the top of ansible/, or one vars_files loaded.
+    for name in ("component-sources.yml", "requirements.yml", "local.yml"):
+        assert not play.from_code(Origin(path=str(INFRA / "ansible" / name)).tag("{{ x }}"))
+    assert play.from_code(default)
+    # hash_behaviour merge copies a role default's mapping with its origin.
+    monkeypatch.setattr(play.constants, "DEFAULT_HASH_BEHAVIOUR", "merge")
+    assert not play.from_code(default)
+
+
+@pytest.mark.parametrize("machine", ["../../local", "lab/../x", "Lab1", "lab1\n"])
+def test_a_machine_that_is_not_a_machine_name_is_refused(tmp_path: Path, machine: str) -> None:
+    res = run_play(tmp_path, {"machine": machine}, {"host.yml": "ok: 1\n"})
+    assert res.returncode != 0, res.stdout
+    assert "machine: not a machine name" in res.stdout
     assert "after the check" not in res.stdout

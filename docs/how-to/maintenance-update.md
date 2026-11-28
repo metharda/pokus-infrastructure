@@ -82,3 +82,23 @@ npm audit
 `npm audit` reports `found 0 vulnerabilities`. After a change to a shipped
 lock, also build the release package (`make release-package`) and check
 that it carries the new pins; CI's `release-package` job builds it too.
+
+An update of ansible-core (the Ansible environment of
+`bootstrap/requirements.lock` and `versions.lock.yml`) also reruns two tests
+of the plays' control-character check by name. The check tells the
+repository's own role defaults and play files from inputs by ansible-core's
+origin tag, an internal API that a new ansible-core may change: without the
+tag the check refuses every variable it cannot render when the play starts,
+so the plays stop instead of letting a value through, and these tests show
+whether the tag still works:
+
+<!-- qa:skip reason="needs a development checkout with make setup done" -->
+```bash
+cd <checkout>
+.venv/bin/pytest ansible/tests/test_controlchars.py \
+  -k "origin_api_or_tag or own_code or check_mode_play"
+```
+
+`<checkout>` is the directory where you cloned the repository. All three
+pass; `test_the_check_mode_play_passes_its_first_task` runs the real
+`ansible/check-mode.yml` in check mode.

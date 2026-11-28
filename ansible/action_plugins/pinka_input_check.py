@@ -14,9 +14,11 @@ Each variable is checked as Ansible renders it: its templates rendered
 (lookups, filters, facts and other variables included), the vault decrypted,
 nested values too, so what a role would write is what is checked; a raw byte
 0x80-0x9F of a file that is not UTF-8 counts as the C1 character it is
-written as. A variable that cannot be rendered when the play starts (it
+written as. An input that cannot be rendered when the play starts (it
 reads a value a later task sets, or its template fails) cannot be checked
-and is refused. ``template_problems`` checks what a template writes itself
+and is refused; a value of the repository's own code (a play file, a role's
+defaults or vars, ``from_code``) that reads a later fact is checked by what
+its template writes instead. ``template_problems`` checks what a template writes itself
 (its literal text and string literals, as Ansible's lexer reads them; the
 whitespace between delimiters is syntax): the repository's own data files,
 whose templates read the play's later facts, are checked so by a test.
@@ -32,14 +34,24 @@ same behaviour.
 
 from __future__ import annotations
 
+import importlib
 import re
 from collections.abc import Collection, Iterator, Mapping
+from pathlib import Path
 from typing import Any
 
 import jinja2
 import jinja2.lexer
 from ansible.parsing.vault import EncryptedString
 from ansible.plugins.action import ActionBase
+
+# ansible-core's settings (hash_behaviour); the package ships no type hints.
+constants: Any = importlib.import_module("ansible.constants")
+
+try:  # where a value was loaded from (ansible-core 2.19 and later)
+    from ansible._internal._datatag._tags import Origin
+except ImportError:  # pragma: no cover - fail closed: every value counts as an input
+    Origin = None
 
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 
@@ -176,6 +188,56 @@ def _writes(value: Any, where: str, templates: set[str]) -> Any:  # noqa: ANN401
     return value
 
 
+# The repository's own Ansible code: its play files and its roles' defaults
+# and vars. A value from there that cannot be rendered when the play starts
+# reads a fact a later task sets; it is code, checked by what its template
+# writes (and by the static test of the repository's data), not an input.
+ANSIBLE_DIR = Path(__file__).resolve().parents[1]
+# The play files (vars_files and inventories may load other files under
+# ansible/, which are no code).
+PLAYS = frozenset({"site.yml", "rotate.yml", "restore.yml", "check-mode.yml", "uninstall.yml"})
+# The machine names the plays load host variables for (vars_files
+# "inventory/host_vars/{{ machine }}.yml"), as bootstrap checks them: a
+# name with "/" or ".." would load another file, refused before anything.
+MACHINE_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def from_code(value: Any) -> bool:  # noqa: ANN401 - any variable's value
+    """Whether a value was loaded from the repository's own Ansible code.
+
+    Args:
+        value: A variable's value as Ansible holds it.
+
+    Returns:
+        True for a value from one of the plays (``PLAYS``) or a role's
+        ``defaults`` or ``vars``; False for every input (host and group
+        variables, the vault, extra variables, a value of unknown origin),
+        and for every value when ansible-core's origin API is missing or
+        ``hash_behaviour`` is not ``replace``.
+    """
+    # With hash_behaviour merge, ansible-core merges an input into a copy of
+    # the role default's mapping, which keeps the default's origin: then no
+    # origin proves code (fail closed).
+    if Origin is None or str(constants.DEFAULT_HASH_BEHAVIOUR) != "replace":
+        return False
+    origin = Origin.get_tag(value)
+    path = getattr(origin, "path", None)
+    if not path:
+        return False
+    try:
+        parts = Path(path).resolve().relative_to(ANSIBLE_DIR).parts
+    except ValueError:
+        return False
+    if len(parts) == 1:
+        return parts[0] in PLAYS
+    # roles/<role>/defaults/<file> or roles/<role>/vars/<file>
+    return (
+        parts[0] == "roles"
+        and len(parts) > len(("roles", "<role>", "defaults"))
+        and (parts[2] in ("defaults", "vars"))
+    )
+
+
 def given(task_vars: Mapping[str, Any]) -> dict[str, Any]:
     """The variables the play is given: all but Ansible's own.
 
@@ -292,30 +354,60 @@ def rendered(value: Any) -> Any:  # noqa: ANN401 - any rendered value
     return as_written(str(value))
 
 
+def unchecked(pending: Collection[str], code: Collection[str]) -> list[str]:
+    """The variables that cannot be rendered now and are no code: refused.
+
+    An input that cannot be rendered when the play starts cannot be checked.
+    Only a value ``from_code`` knows as the repository's own (by ansible-core's
+    origin tag) is checked by its template text instead; without the tag or
+    the origin API every such variable lands here (fail closed).
+
+    Args:
+        pending: Names of the variables not rendered.
+        code: Those of them that come from the repository's own code.
+
+    Returns:
+        One problem per refused variable.
+    """
+    return [
+        f"{name}: cannot be rendered when the play starts (it reads a value set "
+        "later or fails), so it cannot be checked"
+        for name in sorted(pending)
+        if name not in EXEMPT and name not in code
+    ]
+
+
 class ActionModule(ActionBase):  # type: ignore[misc] # ansible ships no type hints
     """Fail the play when a given value holds a control character."""
 
     TRANSFERS_FILES = False
     _requires_connection = False
 
-    def _rendered(self, task_vars: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-        """The given variables rendered, and those that cannot be rendered yet.
+    def _rendered(
+        self, task_vars: Mapping[str, Any]
+    ) -> tuple[dict[str, Any], dict[str, Any], set[str]]:
+        """The given variables rendered, those that cannot be rendered yet, and which are code.
 
         Args:
             task_vars: The host's variables.
 
         Returns:
-            Name to rendered value; name to the value as given (not rendered).
+            Name to rendered value; name to the value as given (not
+            rendered); the names of those not rendered that come from the
+            repository's own code (``from_code``).
         """
         done: dict[str, Any] = {}
         pending: dict[str, Any] = {}
+        code: set[str] = set()
         for name, value in given(task_vars).items():
             shown = as_written(name)  # a name, too, as its bytes are written
             try:
                 done[shown] = rendered(self._templar.template(task_vars[name]))
             except Exception:  # any template error: it cannot be checked now
                 pending[shown] = value
-        return done, pending
+                if from_code(task_vars[name]):
+                    code.add(shown)
+        return done, pending, code
 
     def run(
         self, tmp: str | None = None, task_vars: dict[str, Any] | None = None
@@ -336,18 +428,17 @@ class ActionModule(ActionBase):  # type: ignore[misc] # ansible ships no type hi
             found = problems(_plain(args["value"]), name)
             checked = name
         else:
-            variables, pending = self._rendered(task_vars or {})
+            variables, pending, code = self._rendered(task_vars or {})
             found = problems(variables, exempt=EXEMPT)
+            machine = (task_vars or {}).get("machine")
+            if machine is not None and not MACHINE_RE.fullmatch(str(machine)):
+                found.insert(
+                    0,
+                    "machine: not a machine name (lower-case letters, digits and '-', "
+                    "at most 63 characters): its host variables file is not loaded",
+                )
             found += template_problems(pending, exempt=EXEMPT)
-            # What cannot be rendered now cannot be checked: refused (none of
-            # the repository's own variables is such; a value the play sets
-            # later is no input).
-            found += [
-                f"{name}: cannot be rendered when the play starts (it reads a value set "
-                "later or fails), so it cannot be checked"
-                for name in sorted(pending)
-                if name not in EXEMPT
-            ]
+            found += unchecked(pending, code)
             checked = f"{len(variables) + len(pending)} variables"
         result["changed"] = False
         if found:

@@ -18,6 +18,7 @@ checksummed
 chrony
 chronyd
 codenames
+controlchars
 COPR
 cpuset
 cpusets
