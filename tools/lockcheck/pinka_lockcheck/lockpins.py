@@ -176,6 +176,7 @@ class Network:
             output); raises :class:`PinError` on a bad signature.
         read_file: ``path -> content`` of a local file (the Ubuntu archive keyring).
         extract: ``(deb, path) -> content`` of a file inside a Debian package.
+        now: The current time (aware), for the release files' ``Valid-Until``.
     """
 
     download: Callable[[str], bytes] = net.download
@@ -185,6 +186,7 @@ class Network:
     gpgv: Callable[[bytes, bytes], str] = _gpgv
     read_file: Callable[[str], bytes] = _read_file
     extract: Callable[[bytes, str], bytes] = nvidia_gpus.extract_member
+    now: Callable[[], dt.datetime] = aptindex.utc_now
 
 
 # --- Debian versions ----------------------------------------------------------------------------
@@ -374,12 +376,16 @@ class AptSource:
 
 
 def _release(network: Network, keyring: bytes, base: str) -> str:
-    """A release file's text as gpgv verified it with the keyring."""
+    """A release file's text as gpgv verified it with the keyring, refused when out of date."""
     signed = network.download(f"{base}/InRelease")
     try:
-        return network.gpgv(keyring, signed)
+        text = network.gpgv(keyring, signed)
     except PinError as exc:
         raise PinError(f"{base}/InRelease: {exc}") from exc
+    problem = aptindex.valid_until_problem(text, network.now())
+    if problem:
+        raise PinError(f"{base}/InRelease: {problem}")
+    return text
 
 
 def _index(network: Network, release: str, repository: aptindex.Repository) -> aptindex.IndexFile:
@@ -394,7 +400,10 @@ def pin_packages(network: Network, source: AptSource, codename: str, key: KeyPin
 
     Every component the repository names is read, for x86_64 and aarch64; a
     flat repository (suite ``/``) has its architecture in its URI
-    (``{deb_arch}``). Only the text gpgv verified is read from a release file.
+    (``{deb_arch}``) or lists every architecture in one index, of which only
+    the packages of the architecture read count. Only the text gpgv verified
+    is read from a release file, and one whose ``Valid-Until`` has passed is
+    refused.
 
     Raises:
         PinError: If the signature, the layout or an index does not check out.
@@ -429,8 +438,11 @@ def pin_packages(network: Network, source: AptSource, codename: str, key: KeyPin
             if repository.component and apt_arch not in head.get("Architectures", "").split():
                 raise PinError(f"{repository.base}/InRelease has no architecture {apt_arch}")
             read = _index(network, releases[repository.base], repository)
-            index.append(f"{read.url} {read.field.lower()} {read.digest}")
-            for paragraph in read.packages:
+            note = f"{read.url} {read.field.lower()} {read.digest}"
+            if note not in index:  # a flat repository's one index serves both architectures
+                index.append(note)
+            # A flat repository's one index lists every architecture.
+            for paragraph in aptindex.of_arch(read.packages, apt_arch):
                 found.setdefault(paragraph.get("Package", ""), []).append(
                     paragraph.get("Version", "")
                 )
@@ -723,6 +735,9 @@ def pin_github_keys(network: Network) -> tuple[dict[str, str], list[str]]:
 # --- NVIDIA driver GPU lists -----------------------------------------------------------------
 
 UBUNTU_ARCHIVE = "https://archive.ubuntu.com/ubuntu"
+# Ubuntu's archives per apt architecture, both signed with the archive key
+# (checks.DISTRO_ARCHIVES, which lock-check reads too).
+UBUNTU_ARCHIVES = checks.DISTRO_ARCHIVES["ubuntu"].uris
 UBUNTU_KEYRING = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 
 
@@ -760,19 +775,25 @@ def _ubuntu_keyring(network: Network) -> bytes:
 
 
 def _ubuntu_restricted(
-    network: Network, suite: str, keyring: bytes | None = None
+    network: Network, suite: str, keyring: bytes | None = None, apt_arch: str = "amd64"
 ) -> tuple[str, list[dict[str, str]]]:
-    """The restricted amd64 index of a suite of Ubuntu's archive, signature and hash checked."""
+    """One architecture's restricted index of a suite of Ubuntu's archive.
+
+    amd64 from Ubuntu's archive, arm64 from its ports archive; the release
+    file's signature and date and the index's hash checked.
+    """
     ring = keyring if keyring is not None else _ubuntu_keyring(network)
-    base = f"{UBUNTU_ARCHIVE}/dists/{suite}"
-    repository = aptindex.Repository.of(UBUNTU_ARCHIVE, suite, "restricted", "amd64")
+    uri = UBUNTU_ARCHIVES[apt_arch]
+    base = f"{uri}/dists/{suite}"
+    repository = aptindex.Repository.of(uri, suite, "restricted", apt_arch)
     read = _index(network, _release(network, ring, base), repository)
     name = read.url.rsplit("/", 1)[1]
+    where = "" if apt_arch == "amd64" else f" ({apt_arch}, {uri})"
     note = (
-        f"{suite} restricted: InRelease signed by the Ubuntu archive keyring; "
+        f"{suite} restricted{where}: InRelease signed by the Ubuntu archive keyring; "
         f"{name} {read.field.lower()} {read.digest}"
     )
-    return note, read.packages
+    return note, aptindex.of_arch(read.packages, apt_arch)
 
 
 # Where the NVIDIA driver's pins are looked for in Ubuntu's archive, newest first.
@@ -784,29 +805,51 @@ def pin_driver(
 ) -> PackagePin:
     """The newest versions of the NVIDIA driver's packages in Ubuntu's restricted pocket.
 
-    The suites of :data:`DRIVER_SUITES` are read (amd64, the driver's only
-    architecture in the lock), through the machine's Ubuntu archive keyring.
+    The suites of :data:`DRIVER_SUITES` are read for amd64 (Ubuntu's archive)
+    and arm64 (its ports archive), through the machine's Ubuntu archive
+    keyring. The lock pins one driver version for every architecture, so each
+    package's pin is the newest version both list.
 
     Raises:
-        PinError: If a suite does not check out or a package is in none.
+        PinError: If a suite does not check out, or a package is in none of
+            an architecture's suites or has no version both list.
     """
     keyring = _ubuntu_keyring(network)
-    found: dict[str, list[str]] = {}
     index = []
-    for template in DRIVER_SUITES:
-        note, paragraphs = _ubuntu_restricted(network, template.format(codename=codename), keyring)
-        index.append(note)
-        for paragraph in paragraphs:
-            found.setdefault(paragraph.get("Package", ""), []).append(paragraph.get("Version", ""))
-    missing = [p for p in packages if p not in found]
-    if missing:
-        raise PinError(
-            f"Ubuntu's restricted pocket for {codename} has no package {', '.join(missing)}"
-        )
-    versions = {p: newest(found[p]) for p in packages}
-    available = {p: set(v) for p, v in found.items()}
+    found: dict[str, dict[str, list[str]]] = {}
+    for arch, apt_arch in APT_ARCHES.items():
+        listed = found.setdefault(arch, {})
+        for template in DRIVER_SUITES:
+            suite = template.format(codename=codename)
+            note, paragraphs = _ubuntu_restricted(network, suite, keyring, apt_arch)
+            index.append(note)
+            for paragraph in paragraphs:
+                listed.setdefault(paragraph.get("Package", ""), []).append(
+                    paragraph.get("Version", "")
+                )
+        missing = [p for p in packages if p not in listed]
+        if missing:
+            raise PinError(
+                f"Ubuntu's restricted pocket for {codename} ({apt_arch}) has no package"
+                f" {', '.join(missing)}"
+            )
+    versions: dict[str, str] = {}
+    for package in packages:
+        both = set(found["x86_64"][package]) & set(found["aarch64"][package])
+        if not both:
+            raise PinError(
+                f"{package} has no version Ubuntu lists for both amd64 and arm64 in {codename};"
+                " the lock pins one driver version for every architecture"
+            )
+        versions[package] = newest(list(both))
+    available = {arch: {p: set(v) for p, v in listed.items()} for arch, listed in found.items()}
     return PackagePin(
-        "nvidia_driver", release, {"x86_64": versions}, "ubuntu", index, {"x86_64": available}
+        "nvidia_driver",
+        release,
+        {arch: dict(versions) for arch in APT_ARCHES},
+        "ubuntu",
+        index,
+        available,
     )
 
 
@@ -936,8 +979,9 @@ GONE = " is no longer in its index; "
 def _gone(lock: Mapping[str, Any], pin: PackagePin, gone: list[str]) -> list[str]:
     """Report every version the lock pins for the release that its indexes no longer list.
 
-    A package's one version is looked up in what the x86_64 indexes list, a
-    version per architecture in what its architecture's list.
+    A package's one version is looked up in what every architecture's indexes
+    list (it installs on each), a version per architecture in what its
+    architecture's list.
 
     Args:
         lock: The lock.
@@ -953,11 +997,12 @@ def _gone(lock: Mapping[str, Any], pin: PackagePin, gone: list[str]) -> list[str
     lines = []
     for package, version in pinned.items():
         per_arch = isinstance(version, Mapping)
-        for arch, value in version.items() if per_arch else [("x86_64", version)]:
+        pairs = version.items() if per_arch else [(arch, version) for arch in APT_ARCHES]
+        for arch, value in pairs:
             listed = pin.available.get(str(arch), {}).get(str(package), set())
             if checks.MARKER_RE.search(str(value)) or str(value) in listed:
                 continue
-            label = f" ({arch})" if per_arch else ""
+            label = f" ({arch})" if per_arch or arch != "x86_64" else ""
             message = (
                 f"packages.{pin.component}.{pin.release}: the pinned {package}{label} {value}"
                 f"{GONE}apt cannot install it"
@@ -1079,7 +1124,13 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
         out += _gone(lock, driver, gone)
         rendered = ", ".join(f'{p}: "{v}"' for p, v in driver.versions["x86_64"].items())
         out.append(f"{release}: {{{rendered}}}")
-        out += _comment([*driver.index, "amd64 only, as the lock pins it"], "  ")
+        out += _comment(
+            [
+                *driver.index,
+                "one version for amd64 and arm64, the newest both list, as the lock pins it",
+            ],
+            "  ",
+        )
     out.append("# --- containers.images.dcgm_exporter")
     try:
         image = pin_dcgm(network)

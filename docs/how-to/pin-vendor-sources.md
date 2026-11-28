@@ -31,23 +31,32 @@ and changes no file. It covers:
   Zabbly and Tailscale keys above, Docker's and the Toolkit's as the lock
   pins them, their fingerprints checked), name the components the layout
   uses, and list each package index with the hash it states (SHA256, or
-  SHA512 where only that is stated). Only the text gpgv verified is read. The
+  SHA512 where only that is stated). Only the text gpgv verified is read,
+  and a release file whose `Valid-Until` has passed is refused, naming the
+  date. The
   newest version of each package the component installs is read for x86_64
   and aarch64, from every component the layout names (the Toolkit's flat
-  repository has one release file per architecture). A package whose two
+  repository has one release file per architecture; a flat repository with
+  one index for every architecture counts each architecture's packages and
+  those of `all`). A package whose two
   versions are the same gets one version; where they differ (Zabbly builds
   each architecture separately), the output prints
   `{x86_64: <version>, aarch64: <version>}`, a version per architecture, of
   which the play installs the host's, and says so.
 - **The NVIDIA driver's packages** of every Ubuntu release the lock pins:
   the newest version in Ubuntu's restricted pocket (`-updates`, `-security`
-  and the release suite), amd64, through the machine's Ubuntu archive
-  keyring.
+  and the release suite), through the machine's Ubuntu archive keyring, for
+  amd64 from Ubuntu's archive and for arm64 from its ports archive
+  (`ports.ubuntu.com/ubuntu-ports`). The lock pins one driver version for
+  every architecture, so each package's pin is the newest version both
+  list; a package missing from either, or with no version both list, is not
+  pinned.
 - **Every pinned package version that is no longer in its index**, for each
-  of the above: a package's one version is looked up in every package of the
-  x86_64 (amd64) indexes read, a version per architecture in its
-  architecture's (the driver's in the `restricted` component only, where
-  Ubuntu publishes it).
+  of the above: a package's one version is looked up in the indexes of both
+  architectures read (it installs on both; one missing on aarch64 alone is
+  named with `(aarch64)`), a version per architecture in its architecture's
+  (the driver's in the `restricted` component only, where Ubuntu publishes
+  it).
   The output names each one gone (`NOT IN THE INDEX`), still prints the new
   pin, and the run exits 1, as `make lock-check` fails on it. A verified pin
   of an apt release outside these sources (the NVIDIA driver on Debian, once

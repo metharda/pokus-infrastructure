@@ -690,9 +690,9 @@ def gpu_list_findings(
 
 # --- package pins in their indexes ---------------------------------------------------------------
 
-# The lock's architectures and their apt names. A package's one version is
-# looked up in the amd64 indexes (x86_64 is the reference architecture); a
-# version per architecture in the indexes of its architecture.
+# The lock's architectures and their apt names. A package's one version holds
+# for every architecture, so it is looked up in the indexes of each; a version
+# per architecture in the indexes of its architecture.
 APT_ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 
 
@@ -701,21 +701,28 @@ class DistroArchive:
     """A distribution's own archive, for a component that comes from the distribution.
 
     Attributes:
-        uri: The archive's URI.
+        uris: The archive's URI for each apt architecture it serves.
         suites: The suites searched, in order (``{codename}`` is replaced).
         components: The components searched in each suite, in order.
         keyring: The archive's keyring on the machine (binary).
     """
 
-    uri: str
+    uris: Mapping[str, str]
     suites: tuple[str, ...]
     components: tuple[str, ...]
     keyring: str
 
 
 DISTRO_ARCHIVES = {
+    # Ubuntu serves amd64 from its archive and arm64 from its ports archive,
+    # both signed with the archive key (read on 2026-11-28: the ports
+    # archive's release files list binary-arm64 indexes and serve them; the
+    # main archive's list them but do not serve them).
     "ubuntu": DistroArchive(
-        "https://archive.ubuntu.com/ubuntu",
+        {
+            "amd64": "https://archive.ubuntu.com/ubuntu",
+            "arm64": "https://ports.ubuntu.com/ubuntu-ports",
+        },
         ("{codename}-updates", "{codename}-security", "{codename}"),
         ("main", "restricted", "universe", "multiverse"),
         "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
@@ -751,7 +758,8 @@ class _Indexes:
     policy: retry.Policy
     keyrings: dict[str, bytes]
     releases: dict[tuple[str, bytes], str]
-    indexes: dict[tuple[str, str, bytes], aptindex.Index]
+    indexes: dict[tuple[str, str, bytes, str], aptindex.Index]
+    now: Callable[[], dt.datetime] = aptindex.utc_now
 
     def download(self, url: str) -> bytes:
         return self.policy.run(functools.partial(self.fetch, url), f"download {url}")
@@ -782,21 +790,27 @@ class _Indexes:
                 ) from exc
         return self.keyrings[path]
 
-    def index(self, keyring: bytes, repository: aptindex.Repository) -> aptindex.Index:
-        """One package index, its release file's signature and its hash checked.
+    def index(
+        self, keyring: bytes, repository: aptindex.Repository, apt_arch: str
+    ) -> aptindex.Index:
+        """One architecture's packages of an index, checked through its release file.
+
+        The release file's signature and ``Valid-Until`` and the index's hash
+        are checked.
 
         Both are kept per keyring too, so a release file is never trusted on
-        another key's check.
+        another key's check, and per architecture, so a flat repository's one
+        index never answers for another architecture.
         """
         release = (repository.base, keyring)
         if release not in self.releases:
             self.releases[release] = aptindex.read_release(
-                self.download, self.verify, keyring, repository.base
+                self.download, self.verify, keyring, repository.base, self.now
             )
-        key = (repository.base, repository.prefix, keyring)
+        key = (repository.base, repository.prefix, keyring, apt_arch)
         if key not in self.indexes:
             self.indexes[key] = aptindex.read_index(
-                self.download, self.releases[release], repository
+                self.download, self.releases[release], repository, apt_arch
             )
         return self.indexes[key]
 
@@ -832,23 +846,22 @@ def _candidates(
                 str(part),
                 apt_arch,
             )
-            yield reader.index(keyring, repository)
+            yield reader.index(keyring, repository, apt_arch)
         return
     archive = DISTRO_ARCHIVES.get(group)
     if entry.get("source") == "distro" and archive is not None:
-        if apt_arch != APT_ARCHES["x86_64"]:
+        uri = archive.uris.get(apt_arch)
+        if uri is None:
             raise aptindex.AptIndexError(
-                f"{archive.uri} has no {apt_arch} packages; no {apt_arch} index is known"
-                f" for the distribution's archive of {release}"
+                f"no {apt_arch} index is known for the distribution's archive of {release}"
             )
         keyring = reader.file_keyring(archive.keyring)
         for suite in archive.suites:
             for part in archive.components:
                 yield reader.index(
                     keyring,
-                    aptindex.Repository.of(
-                        archive.uri, suite.format(codename=codename), part, apt_arch
-                    ),
+                    aptindex.Repository.of(uri, suite.format(codename=codename), part, apt_arch),
+                    apt_arch,
                 )
         return
     raise aptindex.AptIndexError(
@@ -861,9 +874,10 @@ def _wanted_by_arch(pin: Mapping[str, Any]) -> dict[str, dict[str, tuple[str, st
     """A release's verified package versions by architecture.
 
     Returns:
-        ``{arch: {package: (version, label)}}``: a package's one version under
-        x86_64 with an empty label, a version per architecture under its
-        architecture with the label `` (<arch>)``.
+        ``{arch: {package: (version, label)}}``: a version per architecture
+        under its architecture with the label `` (<arch>)``; a package's one
+        version under every architecture of the lock, as it installs on
+        each, with an empty label under x86_64 and `` (<arch>)`` elsewhere.
     """
     wanted: dict[str, dict[str, tuple[str, str]]] = {}
     for package, version in pin.items():
@@ -872,7 +886,9 @@ def _wanted_by_arch(pin: Mapping[str, Any]) -> dict[str, dict[str, tuple[str, st
                 if _verified(value):
                     wanted.setdefault(str(arch), {})[str(package)] = (value, f" ({arch})")
         elif _verified(version):
-            wanted.setdefault("x86_64", {})[str(package)] = (version, "")
+            for arch in APT_ARCHES:
+                label = "" if arch == "x86_64" else f" ({arch})"
+                wanted.setdefault(arch, {})[str(package)] = (version, label)
     return wanted
 
 
@@ -941,6 +957,48 @@ def _missing_from_indexes(
     ]
 
 
+CANNOT_CHECK_ARCH = re.compile(r"^cannot check the pin(?: \([^)]*\))?: ")
+
+
+def _merged(found: list[tuple[str, Finding]], where: str) -> list[Finding]:
+    """A pin's findings, the same failure of several architectures as one.
+
+    One release file, key or source that cannot be read fails for each
+    architecture alike; its finding is reported once, naming the
+    architectures it failed for, or none when it failed for every one.
+
+    Args:
+        found: Each architecture's findings, as ``(arch, finding)``.
+        where: The pin's dotted path.
+
+    Returns:
+        The findings in order, each failure once.
+    """
+    order: list[Finding | str] = []
+    arches: dict[str, list[str]] = {}
+    for arch, finding in found:
+        match = CANNOT_CHECK_ARCH.match(finding.message)
+        if match is None:
+            order.append(finding)
+            continue
+        text = finding.message[match.end() :]
+        if text not in arches:
+            arches[text] = []
+            order.append(text)
+        if arch not in arches[text]:
+            arches[text].append(arch)
+    merged = []
+    for item in order:
+        if isinstance(item, Finding):
+            merged.append(item)
+            continue
+        got = arches[item]
+        failed = [a for a in APT_ARCHES if a in got] + [a for a in got if a not in APT_ARCHES]
+        tag = "" if failed == list(APT_ARCHES) else f" ({', '.join(failed)})"
+        merged.append(Finding(ERROR, where, f"cannot check the pin{tag}: {item}"))
+    return merged
+
+
 def package_findings(
     doc: Mapping[str, Any],
     sources: Mapping[str, Any],
@@ -950,6 +1008,7 @@ def package_findings(
     verify: Callable[[bytes, bytes], str] = aptindex.verify_signature,
     read_file: Callable[[str], bytes] = _read_bytes,
     policy: retry.Policy = retry.DEFAULT,
+    now: Callable[[], dt.datetime] = aptindex.utc_now,
 ) -> list[Finding]:
     """Check that every verified apt package pin is still in its signed index.
 
@@ -962,9 +1021,12 @@ def package_findings(
     repository's, read through its release file signed with the pinned key, or
     the distribution's own archive (every suite and component, through the
     archive keyring of the machine). A package's one version is looked up in
-    the amd64 indexes, a version per architecture in the indexes of its
-    architecture (arm64 for aarch64). A download is tried again after a
-    transport error.
+    the indexes of every architecture (amd64 and arm64; Ubuntu's arm64 from
+    its ports archive), a version per architecture in the indexes of its
+    architecture; a flat repository's one index answers only with the
+    packages of the architecture asked. A release file whose ``Valid-Until``
+    has passed is refused. A download is tried again after a transport
+    error.
 
     Args:
         doc: Lock document.
@@ -974,13 +1036,14 @@ def package_findings(
         verify: ``(keyring, signed) -> signed text``, raising on a bad signature.
         read_file: ``path -> content`` of a keyring on the machine.
         policy: How often to try a download.
+        now: The current time (aware), for the release files' ``Valid-Until``.
 
     Returns:
         One error per package version no index lists, naming the pin, the
         architecture of a version per architecture and the indexes read, and
         one per pin and architecture whose indexes cannot be read or trusted.
     """
-    reader = _Indexes(doc, fetch, verify, read_file, policy, {}, {}, {})
+    reader = _Indexes(doc, fetch, verify, read_file, policy, {}, {}, {}, now)
     findings: list[Finding] = []
     for component, releases in doc["packages"].items():
         if not isinstance(releases, Mapping):
@@ -990,8 +1053,10 @@ def package_findings(
             if codename is None or not isinstance(pin, Mapping):
                 continue
             where = f"packages.{component}.{release}"
-            for arch, wanted in _wanted_by_arch(pin).items():
-                findings += _missing_from_indexes(
+            found = [
+                (arch, finding)
+                for arch, wanted in _wanted_by_arch(pin).items()
+                for finding in _missing_from_indexes(
                     reader,
                     sources,
                     place=(str(component), str(release), codename),
@@ -999,4 +1064,6 @@ def package_findings(
                     wanted=wanted,
                     where=where,
                 )
+            ]
+            findings += _merged(found, where)
     return findings

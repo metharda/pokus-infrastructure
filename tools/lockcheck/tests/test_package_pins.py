@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import gzip
 import hashlib
 import lzma
@@ -22,6 +23,8 @@ ROOT = Path(__file__).resolve().parents[3]
 ZABBLY_URI = "https://pkgs.zabbly.example/incus/lts-6.0"
 CTK_URI = "https://ctk.example/stable/deb/{deb_arch}"
 ARCHIVE = checks.DISTRO_ARCHIVES["ubuntu"]
+ARCHIVE_URI = ARCHIVE.uris["amd64"]
+PORTS_URI = ARCHIVE.uris["arm64"]
 
 
 def public_key_packet(seed: bytes) -> bytes:
@@ -40,12 +43,21 @@ def fp(key: bytes) -> str:
     return openpgp.primary_fingerprints(key)[0]
 
 
-def packages(versions: Mapping[str, list[str]]) -> bytes:
-    return "\n".join(
-        f"Package: {name}\nVersion: {v}\nArchitecture: amd64\n"
-        for name, listed in versions.items()
-        for v in listed
-    ).encode()
+def packages(versions: Mapping[str, Any], arch: str = "amd64") -> bytes:
+    """An index's text: each package's versions for ``arch``, or ``{arch: [versions]}``."""
+    entries = []
+    for name, listed in versions.items():
+        by_arch = listed if isinstance(listed, Mapping) else {arch: listed}
+        for each, versions_of in by_arch.items():
+            entries += [
+                f"Package: {name}\nVersion: {v}\nArchitecture: {each}\n" for v in versions_of
+            ]
+    return "\n".join(entries).encode()
+
+
+def arch_of(prefix: str) -> str:
+    """The architecture of an index directory (``main/binary-arm64/``); amd64 otherwise."""
+    return "arm64" if "binary-arm64" in prefix else "amd64"
 
 
 class Repo:
@@ -63,16 +75,18 @@ class Repo:
         self,
         key: bytes,
         base: str,
-        indexes: Mapping[str, Mapping[str, list[str]]],
+        indexes: Mapping[str, Mapping[str, Any]],
         *,
         hashes: tuple[str, ...] = ("SHA256",),
         components: str = "",
         name: str = "Packages.gz",
+        extra: str = "",
+        arch: str = "",
     ) -> None:
         """A release file at ``base`` and one index per prefix (``main/binary-amd64/``)."""
         lines: dict[str, list[str]] = {h: [] for h in hashes}
         for prefix, versions in indexes.items():
-            raw = packages(versions)
+            raw = packages(versions, arch or arch_of(prefix))
             data = gzip.compress(raw) if name.endswith(".gz") else raw
             if name.endswith(".xz"):
                 data = lzma.compress(raw)
@@ -81,7 +95,7 @@ class Repo:
             for field in hashes:
                 digest = getattr(hashlib, field.lower())(data).hexdigest()
                 lines[field].append(f" {digest} {len(data)} {path}")
-        body = f"Origin: test\nX-Test-Key: {fp(key)}\n"
+        body = f"Origin: test\nX-Test-Key: {fp(key)}\n{extra}"
         if components:
             body += f"Components: {components}\n"
         for field in hashes:
@@ -180,13 +194,27 @@ def run(lock: Mapping[str, Any], repo: Repo, **kwargs: Any) -> list[str]:
 
 ZABBLY_NOBLE = f"{ZABBLY_URI}/dists/noble"
 NOBLE_INDEX = f"{ZABBLY_NOBLE}/main/binary-amd64/Packages.gz"
+NOBLE_ARM64 = f"{ZABBLY_NOBLE}/main/binary-arm64/Packages.gz"
 
 
-def zabbly(repo: Repo, versions: list[str], codename: str = "noble") -> None:
+def gone(where: str, package: str, version: str, index: str) -> str:
+    return (
+        f"error: packages.{where}: {package} {version} is not in {index}, so apt cannot install"
+        " it; renew the pin (docs/how-to/update-versions.md)"
+    )
+
+
+def zabbly(
+    repo: Repo,
+    versions: list[str],
+    codename: str = "noble",
+    arches: tuple[str, ...] = ("amd64", "arm64"),
+) -> None:
+    """Zabbly's suite with one index per architecture, each listing the same versions."""
     repo.add(
         ZABBLY,
         f"{ZABBLY_URI}/dists/{codename}",
-        {"main/binary-amd64/": {"incus": versions}},
+        {f"main/binary-{arch}/": {"incus": versions} for arch in arches},
         components="main",
     )
 
@@ -198,10 +226,12 @@ def test_a_pin_the_index_lists_passes() -> None:
     repo = network()
     zabbly(repo, ["1:6.0.7-b1", "1:6.0.7-b2"])
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1:6.0.7-b1"}}}), repo) == []
+    # A package's one version installs on every architecture: both indexes.
     assert repo.fetched == [
         "https://key.example/zabbly.gpg",
         f"{ZABBLY_NOBLE}/InRelease",
         NOBLE_INDEX,
+        NOBLE_ARM64,
     ]
 
 
@@ -209,8 +239,16 @@ def test_a_pin_that_left_its_index_fails_naming_the_pin_and_the_index() -> None:
     repo = network()
     zabbly(repo, ["1:6.0.7-b1", "1:6.0.7-b2"])
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1:6.0.6-old"}}}), repo) == [
-        f"error: packages.incus.ubuntu-24.04: incus 1:6.0.6-old is not in {NOBLE_INDEX}, so apt"
-        " cannot install it; renew the pin (docs/how-to/update-versions.md)"
+        gone("incus.ubuntu-24.04", "incus", "1:6.0.6-old", NOBLE_INDEX),
+        gone("incus.ubuntu-24.04", "incus (aarch64)", "1:6.0.6-old", NOBLE_ARM64),
+    ]
+
+
+def test_a_one_version_pin_missing_from_the_arm64_index_alone_names_aarch64() -> None:
+    repo = network()
+    zabbly_both(repo, ["1:6.0.7-b1"], ["1:6.0.7-b0"])
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1:6.0.7-b1"}}}), repo) == [
+        gone("incus.ubuntu-24.04", "incus (aarch64)", "1:6.0.7-b1", NOBLE_ARM64)
     ]
 
 
@@ -219,24 +257,32 @@ def test_every_missing_package_of_a_pin_is_named_and_the_others_are_not() -> Non
     repo.add(
         ZABBLY,
         ZABBLY_NOBLE,
-        {"main/binary-amd64/": {"incus": ["1"], "incus-client": ["1"]}},
+        {
+            f"main/binary-{arch}/": {"incus": ["1"], "incus-client": ["1"]}
+            for arch in ("amd64", "arm64")
+        },
         components="main",
     )
     lock = doc({"incus": {"ubuntu-24.04": {"incus": "1", "incus-client": "2", "incus-base": "1"}}})
     found = run(lock, repo)
-    assert len(found) == 2
+    assert len(found) == 4
     assert "incus-client 2 is not in" in found[0]
     assert "incus-base 1 is not in" in found[1]
+    assert "incus-client (aarch64) 2 is not in" in found[2]
+    assert "incus-base (aarch64) 1 is not in" in found[3]
 
 
 def test_a_version_of_another_package_does_not_count() -> None:
     repo = network()
     repo.add(
-        ZABBLY, ZABBLY_NOBLE, {"main/binary-amd64/": {"incus-client": ["1"]}}, components="main"
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus-client": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
     )
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == [
-        f"error: packages.incus.ubuntu-24.04: incus 1 is not in {NOBLE_INDEX}, so apt cannot"
-        " install it; renew the pin (docs/how-to/update-versions.md)"
+        gone("incus.ubuntu-24.04", "incus", "1", NOBLE_INDEX),
+        gone("incus.ubuntu-24.04", "incus (aarch64)", "1", NOBLE_ARM64),
     ]
 
 
@@ -245,15 +291,12 @@ def test_each_release_reads_its_own_suite_and_one_key_download_serves_all() -> N
     zabbly(repo, ["1"])
     zabbly(repo, ["2"], "trixie")
     lock = doc({"incus": {"ubuntu-24.04": {"incus": "1"}, "debian-13": {"incus": "1"}}})
+    trixie = f"{ZABBLY_URI}/dists/trixie/main"
     assert run(lock, repo) == [
-        f"error: packages.incus.debian-13: incus 1 is not in {ZABBLY_URI}/dists/trixie/main/"
-        "binary-amd64/Packages.gz, so apt cannot install it; renew the pin"
-        " (docs/how-to/update-versions.md)"
+        gone("incus.debian-13", "incus", "1", f"{trixie}/binary-amd64/Packages.gz"),
+        gone("incus.debian-13", "incus (aarch64)", "1", f"{trixie}/binary-arm64/Packages.gz"),
     ]
     assert repo.fetched.count("https://key.example/zabbly.gpg") == 1
-
-
-NOBLE_ARM64 = f"{ZABBLY_NOBLE}/main/binary-arm64/Packages.gz"
 
 
 def zabbly_both(repo: Repo, amd64: list[str], arm64: list[str]) -> None:
@@ -290,6 +333,7 @@ def test_a_version_per_architecture_missing_from_its_index_names_the_architectur
         " cannot install it; renew the pin (docs/how-to/update-versions.md)",
         f"error: packages.incus.ubuntu-24.04: incus (aarch64) 1:6.0.7-b is not in {NOBLE_ARM64},"
         " so apt cannot install it; renew the pin (docs/how-to/update-versions.md)",
+        gone("incus.ubuntu-24.04", "incus-tools (aarch64)", "1", NOBLE_ARM64),
     ]
 
 
@@ -303,7 +347,7 @@ def test_a_marked_version_of_one_architecture_is_left_to_the_marker_check() -> N
 
 def test_an_architecture_the_release_file_lacks_fails_that_architecture_alone() -> None:
     repo = network()
-    zabbly(repo, ["1:6.0.7-a"])  # an amd64 index only
+    zabbly(repo, ["1:6.0.7-a"], arches=("amd64",))  # an amd64 index only
     pin = {"incus": {"x86_64": "1:6.0.7-a", "aarch64": "1:6.0.7-b"}}
     (found,) = run(doc({"incus": {"ubuntu-24.04": pin}}), repo)
     assert found.startswith("error: packages.incus.ubuntu-24.04: cannot check the pin (aarch64): ")
@@ -324,7 +368,7 @@ def test_a_version_per_architecture_of_a_flat_repository_reads_its_architectures
     # The Toolkit's flat repository names the architecture in its URI.
     repo = network()
     for apt_arch, version in (("amd64", "1.20.1-1"), ("arm64", "1.20.1-2")):
-        repo.add(CTK, CTK_URI.format(deb_arch=apt_arch), {"": {"tk": [version]}})
+        repo.add(CTK, CTK_URI.format(deb_arch=apt_arch), {"": {"tk": [version]}}, arch=apt_arch)
     pin = {"tk": {"x86_64": "1.20.1-1", "aarch64": "1.20.1-2"}}
     assert run(doc({"nvidia_container_toolkit": {"ubuntu-24.04": pin}}), repo) == []
     arm64 = CTK_URI.format(deb_arch="arm64")
@@ -337,40 +381,63 @@ def test_a_version_per_architecture_of_a_flat_repository_reads_its_architectures
     ]
 
 
-def test_a_version_per_architecture_of_the_distributions_archive_cannot_be_checked() -> None:
-    # Ubuntu's archive has no arm64 packages (they are on another server).
+def test_a_pin_of_the_distributions_archive_is_looked_up_in_its_ports_archive_for_arm64() -> None:
+    # Ubuntu serves arm64 from its ports archive, signed with the same key.
     repo = network()
-    for suite in ARCHIVE.suites:
-        repo.add(
-            UBUNTU,
-            f"{ARCHIVE.uri}/dists/{suite.format(codename='noble')}",
-            {
-                f"{part}/binary-amd64/": {"nvidia-driver-580-open": ["580.1-0"]}
-                for part in ARCHIVE.components
-            },
-            components=" ".join(ARCHIVE.components),
-        )
-    pin = {"nvidia-driver-580-open": {"x86_64": "580.1-0", "aarch64": "580.1-0"}}
-    assert run(doc({"nvidia_driver": {"ubuntu-24.04": pin}}), repo) == [
-        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin (aarch64):"
-        f" {ARCHIVE.uri} has no arm64 packages; no arm64 index is known for the"
-        " distribution's archive of ubuntu-24.04"
+    for uri, apt_arch, versions in (
+        (ARCHIVE_URI, "amd64", ["580.1-0"]),
+        (PORTS_URI, "arm64", ["580.0-0"]),
+    ):
+        for suite in ARCHIVE.suites:
+            repo.add(
+                UBUNTU,
+                f"{uri}/dists/{suite.format(codename='noble')}",
+                {
+                    f"{part}/binary-{apt_arch}/": {"nvidia-driver-580-open": versions}
+                    for part in ARCHIVE.components
+                },
+                components=" ".join(ARCHIVE.components),
+            )
+    pin = {"nvidia-driver-580-open": "580.1-0"}
+    read = [
+        f"{PORTS_URI}/dists/{suite}/{part}/binary-arm64/Packages.gz"
+        for suite in ("noble-updates", "noble-security", "noble")
+        for part in ARCHIVE.components
     ]
-    assert not [url for url in repo.fetched if "arm64" in url]
+    assert run(doc({"nvidia_driver": {"ubuntu-24.04": pin}}), repo) == [
+        "error: packages.nvidia_driver.ubuntu-24.04: nvidia-driver-580-open (aarch64) 580.1-0"
+        f" is in none of {', '.join(read)}, so apt cannot install it; renew the pin"
+        " (docs/how-to/update-versions.md)"
+    ]
+    # Nothing arm64 is asked of the main archive.
+    assert not [u for u in repo.fetched if u.startswith(ARCHIVE_URI) and "arm64" in u]
 
 
 def test_a_flat_repository_with_sha512_only() -> None:
     repo = network()
     base = CTK_URI.format(deb_arch="amd64")
-    repo.add(CTK, base, {"": {"tk": ["1.20.1-1"]}}, hashes=("SHA512",), name="Packages.xz")
+    for apt_arch in ("amd64", "arm64"):
+        repo.add(
+            CTK,
+            CTK_URI.format(deb_arch=apt_arch),
+            {"": {"tk": ["1.20.1-1"]}},
+            hashes=("SHA512",),
+            name="Packages.xz",
+            arch=apt_arch,
+        )
     lock = doc({"nvidia_container_toolkit": {"ubuntu-24.04": {"tk": "1.20.1-1"}}})
     assert run(lock, repo) == []
     assert f"{base}/Packages.xz" in repo.fetched
     lock = doc({"nvidia_container_toolkit": {"ubuntu-24.04": {"tk": "1.20.0-1"}}})
+    arm64 = CTK_URI.format(deb_arch="arm64")
     assert run(lock, network_with(repo)) == [
-        f"error: packages.nvidia_container_toolkit.ubuntu-24.04: tk 1.20.0-1 is not in"
-        f" {base}/Packages.xz, so apt cannot install it; renew the pin"
-        " (docs/how-to/update-versions.md)"
+        gone("nvidia_container_toolkit.ubuntu-24.04", "tk", "1.20.0-1", f"{base}/Packages.xz"),
+        gone(
+            "nvidia_container_toolkit.ubuntu-24.04",
+            "tk (aarch64)",
+            "1.20.0-1",
+            f"{arm64}/Packages.xz",
+        ),
     ]
 
 
@@ -410,7 +477,8 @@ def test_an_index_whose_hash_differs_from_the_release_file_fails() -> None:
     found = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo)
     assert len(found) == 1
     assert found[0].startswith(
-        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {NOBLE_INDEX} has SHA256 "
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX} has SHA256 "
     )
     assert ", InRelease says " in found[0]
 
@@ -428,7 +496,7 @@ def test_a_release_file_that_lists_no_index_fails() -> None:
     repo = network()
     repo.add(ZABBLY, ZABBLY_NOBLE, {"main/binary-arm64/": {"incus": ["1"]}}, components="main")
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == [
-        "error: packages.incus.ubuntu-24.04: cannot check the pin:"
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
         f" {ZABBLY_NOBLE}/InRelease lists no package index in main/binary-amd64/"
     ]
 
@@ -464,7 +532,8 @@ def test_an_index_that_cannot_be_downloaded_fails_the_pin() -> None:
     zabbly(repo, ["1"])
     del repo.files[NOBLE_INDEX]
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == [
-        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {NOBLE_INDEX}: HTTP 404"
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX}: HTTP 404"
     ]
 
 
@@ -519,8 +588,8 @@ def test_an_unverified_package_of_a_pin_is_skipped_and_the_others_are_checked() 
     zabbly(repo, ["1"])
     lock = doc({"incus": {"ubuntu-24.04": {"incus": "2", "incus-client": "TODO(verify)"}}})
     assert run(lock, repo) == [
-        f"error: packages.incus.ubuntu-24.04: incus 2 is not in {NOBLE_INDEX}, so apt cannot"
-        " install it; renew the pin (docs/how-to/update-versions.md)"
+        gone("incus.ubuntu-24.04", "incus", "2", NOBLE_INDEX),
+        gone("incus.ubuntu-24.04", "incus (aarch64)", "2", NOBLE_ARM64),
     ]
 
 
@@ -528,13 +597,15 @@ def test_an_unverified_package_of_a_pin_is_skipped_and_the_others_are_checked() 
 
 
 def archive(repo: Repo, suite: str, versions: Mapping[str, Mapping[str, list[str]]]) -> None:
-    repo.add(
-        UBUNTU,
-        f"{ARCHIVE.uri}/dists/{suite}",
-        {f"{part}/binary-amd64/": v for part, v in versions.items()},
-        components=" ".join(ARCHIVE.components),
-        name="Packages.xz",
-    )
+    """A suite of Ubuntu's archive (amd64) and of its ports archive (arm64), the same versions."""
+    for uri, apt_arch in ((ARCHIVE_URI, "amd64"), (PORTS_URI, "arm64")):
+        repo.add(
+            UBUNTU,
+            f"{uri}/dists/{suite}",
+            {f"{part}/binary-{apt_arch}/": v for part, v in versions.items()},
+            components=" ".join(ARCHIVE.components),
+            name="Packages.xz",
+        )
 
 
 def ubuntu_archive(repo: Repo, driver: list[str]) -> None:
@@ -553,8 +624,9 @@ def ubuntu_archive(repo: Repo, driver: list[str]) -> None:
         )
 
 
-def index_url(suite: str, part: str) -> str:
-    return f"{ARCHIVE.uri}/dists/{suite}/{part}/binary-amd64/Packages.xz"
+def index_url(suite: str, part: str, apt_arch: str = "amd64") -> str:
+    uri = ARCHIVE_URI if apt_arch == "amd64" else PORTS_URI
+    return f"{uri}/dists/{suite}/{part}/binary-{apt_arch}/Packages.xz"
 
 
 def test_a_distribution_pin_is_searched_until_found() -> None:
@@ -569,9 +641,12 @@ def test_a_distribution_pin_is_searched_until_found() -> None:
     )
     assert run(lock, repo) == []
     assert repo.fetched == [
-        f"{ARCHIVE.uri}/dists/noble-updates/InRelease",
+        f"{ARCHIVE_URI}/dists/noble-updates/InRelease",
         index_url("noble-updates", "main"),
         index_url("noble-updates", "restricted"),
+        f"{PORTS_URI}/dists/noble-updates/InRelease",
+        index_url("noble-updates", "main", "arm64"),
+        index_url("noble-updates", "restricted", "arm64"),
     ]
 
 
@@ -585,15 +660,21 @@ def test_a_distribution_pin_in_no_suite_names_every_index_read() -> None:
             }
         }
     )
-    read = [
-        index_url(suite, part)
-        for suite in ("noble-updates", "noble-security", "noble")
-        for part in ARCHIVE.components
-    ]
+
+    def read(apt_arch: str) -> str:
+        return ", ".join(
+            index_url(suite, part, apt_arch)
+            for suite in ("noble-updates", "noble-security", "noble")
+            for part in ARCHIVE.components
+        )
+
     assert run(lock, repo) == [
         "error: packages.nvidia_driver.ubuntu-24.04: nvidia-driver-580-open"
-        f" 580.178.04-0ubuntu0.24.04.1 is in none of {', '.join(read)}, so apt cannot install"
-        " it; renew the pin (docs/how-to/update-versions.md)"
+        f" 580.178.04-0ubuntu0.24.04.1 is in none of {read('amd64')}, so apt cannot install"
+        " it; renew the pin (docs/how-to/update-versions.md)",
+        "error: packages.nvidia_driver.ubuntu-24.04: nvidia-driver-580-open (aarch64)"
+        f" 580.178.04-0ubuntu0.24.04.1 is in none of {read('arm64')}, so apt cannot install"
+        " it; renew the pin (docs/how-to/update-versions.md)",
     ]
 
 
@@ -610,9 +691,12 @@ def test_the_archive_is_checked_with_the_machine_s_archive_keyring() -> None:
     found = run(lock, repo, read_file=read_file)
     assert asked == ["/usr/share/keyrings/ubuntu-archive-keyring.gpg"]
     assert found == [
-        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin:"
-        f" {ARCHIVE.uri}/dists/noble-updates/InRelease: the signature does not verify with the"
-        " key: BAD"
+        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {ARCHIVE_URI}/dists/noble-updates/InRelease: the signature does not verify with the"
+        " key: BAD",
+        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin (aarch64):"
+        f" {PORTS_URI}/dists/noble-updates/InRelease: the signature does not verify with the"
+        " key: BAD",
     ]
 
 
@@ -658,9 +742,11 @@ def test_only_the_text_the_signature_check_verified_is_read() -> None:
     )
     repo.files[NOBLE_INDEX] = evil
     found = run(doc({"incus": {"ubuntu-24.04": {"incus": "6.0.6-old"}}}), repo)
-    assert len(found) == 1
+    assert len(found) == 2  # the amd64 index refused; the arm64 one lacks the version
+    assert found[1] == gone("incus.ubuntu-24.04", "incus (aarch64)", "6.0.6-old", NOBLE_ARM64)
     assert found[0].startswith(
-        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {NOBLE_INDEX} has SHA256 "
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX} has SHA256 "
     )
 
 
@@ -713,12 +799,13 @@ def test_an_uncompressed_index_is_read_too() -> None:
     repo.add(
         ZABBLY,
         ZABBLY_NOBLE,
-        {"main/binary-amd64/": {"incus": ["1"]}},
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
         components="main",
         name="Packages",
     )
     assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == []
-    assert repo.fetched[-1] == f"{ZABBLY_NOBLE}/main/binary-amd64/Packages"
+    assert f"{ZABBLY_NOBLE}/main/binary-amd64/Packages" in repo.fetched
+    assert repo.fetched[-1] == f"{ZABBLY_NOBLE}/main/binary-arm64/Packages"
 
 
 def test_the_repository_of_each_layout() -> None:
@@ -829,11 +916,19 @@ def test_an_armored_vendor_key_is_dearmored_for_the_check() -> None:
 def test_a_sha512_mismatch_fails_and_neither_a_404_nor_a_mismatch_is_tried_again() -> None:
     repo = network()
     base = CTK_URI.format(deb_arch="amd64")
-    repo.add(CTK, base, {"": {"tk": ["1"]}}, hashes=("SHA512",), name="Packages.xz")
+    for apt_arch in ("amd64", "arm64"):
+        repo.add(
+            CTK,
+            CTK_URI.format(deb_arch=apt_arch),
+            {"": {"tk": ["1"]}},
+            hashes=("SHA512",),
+            name="Packages.xz",
+            arch=apt_arch,
+        )
     repo.files[f"{base}/Packages.xz"] = lzma.compress(packages({"tk": ["1", "2"]}))
     found = run(doc({"nvidia_container_toolkit": {"ubuntu-24.04": {"tk": "1"}}}), repo)
     assert len(found) == 1
-    assert f"cannot check the pin: {base}/Packages.xz has SHA512 " in found[0]
+    assert f"cannot check the pin (x86_64): {base}/Packages.xz has SHA512 " in found[0]
     assert repo.fetched.count(f"{base}/Packages.xz") == 1
     repo = network()
     zabbly(repo, ["1"])
@@ -854,7 +949,14 @@ def test_every_component_of_a_vendor_repository_is_read() -> None:
     repo.add(
         ZABBLY,
         ZABBLY_NOBLE,
-        {"main/binary-amd64/": {"incus": ["1"]}, "extra/binary-amd64/": {"incus-ui": ["2"]}},
+        {
+            index: versions
+            for arch in ("amd64", "arm64")
+            for index, versions in (
+                (f"main/binary-{arch}/", {"incus": ["1"]}),
+                (f"extra/binary-{arch}/", {"incus-ui": ["2"]}),
+            )
+        },
         components="main extra",
     )
     found = checks.package_findings(
@@ -923,7 +1025,8 @@ def test_a_corrupt_index_fails_the_pin_without_ending_the_check(broken: bytes) -
     found = run(lock, repo)
     assert len(found) == 1
     assert found[0].startswith(
-        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {NOBLE_INDEX} cannot be read: "
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX} cannot be read: "
     )
     # The check went on to the next release, which passed.
     assert f"{ZABBLY_URI}/dists/trixie/main/binary-amd64/Packages.gz" in repo.fetched
@@ -935,3 +1038,248 @@ def test_a_key_the_lock_does_not_have_fails_the_pin_without_ending_the_check() -
     assert run(lock, network()) == [
         "error: packages.incus.ubuntu-24.04: cannot check the pin: KeyError: 'zabbly'"
     ]
+
+
+# --- Valid-Until and flat repositories of every architecture -------------------------------------
+
+NOW = dt.datetime(2026, 11, 28, 12, 0, tzinfo=dt.UTC)
+
+
+@pytest.mark.parametrize(
+    ("valid_until", "refused"),
+    [
+        ("Sat, 28 Nov 2026 11:59:59 UTC", "Valid-Until Sat, 28 Nov 2026 11:59:59 UTC has passed"),
+        ("Sat, 28 Nov 2026 12:00:00 UTC", "Valid-Until Sat, 28 Nov 2026 12:00:00 UTC has passed"),
+        ("Sun, 29 Nov 2026 12:00:00 UTC", ""),
+        ("Sun, 29 Nov 2026 12:00:00 +0000", ""),
+        ("next week", "Valid-Until 'next week' is not a date"),
+    ],
+)
+def test_a_release_file_past_its_valid_until_is_refused(valid_until: str, refused: str) -> None:
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+        extra=f"Valid-Until: {valid_until}\n",
+    )
+    found = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW)
+    if not refused:
+        assert found == []
+        return
+    # Refused once (both architectures read the one release file), before any index.
+    assert len(found) == 1, found
+    assert found[0].startswith(
+        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {ZABBLY_NOBLE}/InRelease: "
+    )
+    assert refused in found[0]
+    assert NOBLE_INDEX not in repo.fetched
+
+
+def test_only_the_signed_valid_until_counts() -> None:
+    # gpgv ignores text outside the signed block: a Valid-Until put there decides nothing.
+    repo = network()
+    zabbly(repo, ["1"])
+    release = f"{ZABBLY_NOBLE}/InRelease"
+    repo.files[release] = b"Valid-Until: Sat, 01 Jan 2000 00:00:00 UTC\n\n" + repo.files[release]
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW) == []
+
+
+FLAT_URI = "https://flat.example/repo"
+
+
+def test_a_flat_repository_of_every_architecture_answers_for_each_architecture() -> None:
+    # One index for every architecture (no {deb_arch} in its URI): a version
+    # built for amd64 alone does not install on arm64.
+    sources = {
+        **SOURCES,
+        "repositories": {
+            **SOURCES["repositories"],
+            "flat": {"type": "apt", "key": "ctk", "uri": FLAT_URI, "suite": "/", "components": []},
+        },
+        "components": {
+            **SOURCES["components"],
+            "tailscale": {"ubuntu": {"source": "vendor_repo", "repo": "flat"}},
+        },
+    }
+    repo = network()
+    repo.add(
+        CTK,
+        FLAT_URI,
+        {"": {"ts": {"amd64": ["2", "1"], "arm64": ["1"]}, "ts-docs": {"all": ["1"]}}},
+    )
+
+    def check(pin: Mapping[str, Any]) -> list[str]:
+        return [
+            str(f)
+            for f in checks.package_findings(
+                doc({"tailscale": {"ubuntu-24.04": pin}}),
+                sources,
+                CODENAMES,
+                fetch=network_with(repo).fetch,
+                verify=repo.verify,
+                policy=quick(),
+            )
+        ]
+
+    assert check({"ts": "1", "ts-docs": "1"}) == []
+    assert check({"ts": "2"}) == [
+        gone("tailscale.ubuntu-24.04", "ts (aarch64)", "2", f"{FLAT_URI}/Packages.gz")
+    ]
+    assert check({"ts": {"x86_64": "2", "aarch64": "1"}}) == []
+    assert check({"ts": {"x86_64": "1", "aarch64": "2"}}) == [
+        gone("tailscale.ubuntu-24.04", "ts (aarch64)", "2", f"{FLAT_URI}/Packages.gz")
+    ]
+
+
+def test_an_index_keeps_only_the_packages_of_the_architecture_asked() -> None:
+    listed = [
+        {"Package": "a", "Version": "1", "Architecture": "amd64"},
+        {"Package": "a", "Version": "2", "Architecture": "arm64"},
+        {"Package": "b", "Version": "1", "Architecture": "all"},
+        {"Package": "c", "Version": "1"},
+    ]
+    assert [p["Version"] + p["Package"] for p in aptindex.of_arch(listed, "arm64")] == [
+        "2a",
+        "1b",
+        "1c",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("valid_until", "passed"),
+    [("Sat, 28 Nov 2026 11:59:59 -0000", True), ("Sat, 28 Nov 2026 12:00:01 -0000", False)],
+)
+def test_a_valid_until_without_a_zone_is_read_as_utc(valid_until: str, passed: bool) -> None:
+    # "-0000" is RFC 2822's date of unknown zone: Python reads it without one.
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+        extra=f"Valid-Until: {valid_until}\n",
+    )
+    found = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW)
+    assert found == (
+        [
+            f"error: packages.incus.ubuntu-24.04: cannot check the pin: {ZABBLY_NOBLE}/InRelease:"
+            f" Valid-Until {valid_until} has passed: a stale release file (a mirror out of date,"
+            " or an old one served again)"
+        ]
+        if passed
+        else []
+    )
+
+
+def test_a_field_name_counts_in_any_case() -> None:
+    # apt compares field names without case: a lower-case valid-until still dates the file.
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+        extra="valid-until: Thu, 01 Jan 2026 00:00:00 UTC\n",
+    )
+    (found,) = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW)
+    assert "Valid-Until Thu, 01 Jan 2026 00:00:00 UTC has passed" in found
+    index = [
+        {"Package": "a", "architecture": "arm64"},
+        {"Package": "b", "ARCHITECTURE": "all"},
+        {"Package": "c"},
+    ]
+    assert [p["Package"] for p in aptindex.of_arch(index, "amd64")] == ["b", "c"]
+    assert [p["Package"] for p in aptindex.of_arch(index, "arm64")] == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize(
+    "pin",
+    [
+        # A version per architecture: both fail alike.
+        {"incus": {"x86_64": "1", "aarch64": "2"}},
+        # x86_64 has only a package's one version, aarch64 both kinds.
+        {"incus": {"x86_64": "TODO(verify)", "aarch64": "2"}, "incus-client": "1"},
+    ],
+)
+def test_one_failure_of_every_architecture_is_reported_once_for_the_whole_pin(
+    pin: dict[str, Any],
+) -> None:
+    repo = network()
+    repo.add(
+        OTHER,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+    )
+    assert run(doc({"incus": {"ubuntu-24.04": pin}}), repo) == [
+        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {ZABBLY_NOBLE}/InRelease:"
+        " the signature does not verify with the key: BAD"
+    ]
+
+
+def test_a_failure_of_one_architecture_names_it() -> None:
+    repo = network()
+    zabbly(repo, ["1"])
+    repo.files.pop(NOBLE_ARM64)
+    assert run(
+        doc({"incus": {"ubuntu-24.04": {"incus": {"x86_64": "1", "aarch64": "1"}}}}), repo
+    ) == [
+        f"error: packages.incus.ubuntu-24.04: cannot check the pin (aarch64): {NOBLE_ARM64}:"
+        " HTTP 404"
+    ]
+
+
+@pytest.mark.parametrize("second", ["valid-until", "Valid-Until"])
+def test_a_release_file_naming_a_field_twice_is_refused(second: str) -> None:
+    # The later date would hide behind the earlier one, or the other way round.
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+        extra=(
+            f"Valid-Until: Sun, 29 Nov 2026 12:00:00 UTC\n{second}: Thu, 01 Jan 2026 00:00:00 UTC\n"
+        ),
+    )
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW) == [
+        f"error: packages.incus.ubuntu-24.04: cannot check the pin: {ZABBLY_NOBLE}/InRelease:"
+        f" a paragraph names the field '{second}' twice"
+    ]
+    assert NOBLE_INDEX not in repo.fetched
+
+
+def test_an_index_paragraph_naming_a_field_twice_is_refused() -> None:
+    index = b"Package: incus\nVersion: 1\nArchitecture: arm64\narchitecture: amd64\n"
+    with pytest.raises(aptindex.AptIndexError, match="names the field 'architecture' twice"):
+        list(aptindex.paragraphs(index.decode()))
+    repo = network()
+    zabbly(repo, ["1"])
+    # The amd64 index replaced, its hash in the signed release file with it.
+    old, new = repo.files[NOBLE_INDEX], gzip.compress(index, mtime=0)
+    release = f"{ZABBLY_NOBLE}/InRelease"
+    stated = f"{hashlib.sha256(old).hexdigest()} {len(old)} ".encode()
+    assert repo.files[release].count(stated) == 1
+    repo.files[release] = repo.files[release].replace(
+        stated, f"{hashlib.sha256(new).hexdigest()} {len(new)} ".encode()
+    )
+    repo.files[NOBLE_INDEX] = new
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == [
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX}: a paragraph names the field 'architecture' twice"
+    ]
+
+
+def test_a_field_name_with_spaces_before_its_colon_counts() -> None:
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{arch}/": {"incus": ["1"]} for arch in ("amd64", "arm64")},
+        components="main",
+        extra="Valid-Until : Thu, 01 Jan 2026 00:00:00 UTC\n",
+    )
+    (found,) = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW)
+    assert "Valid-Until Thu, 01 Jan 2026 00:00:00 UTC has passed" in found
