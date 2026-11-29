@@ -392,6 +392,8 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_vault_keys",
         "pinka_researcher_memberships",
         "pinka_account_ids",
+        "pinka_fresh_ids",
+        "pinka_removed_record_problems",
         "pinka_key_entries",
         "pinka_new_memberships",
         "pinka_component_packages",
@@ -972,3 +974,81 @@ def test_bases_that_form_a_cycle_are_refused_by_name(bases: dict[str, str], mess
     with pytest.raises(pinka.PinkaFilterError) as refused:
         pinka.image_build_order(list(bases), blueprints(**bases))
     assert str(refused.value) == f"golden image blueprints whose bases form a cycle: {message}"
+
+
+def test_fresh_ids_are_above_every_recorded_one_and_skip_those_in_use() -> None:
+    removed = [
+        {"name": "researcher1", "uid": "1001", "gid": "1001"},
+        {"name": "researcher3", "uid": "1003", "gid": "1005"},
+        {"name": "odd", "uid": "", "gid": "x"},
+    ]
+    passwd = {"root": ["x", "0", "0"], "owner1": ["x", "1004", "1004"], "x1": ["x", "900", "1006"]}
+    group = {"root": ["x", "0", ""], "owner1": ["x", "1004", ""], "taken": ["x", "1007", ""]}
+    ids = pinka.fresh_ids(["r4", "r5", "taken"], removed, passwd, group, ["pinka", "owner1"])
+    # pinka (absent) first: GID 1008, above 1005, skipping 1006 (an account's)
+    # and 1007 (a group's); owner1 exists and gets none. Then UIDs above 1003,
+    # skipping 1004 (in use), and GIDs after pinka's; an existing group gets no GID.
+    assert ids == {
+        "groups": {"pinka": "1008"},
+        "accounts": {
+            "r4": {"uid": "1005", "gid": "1009"},
+            "r5": {"uid": "1006", "gid": "1010"},
+            "taken": {"uid": "1007", "gid": ""},
+        },
+    }
+    # Without a recorded entry, the system picks them as before.
+    assert pinka.fresh_ids(["r4"], [], passwd, group, ["pinka"]) == {"groups": {}, "accounts": {}}
+    assert pinka.fresh_ids(["r4"], None, passwd, group) == {"groups": {}, "accounts": {}}
+
+
+def test_fresh_ids_never_fall_below_the_range_of_ordinary_accounts() -> None:
+    # Only service accounts (system IDs) recorded: a new researcher still gets 1000.
+    removed = [{"name": "pinka-build", "uid": "990", "gid": "990"}]
+    ids = pinka.fresh_ids(["r1"], removed, {}, {}, ["pinka"])
+    assert ids == {"groups": {"pinka": "1000"}, "accounts": {"r1": {"uid": "1000", "gid": "1001"}}}
+
+
+def test_fresh_ids_refuse_to_pass_the_id_range() -> None:
+    # The range's end itself is still an ordinary ID (UID_MAX is inclusive).
+    at_end = [{"name": "r", "uid": str(pinka.ID_MAX - 1), "gid": "1000"}]
+    assert pinka.fresh_ids(["r4"], at_end, {}, {})["accounts"]["r4"]["uid"] == str(pinka.ID_MAX)
+    removed = [{"name": "r", "uid": str(pinka.ID_MAX), "gid": "1000"}]
+    with pytest.raises(pinka.PinkaFilterError, match="no free UID above 60000 up to 60000"):
+        pinka.fresh_ids(["r4"], removed, {}, {})
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ('{"schema_version": 1, "accounts": [{"name": "r", "uid": "1001", "gid": "1001"}]}', ""),
+        ('{"accounts": []}', ""),
+        ("{", "it is no JSON"),
+        ("", "it is no JSON"),
+        ("[]", "its accounts are no list of entries"),
+        ('{"accounts": {"r": {}}}', "its accounts are no list of entries"),
+        ('{"accounts": [1, "x"]}', "its accounts are no list of entries"),
+        (
+            '{"accounts": [{"name": "r", "uid": "x", "gid": "1"}]}',
+            "the entry of 'r' has no numeric UID and GID",
+        ),
+        (
+            '{"accounts": [{"name": "r", "uid": "1"}]}',
+            "the entry of 'r' has no numeric UID and GID",
+        ),
+        (
+            '{"accounts": [{"name": "r", "uid": "\u00b2", "gid": "1"}]}',
+            "the entry of 'r' has no numeric UID and GID",
+        ),
+    ],
+)
+def test_the_record_of_removed_accounts_is_read_as_uninstall_reads_it(
+    text: str, problem: str
+) -> None:
+    assert pinka.removed_record_problems(text) == problem
+
+
+def test_fresh_ids_skip_getent_fields_that_are_not_decimal() -> None:
+    removed = [{"name": "r", "uid": "1001", "gid": "1001"}]
+    passwd = {"odd": ["x", "²", "٣"], "owner1": ["x", "1002", "1002"]}
+    ids = pinka.fresh_ids(["r2"], removed, passwd, {"g": ["x", "²", ""]})
+    assert ids["accounts"] == {"r2": {"uid": "1003", "gid": "1003"}}

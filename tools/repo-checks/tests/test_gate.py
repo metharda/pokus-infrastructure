@@ -82,6 +82,19 @@ def test_counts_unittest_results(result: str, expected: tuple[int, int, int]) ->
     assert (counts.passed, counts.failed, counts.skipped) == expected
 
 
+def test_names_expected_failures_and_unexpected_passes() -> None:
+    output = (
+        "skipped test: t/test_a.py::test_x (expected failure; reason: bug 1)\n"
+        "unexpected pass: t/test_a.py::test_y (reason: bug 2)\n"
+        "  unexpected pass: t/test_b.py::test_z (reason: bug 3)\n"
+    )
+    assert gate.parse(output).skipped_tests == [
+        "skipped test: t/test_a.py::test_x (expected failure; reason: bug 1)",
+        "unexpected pass: t/test_a.py::test_y (reason: bug 2)",
+        "unexpected pass: t/test_b.py::test_z (reason: bug 3)",
+    ]
+
+
 def test_adds_several_suites_of_one_step() -> None:
     output = "Ran 114 tests in 1.3s\n\nOK (skipped=1)\nRan 205 tests in 2.4s\n\nOK\n"
     counts = gate.parse(output)

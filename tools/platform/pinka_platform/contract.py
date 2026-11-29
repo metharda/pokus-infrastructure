@@ -26,7 +26,7 @@ DEFAULT_DIR = _default_dir()
 SCHEMA_FILE = "platform-manifest.schema.json"
 PROFILES_FILE = "profiles.yml"
 RESERVED_FILE = "reserved-names.yml"
-_SIZE_RE = re.compile(r"^([1-9][0-9]*)([KMG])$")
+_SIZE_RE = re.compile(r"^([1-9][0-9]*)([KMG])\Z")
 _UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3}
 
 

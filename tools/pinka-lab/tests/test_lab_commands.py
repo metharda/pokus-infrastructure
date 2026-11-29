@@ -6,6 +6,7 @@ import contextlib
 import functools
 import io
 import json
+import re
 import unittest
 from collections.abc import Callable
 from typing import Any
@@ -614,6 +615,27 @@ class UsersTest(unittest.TestCase):
             commands.user_add(system, lab(), "researcher3", "/tmp/bad.pub", False)
         with self.assertRaisesRegex(CommandError, "cannot read"):
             commands.user_add(system, lab(), "researcher3", "/tmp/none.pub", False)
+        self.assertEqual(system.written, {})
+
+    def test_a_key_file_with_a_control_character_is_refused(self) -> None:
+        cases = {
+            "/tmp/esc.pub": (
+                KEY.rstrip("\n") + " a\x1bb\n",
+                "line 1 holds a control character (U+001B)",
+            ),
+            "/tmp/crlf.pub": (
+                KEY.replace("\n", "\r\n"),
+                "line 1 holds a control character (U+000D)",
+            ),
+            "/tmp/c1.pub": (
+                KEY + KEY.rstrip("\n") + "\x85\n",
+                "line 2 holds a control character (U+0085)",
+            ),
+        }
+        system = self.host(**{path: text for path, (text, _) in cases.items()})
+        for path, (_, message) in cases.items():
+            with self.assertRaisesRegex(CommandError, re.escape(message)):
+                commands.user_add(system, lab(), "researcher3", path, False)
         self.assertEqual(system.written, {})
 
     def test_remove(self) -> None:

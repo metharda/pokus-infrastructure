@@ -190,7 +190,7 @@ DESCRIPTIONS = {
     "commands": "Commands; also every command already on the PATH.",
     "platform_names": "Platform names.",
 }
-_UNIT_RE = re.compile(r"^(pinka-[a-z0-9@-]+?)\.(service|timer|socket|target|slice)\.j2$")
+_UNIT_RE = re.compile(r"^(pinka-[a-z0-9@-]+?)\.(service|timer|socket|target|slice)\.j2\Z")
 
 
 def _collected(root: Path) -> dict[str, set[str]]:

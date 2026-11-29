@@ -172,7 +172,12 @@ Host detection failed unexpectedly, or preflight refused its options or
 the requirements plan. A refusal says so above the exit line ("preflight
 refused its options or the requirements plan (exit status 2)"), after
 preflight's own message, which names the setting: correct it in host_vars
-and run bootstrap again. Otherwise the Python traceback is in the log. Run
+and run bootstrap again. If preflight's message says "the host profile would
+hold control characters", a value it read from the host (a firmware string
+such as the product name, `/etc/os-release`, the CPU model or a GPU's name)
+holds a control character; the message names each one by its path in the
+profile and its code point, and nothing was written. Report it with the
+named file's content (for example `cat /sys/class/dmi/id/product_name | od -c`). Otherwise the Python traceback is in the log. Run
 preflight alone to reproduce it without changing anything:
 
 <!-- qa:run env=E2 -->
@@ -225,7 +230,18 @@ collections failed. The lines above the exit line name the step.
 
 The Ansible play failed without a bootstrap signal, or `pinka` is not
 installed after the play. The failing task and its error are in the log, just
-above the play recap. Fix the cause and run bootstrap again; tasks that already
+above the play recap.
+
+If the first task failed with "values the play would render hold control
+characters", a value of the host variables, the vault, the plan, the host
+profile, a researcher's key file or `models.lock.yml`, or what one of its
+templates renders to (a file it reads, an environment variable), holds a
+control character (a
+newline inside a value, a carriage return from a file saved with Windows
+line ends, an escape): the message names each one by its path (for example
+`researchers/0/name`) and its code point, never the value, and nothing on
+the host changed. Correct the value and run bootstrap again; the installer
+and preflight refuse the same in the answers file and the plan. Fix the cause and run bootstrap again; tasks that already
 succeeded report no changes.
 
 ## Exit code 64: usage error {#exit-code-64}
@@ -248,6 +264,10 @@ cause and run bootstrap again:
 
 - A rule of the manifest or the release (for example `secrets-forbidden`,
   `command-missing`): fix the release and tag a new version.
+  `control-character`: a string of the manifest (`<where>` is its path)
+  holds a control character such as a newline, a carriage return or an
+  escape; the line names its code point, not the value. Only a job's
+  command may carry newlines and tabs.
   [Platform manifest](../reference/platform-manifest.md) and
   [Platform privilege profiles](../reference/platform-profiles.md) describe
   every rule.

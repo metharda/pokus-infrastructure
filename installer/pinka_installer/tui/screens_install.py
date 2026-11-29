@@ -47,7 +47,7 @@ HALF_BLOCKS = {(1, 1): "█", (1, 0): "▀", (0, 1): "▄", (0, 0): " "}
 EXIT_WSL_RESTART = 75
 EXIT_REBOOT = 76
 DOCTOR_CODES = (0, 1, 2)
-EXIT_LINE_RE = re.compile(r"^readonly EXIT_[A-Z_]+=(\d+)\s+# ([^:]+): (.*)$")
+EXIT_LINE_RE = re.compile(r"^readonly EXIT_[A-Z_]+=(\d+)\s+# ([^:]+): (.*)\Z")
 
 
 def exit_meanings(exitcodes: Path) -> dict[int, str]:

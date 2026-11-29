@@ -17,7 +17,11 @@ argument_specs:
         type: list
         elements: str
         required: true
-        description: Researchers that are locked (password, shell nologin, expired), never deleted.
+        description: >-
+          Researchers that are locked (password, shell nologin, expired), never deleted; a name of an
+          account or group of infra or of the active platform, root, an account of UID 0, and an
+          account that existed before pinka (unless the install record knows it as pinka's) are
+          refused; with a legacy install record only names in researchers are taken.
       infra_accounts:
         type: list
         elements: dict

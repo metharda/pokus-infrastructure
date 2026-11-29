@@ -7,6 +7,7 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
 import stat
 import tempfile
 import unittest
@@ -206,3 +207,22 @@ class RenderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlCharacterTest(unittest.TestCase):
+    def test_a_host_value_with_a_control_character_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "root")
+            shutil.copytree(FIXTURE, root, symlinks=True)
+            dmi = os.path.join(root, "sys/class/dmi/id")
+            os.makedirs(dmi, exist_ok=True)
+            with open(os.path.join(dmi, "product_name"), "w", encoding="utf-8") as handle:
+                handle.write("Lab\x1b[31mBox\n")
+            output = os.path.join(tmp, "profile.json")
+            code, out, err = run_cli("--root", root, "--offline", "--quiet", "--output", output)
+        self.assertEqual(code, 40)
+        self.assertEqual(out, "")
+        self.assertFalse(os.path.exists(output))
+        self.assertIn("holds a control character (U+001B at 3)", err)
+        self.assertIn("refused (preflight_error)", err)
+        self.assertNotIn("Box", err)

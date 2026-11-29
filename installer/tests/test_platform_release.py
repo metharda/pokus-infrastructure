@@ -156,3 +156,31 @@ def test_another_active_platform_needs_the_replace_option(repo: Path, tmp_path: 
     assert any("--replace-platform other" in p for p in refused.problems), refused.problems
     replaced = run("other")
     assert replaced.ok, replaced.problems or replaced.error
+
+
+def test_platform_settings_with_a_control_character_are_refused_before_any_file(
+    repo: Path, tmp_path: Path
+) -> None:
+    answers = answers_for(repo)
+    answers.source_trust.known_hosts = ["git.example.com ssh-ed25519 AAAAexample\x1b"]
+    with pytest.raises(ValueError, match=r"source_trust/known_hosts/0: holds a control character"):
+        release.tool_settings(answers, tmp_path, LOCK, deploy_key=tmp_path / "key")
+    assert not (tmp_path / "known_hosts").exists()
+    assert not (tmp_path / "allowed_signers").exists()
+    found = inspect(answers, tmp_path / "host", full=False)
+    assert not found.ok and "control characters" in found.error
+    assert not (tmp_path / "host" / "var" / "lib" / "pinka" / "git").exists()
+    answers = answers_for(repo)
+    answers.platform.repo += "\x9b"
+    found = inspect(answers, tmp_path / "host", full=False)
+    assert not found.ok and "platform/repo: holds a control character (U+009B" in found.error
+
+
+def test_platform_settings_are_checked_before_the_inspection_writes_its_plan(
+    repo: Path, tmp_path: Path
+) -> None:
+    answers = answers_for(repo)
+    answers.platform_settings = {"job": "a\x1bb"}
+    found = inspect(answers, tmp_path / "host", full=True)
+    assert not found.ok and "platform_settings/job: holds a control character" in found.error
+    assert not list((tmp_path / "host").rglob("plan.json"))

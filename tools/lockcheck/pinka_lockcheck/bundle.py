@@ -54,13 +54,13 @@ PACKAGE_NAME = "pokus-infrastructure"
 FORMAT = 1
 # The first line of a license text is shown up to this many characters.
 TITLE_WIDTH = 72
-TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
-HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)\Z")
+HEX40_RE = re.compile(r"^[0-9a-f]{40}\Z")
 SPDX_LINE_RE = re.compile(r"SPDX-License-Identifier:[ \t]*([^\r\n]+)")
 REUSE_ID_RE = re.compile(r'SPDX-License-Identifier\s*=\s*"([^"]+)"')
-SPDX_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*$")
+SPDX_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*\Z")
 # Characters that end the identifier part of a comment line (closing markers).
-SPDX_END_RE = re.compile(r"\s*(?:\*/|-->|#\}|%\}|\"\"\"|''').*$")
+SPDX_END_RE = re.compile(r"\s*(?:\*/|-->|#\}|%\}|\"\"\"|''').*\Z")
 
 Fetch = Callable[[str], bytes]
 

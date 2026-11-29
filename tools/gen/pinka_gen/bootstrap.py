@@ -26,11 +26,11 @@ from pinka_gen.sources import jsonable, load_yaml
 
 LOCK = "versions.lock.yml"
 UV_ARCHES = ("x86_64", "aarch64")
-EXIT_LINE = re.compile(r"^readonly (EXIT_[A-Z_]+)=(\d+) +# ([^:]+): (.+)$")
-OPTION_LINE = re.compile(r"^  (-\S.*?)\s{2,}(\S.*)$")
+EXIT_LINE = re.compile(r"^readonly (EXIT_[A-Z_]+)=(\d+) +# ([^:]+): (.+)\Z")
+OPTION_LINE = re.compile(r"^  (-\S.*?)\s{2,}(\S.*)\Z")
 OPTION_NAME = re.compile(r"--?[a-z][a-z-]*")
 OPTION_WITH_SEPARATOR = re.compile(r"--?[a-z][a-z-]*(,|\s*\|)?")
-REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)$")
+REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)\Z")
 
 
 @dataclass(frozen=True)

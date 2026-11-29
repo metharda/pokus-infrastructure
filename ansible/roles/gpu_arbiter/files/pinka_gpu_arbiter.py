@@ -61,18 +61,18 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
 import yaml
 
-DEPLOYMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[0-9]{1,6}$")
-PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
-ADAPTER_RE = re.compile(r"^(?P<name>[a-z][a-z0-9-]{0,62})@(?P<sha256>[0-9a-f]{64})$")
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-RUN_RE = re.compile(r"^[a-z][a-z0-9]{0,9}-[0-9]{8}t[0-9]{6}-[0-9a-f]{8}$")
-SPLIT_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
+DEPLOYMENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[0-9]{1,6}\Z")
+PROFILE_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}\Z")
+ADAPTER_RE = re.compile(r"^(?P<name>[a-z][a-z0-9-]{0,62})@(?P<sha256>[0-9a-f]{64})\Z")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
+RUN_RE = re.compile(r"^[a-z][a-z0-9]{0,9}-[0-9]{8}t[0-9]{6}-[0-9a-f]{8}\Z")
+SPLIT_RE = re.compile(r"^[a-z][a-z0-9_-]*\Z")
 SPEC_KEYS = {
     "id",
     "version",
@@ -667,9 +667,16 @@ class Arbiter:
             The spec.
 
         Raises:
-            ArbiterError: If the spec is malformed or does not match its file name.
+            ArbiterError: If the spec is malformed, holds a control character
+                or does not match its file name.
         """
         spec = _load_yaml(self.deployment_path(deployment))
+        # Its values reach current.yaml and vLLM's command line.
+        found = problems(spec)
+        if found:
+            raise ArbiterError(
+                f"{deployment}: control characters (C0, C1 or DEL): " + "; ".join(found)
+            )
         unknown = sorted(set(spec) - SPEC_KEYS)
         if unknown:
             raise ArbiterError(f"{deployment}: unknown keys {', '.join(unknown)}")
@@ -1705,6 +1712,14 @@ class Arbiter:
             raise ArbiterError("only the controller and root may use the GPU arbiter")
         if not isinstance(request, dict) or request.get("request") not in REQUESTS:
             raise ArbiterError(f"request must be one of {', '.join(REQUESTS)}")
+        # Every value of a request can reach a record or a job's environment
+        # (hyperparameters, instance ids, provenance): none may hold a control
+        # character; the problems name the path, never the value.
+        found = problems(request)
+        if found:
+            raise ArbiterError(
+                "the request holds control characters (C0, C1 or DEL): " + "; ".join(found)
+            )
         kind = request["request"]
         requester = "root" if uid == 0 else self.config.peer
         if uid != 0 and self.config.node_role == "inference" and kind not in SERVING_ONLY:
@@ -1783,6 +1798,55 @@ FIXED_OPTIONS = (
 
 
 # --- submissions, datasets and trees ----------------------------------------------------
+
+
+# Control characters in a request: the walk of
+# preflight/pinka_preflight/controlchars.py (a test holds the copies equal).
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
+
+
+def problems(value: Any, where: str = "", exempt: Collection[str] = ()) -> list[str]:  # noqa: ANN401 - any loaded value
+    """Every string in a value (keys included) that holds a control character.
+
+    Args:
+        value: A loaded structure (mappings, lists, strings, scalars).
+        where: The path of ``value`` itself ("" at the top).
+        exempt: Paths whose values are not checked here (each has its own check).
+
+    Returns:
+        One ``path: ...`` per string that holds one, in the structure's order.
+    """
+    found: list[str] = []
+    _walk(value, where, frozenset(exempt), found)
+    return found
+
+
+def _walk(value: Any, where: str, exempt: frozenset[str], found: list[str]) -> None:  # noqa: ANN401 - any loaded value
+    if where in exempt:
+        return
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            text = str(key)
+            path = f"{where}/{text}" if where else text
+            bad = CONTROL.search(text)
+            if bad:
+                shown = f"{where}/" if where else ""
+                found.append(
+                    f"{shown}(a key): holds a control character "
+                    f"(U+{ord(bad.group()):04X} at {bad.start()})"
+                )
+                continue
+            _walk(item, path, exempt, found)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _walk(item, f"{where}/{index}" if where else str(index), exempt, found)
+    elif isinstance(value, str):
+        bad = CONTROL.search(value)
+        if bad:
+            found.append(
+                f"{where or '(top)'}: holds a control character "
+                f"(U+{ord(bad.group()):04X} at {bad.start()})"
+            )
 
 
 def check_submission(job: Mapping[str, Any], submission: Mapping[str, Any]) -> dict[str, Any]:
@@ -1880,9 +1944,10 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-# What a path of a dataset or adapter may not hold: a control character or a
-# backslash (sha256sum escapes both, and a newline would end its line).
-HASH_PATH_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f\\]")
+# What a path of a dataset or adapter may not hold: a control character (C0,
+# DEL or C1: sha256sum escapes C0, a newline would end its line, and the
+# path is written into the records) or a backslash.
+HASH_PATH_FORBIDDEN = re.compile(r"[\x00-\x1f\x7f-\x9f\\]")
 
 
 def hash_path(relative: str) -> str:

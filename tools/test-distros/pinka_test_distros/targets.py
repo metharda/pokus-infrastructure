@@ -9,7 +9,7 @@ from typing import Any
 
 import yaml
 
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,40}$")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,40}\Z")
 FIREWALLS = ("nftables", "firewalld", "ufw")
 # What the uninstall lane's variant installs before pinka (Debian family only).
 PREEXISTING = ("docker", "tailscale")

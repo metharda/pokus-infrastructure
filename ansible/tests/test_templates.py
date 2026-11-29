@@ -10,6 +10,7 @@ wsl.conf, the updates, sshd and the firewall.
 
 from __future__ import annotations
 
+import base64
 import configparser
 import fnmatch
 import json
@@ -1293,6 +1294,249 @@ def test_researchers_never_take_an_account_of_the_lab(name: str, clash: bool) ->
     assert names.index("Refuse researchers named like an account or group of the lab") < (
         names.index("Create the researchers")
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "clash"),
+    [
+        ("researcher1", False),
+        ("pinka-build", True),
+        ("pinka", True),
+        ("demo-ctl", True),
+        ("demo-db", True),
+        ("pinka-restricted", True),
+    ],
+)
+def test_removed_researchers_never_lock_an_account_of_the_lab(name: str, clash: bool) -> None:
+    # researchers_removed locks and expires what it names: one of the lab's
+    # accounts or groups there is refused before anything changes.
+    platform = {
+        "accounts": [{"name": "demo-ctl"}],
+        "groups": ["demo-db"],
+        "infra_groups": ["pinka-restricted"],
+    }
+    variables = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        researchers=[{"name": "researcher2"}],
+        researchers_removed=[name, "researcher9"],
+        active_platform=platform,
+    )
+    assert evaluate("users_groups_removed_clashes", variables) == ([name] if clash else [])
+    tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
+    names = [t["name"] for t in tasks]
+    refuse = names.index("Refuse removed researchers named like an account or group of the lab")
+    assert refuse < names.index("Lock removed researchers (data is kept)")
+    assert refuse < names.index("Remove non-admins and removed researchers from pinka-admin")
+    task = tasks[refuse]["ansible.builtin.assert"]
+    assert task["that"] == "users_groups_removed_clashes | length == 0"
+
+
+@pytest.mark.parametrize(
+    ("name", "refused"),
+    [
+        ("root", True),  # never, whatever the record says
+        ("owner1", True),  # existed before pinka: never changed
+        # A researcher pinka created, kept by an earlier uninstall: it existed
+        # before this install, and the record took it over as pinka's.
+        ("researcher1", False),
+        ("researcher9", False),  # no account at all: the role only warns about it
+    ],
+)
+def test_removed_researchers_are_never_root_or_accounts_from_before_pinka(
+    name: str, refused: bool
+) -> None:
+    variables = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        researchers=[{"name": "researcher2"}],
+        researchers_removed=[name],
+        pinka_preexisting={"users": ["root", "owner1", "daemon", "researcher1"], "groups": {}},
+        pinka_record_added={"accounts": ["researcher1", "pinka-build"]},
+    )
+    assert evaluate("users_groups_removed_preexisting", variables) == ([name] if refused else [])
+    # A legacy record decides nothing: root is still refused, others are not.
+    legacy = {**variables, "pinka_preexisting": {}, "pinka_record_added": {}}
+    expected = [name] if name == "root" else []
+    assert evaluate("users_groups_removed_preexisting", legacy) == expected
+    tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
+    names = [t["name"] for t in tasks]
+    refuse = names.index("Refuse removed researchers that are root or existed before pinka")
+    assert refuse < names.index("Lock removed researchers (data is kept)")
+    assert refuse < names.index("Remove non-admins and removed researchers from pinka-admin")
+    task = tasks[refuse]["ansible.builtin.assert"]
+    assert task["that"] == "users_groups_removed_preexisting | length == 0"
+
+
+@pytest.mark.parametrize(
+    ("record", "name", "refused"),
+    [
+        ("usable", "researcher9", False),  # the record decides (the test above)
+        ("legacy", "researcher2", False),  # listed in researchers this run
+        ("legacy", "researcher9", True),  # not listed: the record cannot say it is pinka's
+        ("legacy", "owner1", True),
+        ("missing", "researcher2", False),
+        ("missing", "owner1", True),
+    ],
+)
+def test_without_a_usable_record_removed_researchers_are_only_the_listed(
+    record: str, name: str, refused: bool
+) -> None:
+    facts: dict[str, Any] = {
+        "usable": {"pinka_preexisting": {"users": [], "groups": {}}, "pinka_record_legacy": False},
+        "legacy": {"pinka_preexisting": {}, "pinka_record_legacy": True},
+        "missing": {},
+    }[record]
+    variables = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        researchers=[{"name": "researcher2"}],
+        researchers_removed=[name],
+        **facts,
+    )
+    assert evaluate("users_groups_removed_unlisted", variables) == ([name] if refused else [])
+    tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
+    names = [t["name"] for t in tasks]
+    refuse = names.index(
+        "Refuse removed researchers this run does not list without a usable install record"
+    )
+    assert refuse < names.index("Lock removed researchers (data is kept)")
+    assert refuse < names.index("Create the researchers")
+    task = tasks[refuse]["ansible.builtin.assert"]
+    assert task["that"] == "users_groups_removed_unlisted | length == 0"
+
+
+@pytest.mark.parametrize(("name", "refused"), [("toor", True), ("researcher1", False)])
+def test_removed_researchers_are_never_of_uid_0(name: str, refused: bool) -> None:
+    # Whatever the name and the record: an account of UID 0 is never locked.
+    variables = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        researchers=[],
+        researchers_removed=[name, "absent"],
+        ansible_facts={
+            "getent_passwd": {
+                "root": ["x", "0", "0", "", "/root", "/bin/bash"],
+                "toor": ["x", "0", "0", "", "/root", "/bin/sh"],
+                "researcher1": ["x", "1001", "1001", "", "/home/researcher1", "/bin/bash"],
+            }
+        },
+    )
+    assert evaluate("users_groups_removed_uid0", variables) == ([name] if refused else [])
+    tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
+    names = [t["name"] for t in tasks]
+    read = names.index("Read the host's accounts before the refusals")
+    refuse = names.index("Refuse removed researchers of UID 0")
+    assert read < refuse < names.index("Lock removed researchers (data is kept)")
+    assert tasks[read]["ansible.builtin.getent"] == {"database": "passwd"}
+    task = tasks[refuse]["ansible.builtin.assert"]
+    assert task["that"] == "users_groups_removed_uid0 | length == 0"
+
+
+def test_new_researchers_get_ids_above_the_removed_accounts() -> None:
+    record = {
+        "schema_version": 1,
+        "accounts": [
+            {
+                "name": "researcher1",
+                "uid": "1001",
+                "gid": "1001",
+                "group": "researcher1",
+                "home": "/home/researcher1",
+                "removed_at": "2026-11-01T00:00:00Z",
+            },
+        ],
+    }
+    passwd = {
+        "root": ["x", "0", "0", "", "/root", "/bin/bash"],
+        "owner1": ["x", "1002", "1002", "", "/home/owner1", "/bin/bash"],
+        "researcher2": ["x", "1010", "1010", "", "/home/researcher2", "/bin/bash"],
+    }
+    group = {"root": ["x", "0", ""], "owner1": ["x", "1002", ""], "researcher4": ["x", "1003", ""]}
+    base = {
+        "researchers": [{"name": "researcher2"}, {"name": "researcher3"}, {"name": "researcher4"}],
+        "researchers_removed": [],
+        "ansible_facts": {"getent_passwd": passwd, "getent_group": group},
+    }
+    with_record = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        **base,
+        users_groups_removed_stat={"stat": {"exists": True}},
+        users_groups_removed_slurp={
+            "content": base64.b64encode(json.dumps(record).encode()).decode()
+        },
+    )
+    # researcher2 exists (its IDs stay). pinka and pinka-admin (absent) take
+    # GIDs 1004 and 1005 first (1002 and 1003 are taken), never a researcher's;
+    # researcher3 gets UID 1003 (1002 is owner1's) and GID 1006; researcher4's
+    # group exists, so it is not made its primary group.
+    assert evaluate("users_groups_new_researchers", with_record) == ["researcher3", "researcher4"]
+    assert evaluate("users_groups_fresh_ids", with_record) == {
+        "groups": {"pinka": "1004", "pinka-admin": "1005"},
+        "accounts": {
+            "researcher3": {"uid": "1003", "gid": "1006"},
+            "researcher4": {"uid": "1004", "gid": ""},
+        },
+    }
+    with_record["users_groups_ids"] = evaluate("users_groups_fresh_ids", with_record)
+    # researcher4's group exists: with a record it is refused before anything changes.
+    assert evaluate("users_groups_new_with_group", with_record) == ["researcher4"]
+    without = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        **base,
+        users_groups_removed_stat={"stat": {"exists": False}},
+    )
+    assert evaluate("users_groups_fresh_ids", without) == {"groups": {}, "accounts": {}}
+    assert evaluate("users_groups_new_with_group", without) == []
+    tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
+    names = [t["name"] for t in tasks]
+    # Read and checked before anything changes; chosen once.
+    order = [
+        "Read the host's groups",
+        "Look for the record of removed accounts",
+        "Refuse a record of removed accounts that is not root's own",
+        "Read the record of removed accounts",
+        "Refuse a record of removed accounts that cannot be read",
+        "Refuse new researchers whose group exists while removed accounts are recorded",
+        "Choose the IDs of new researchers above the removed accounts'",
+        "Undo uninstall's lock of the kept accounts this lab names",
+        "Record the accounts and groups pinka creates",
+        "Create the primary groups of new researchers above the removed accounts' GIDs",
+        "Create the researchers",
+    ]
+    assert [names.index(n) for n in order] == sorted(names.index(n) for n in order)
+    trust = tasks[names.index(order[2])]["ansible.builtin.assert"]["that"]
+    assert trust == [
+        "users_groups_removed_stat.stat.isreg",
+        "users_groups_removed_stat.stat.uid == 0",
+        "not users_groups_removed_stat.stat.wgrp",
+        "not users_groups_removed_stat.stat.woth",
+    ]
+    assert tasks[names.index(order[6])]["ansible.builtin.set_fact"] == {
+        "users_groups_ids": "{{ users_groups_fresh_ids }}"
+    }
+    groups = tasks[names.index(order[9])]
+    assert groups["ansible.builtin.group"]["gid"] == "{{ item.value.gid }}"
+    user = tasks[names.index(order[10])]["ansible.builtin.user"]
+    assert user["uid"] == (
+        "{{ (users_groups_ids.accounts[item.name] | default({})).uid | default(omit, true) }}"
+    )
+    # The primary group only where this run creates it.
+    for name, primary in (("researcher3", "researcher3"), ("researcher4", None)):
+        value = template_value(
+            user["group"].strip(), {**with_record, "item": {"name": name}, "omit": None}
+        )
+        assert value == primary, name
+    pinka_groups = tasks[names.index("Create the pinka groups")]["ansible.builtin.group"]
+    assert pinka_groups["gid"] == "{{ users_groups_ids.groups[item.name] | default(omit) }}"
+    assert names.index("Create the pinka groups") > names.index(order[6])
+    # The groups it creates are noted in the install record before.
+    added = tasks[names.index(order[8])]["pinka_install_record"]["added"]["groups"]
+    noted = template_value(added.strip(), {**with_record, "users_groups_before_groups": {}})
+    assert "researcher3" in noted and "researcher4" not in noted
+    assert {"pinka", "pinka-admin"} <= set(noted)
 
 
 # What creates an account: the tools, a sysusers.d file, and systemd's

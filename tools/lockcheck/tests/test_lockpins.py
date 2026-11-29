@@ -55,22 +55,22 @@ def grouped(fingerprint: str) -> str:
     return " ".join(groups[:5]) + "  " + " ".join(groups[5:])
 
 
-def packages_index(versions: Mapping[str, list[str]]) -> bytes:
+def packages_index(versions: Mapping[str, list[str]], arch: str = "amd64") -> bytes:
     stanzas = [
-        f"Package: {name}\nVersion: {v}\nArchitecture: any\n"
+        f"Package: {name}\nVersion: {v}\nArchitecture: {arch}\n"
         for name, listed in versions.items()
         for v in listed
     ]
     return gzip.compress("\n".join(stanzas).encode(), mtime=0)
 
 
-def in_release(files: Mapping[str, bytes], components: str = "main") -> bytes:
+def in_release(files: Mapping[str, bytes], components: str = "main", extra: str = "") -> bytes:
     sums = "".join(
         f" {hashlib.sha256(data).hexdigest()} {len(data)} {path}\n" for path, data in files.items()
     )
     body = (
         f"Origin: test\nSuite: x\nArchitectures: amd64 arm64\nComponents: {components}\n"
-        f"SHA256:\n{sums}"
+        f"{extra}SHA256:\n{sums}"
     )
     return (
         "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
@@ -85,7 +85,7 @@ def apt_repo(
     **kwargs: str,
 ) -> dict[str, bytes]:
     files = {
-        f"{component}/binary-{arch}/Packages.gz": packages_index(versions[arch])
+        f"{component}/binary-{arch}/Packages.gz": packages_index(versions[arch], arch)
         for arch in versions
     }
     out = {f"{base}/{path}": data for path, data in files.items()}
@@ -93,9 +93,9 @@ def apt_repo(
     return out
 
 
-def flat_repo(base: str, versions: Mapping[str, list[str]]) -> dict[str, bytes]:
-    """A flat repository (suite ``/``): the index next to its release file."""
-    files = {"Packages.gz": packages_index(versions)}
+def flat_repo(base: str, versions: Mapping[str, list[str]], arch: str) -> dict[str, bytes]:
+    """A flat repository (suite ``/``) of one architecture: the index next to its release file."""
+    files = {"Packages.gz": packages_index(versions, arch)}
     return {f"{base}/Packages.gz": files["Packages.gz"], f"{base}/InRelease": in_release(files)}
 
 
@@ -134,17 +134,27 @@ def modaliases(*ids: str) -> str:
     return "nvidia(" + ", ".join(f"pci:v000010DEd0000{i}sv*sd*bc03sc*i*" for i in ids) + ")"
 
 
+def ubuntu_signed(suite: str, stanzas: str, arch: str) -> dict[str, bytes]:
+    """A suite's signed restricted index of one architecture, in that architecture's archive."""
+    index = gzip.compress(stanzas.encode(), mtime=0)
+    files = {f"restricted/binary-{arch}/Packages.gz": index}
+    base = f"{lockpins.UBUNTU_ARCHIVES[arch]}/dists/{suite}"
+    return {
+        f"{base}/restricted/binary-{arch}/Packages.gz": index,
+        f"{base}/InRelease": in_release(files, components="main restricted"),
+    }
+
+
 def ubuntu_suites(codename: str) -> dict[str, bytes]:
     """The restricted indexes of ``<codename>-security`` and ``<codename>``: an older driver."""
     out = {}
     for suite in (f"{codename}-security", codename):
-        index = gzip.compress(
-            b"Package: nvidia-driver-580-open\nVersion: 580.0-0ubuntu1\n", mtime=0
-        )
-        files = {"restricted/binary-amd64/Packages.gz": index}
-        base = f"{lockpins.UBUNTU_ARCHIVE}/dists/{suite}"
-        out[f"{base}/restricted/binary-amd64/Packages.gz"] = index
-        out[f"{base}/InRelease"] = in_release(files, components="main restricted")
+        for arch in lockpins.UBUNTU_ARCHIVES:
+            out.update(
+                ubuntu_signed(
+                    suite, "Package: nvidia-driver-580-open\nVersion: 580.0-0ubuntu1\n", arch
+                )
+            )
     return out
 
 
@@ -163,14 +173,10 @@ def ubuntu_restricted(
         f"Package: nvidia-driver-580\nVersion: {version}\n"
         f"Modaliases: {modaliases('1D01', '1E04', '2786')}\n",
     ]
-    index = gzip.compress("\n".join(stanzas).encode(), mtime=0)
-    base = f"{lockpins.UBUNTU_ARCHIVE}/dists/{codename}-updates"
-    files = {"restricted/binary-amd64/Packages.gz": index}
-    return {
-        f"{base}/restricted/binary-amd64/Packages.gz": index,
-        f"{base}/InRelease": in_release(files, components="main restricted"),
-        f"{lockpins.UBUNTU_ARCHIVE}/{pool}": deb,
-    }
+    out = {f"{lockpins.UBUNTU_ARCHIVE}/{pool}": deb}
+    for arch in lockpins.UBUNTU_ARCHIVES:
+        out.update(ubuntu_signed(f"{codename}-updates", "\n".join(stanzas), arch))
+    return out
 
 
 def extract(deb: bytes, member: str) -> bytes:
@@ -205,6 +211,7 @@ class World:
                 flat_repo(
                     f"https://nvidia.github.io/libnvidia-container/stable/deb/{arch}",
                     {p: ["1.20.0-1", "1.20.1-1"] for p in CTK_PACKAGES},
+                    arch,
                 )
             )
         codenames = {
@@ -366,6 +373,7 @@ class World:
             gpgv=gpgv,
             read_file=read_file,
             extract=extract,
+            now=lambda: NOW,
         )
 
 
@@ -384,7 +392,9 @@ def pinned_lock() -> dict[str, Any]:
     for release in ("ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "debian-13"):
         pins["docker"][release] = dict.fromkeys(DOCKER_PACKAGES, "2")
         pins["nvidia_container_toolkit"][release] = dict.fromkeys(CTK_PACKAGES, "1.20.1-1")
-        pins["incus"][release] = {"incus": "1:6.0.6-x-202603272003"}
+        pins["incus"][release] = {
+            "incus": {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272249"}
+        }
         pins["tailscale"][release] = {"tailscale": "1.104.1"}
     return lock
 
@@ -830,13 +840,18 @@ def test_a_pinned_version_gone_from_its_index_is_reported() -> None:
     assert gone == [
         "packages.incus.ubuntu-24.04: the pinned incus 1:6.0.5-x-old is no longer in its index;"
         " apt cannot install it",
+        # One version installs on every architecture: looked up in each.
+        "packages.incus.ubuntu-24.04: the pinned incus (aarch64) 1:6.0.5-x-old is no longer in"
+        " its index; apt cannot install it",
         "packages.nvidia_driver.ubuntu-26.04: the pinned nvidia-driver-580-open 570.1-0 is no"
         " longer in its index; apt cannot install it",
+        "packages.nvidia_driver.ubuntu-26.04: the pinned nvidia-driver-580-open (aarch64) 570.1-0"
+        " is no longer in its index; apt cannot install it",
     ]
     assert "# NOT IN THE INDEX: packages.incus.ubuntu-24.04" in text
     # Counted on their own; the one section not pinned is the GPU list of the
     # driver version the lock now names.
-    assert "# 2 pinned version(s) not in their index; see the NOT IN THE INDEX lines" in text
+    assert "# 4 pinned version(s) not in their index; see the NOT IN THE INDEX lines" in text
     assert "# 1 section(s) not pinned; see the NOT PINNED lines" in text
     assert [f.split(":")[0] for f in failed if lockpins.GONE not in f] == ["nvidia_driver_gpus"]
     # The new pin is still printed for the maintainer to paste.
@@ -857,7 +872,8 @@ def test_a_version_per_architecture_is_looked_up_in_its_architecture() -> None:
     lock["packages"]["incus"]["debian-13"] = {
         "incus": {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272003"}
     }
-    # A package's one version is looked up for x86_64 only: the aarch64 build differs.
+    # A package's one version installs on every architecture: the aarch64
+    # index does not list it, so it is gone there.
     lock["packages"]["incus"]["ubuntu-22.04"] = {"incus": "1:6.0.6-x-202603272003"}
     # A marked version is left to the marker check.
     lock["packages"]["incus"]["ubuntu-26.04"] = {
@@ -865,10 +881,12 @@ def test_a_version_per_architecture_is_looked_up_in_its_architecture() -> None:
     }
     text, failed = run(world, lock)
     assert failed == [
+        "packages.incus.ubuntu-22.04: the pinned incus (aarch64) 1:6.0.6-x-202603272003 is no"
+        " longer in its index; apt cannot install it",
         "packages.incus.debian-13: the pinned incus (aarch64) 1:6.0.6-x-202603272003 is no"
-        " longer in its index; apt cannot install it"
+        " longer in its index; apt cannot install it",
     ]
-    assert text.count("# NOT IN THE INDEX: ") == 1
+    assert text.count("# NOT IN THE INDEX: ") == 2
 
 
 def test_package_pins_render_one_version_or_one_per_architecture() -> None:
@@ -909,13 +927,9 @@ def test_a_marked_pin_and_a_package_outside_the_layout_are_not_reported_gone() -
 
 
 def restricted_suite(world: World, suite: str, stanzas: str) -> None:
-    """Replace a suite's signed restricted index of Ubuntu's archive."""
-    index = gzip.compress(stanzas.encode(), mtime=0)
-    base = f"{lockpins.UBUNTU_ARCHIVE}/dists/{suite}"
-    world.files[f"{base}/restricted/binary-amd64/Packages.gz"] = index
-    world.files[f"{base}/InRelease"] = in_release(
-        {"restricted/binary-amd64/Packages.gz": index}, components="main restricted"
-    )
+    """Replace a suite's signed restricted indexes in Ubuntu's archives (amd64 and arm64)."""
+    for arch in lockpins.UBUNTU_ARCHIVES:
+        world.files.update(ubuntu_signed(suite, stanzas, arch))
 
 
 def test_the_driver_is_the_newest_over_its_three_suites() -> None:
@@ -982,13 +996,13 @@ def test_every_component_a_repository_names_is_read() -> None:
     base = "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble"
     world.files.update(
         {
-            f"{base}/main/binary-{arch}/Packages.gz": packages_index({"incus": ["1"]})
+            f"{base}/main/binary-{arch}/Packages.gz": packages_index({"incus": ["1"]}, arch)
             for arch in ("amd64", "arm64")
         }
     )
     world.files.update(
         {
-            f"{base}/extra/binary-{arch}/Packages.gz": packages_index({"incus-ui": ["2"]})
+            f"{base}/extra/binary-{arch}/Packages.gz": packages_index({"incus-ui": ["2"]}, arch)
             for arch in ("amd64", "arm64")
         }
     )
@@ -1014,3 +1028,155 @@ def test_every_component_a_repository_names_is_read() -> None:
     pin = lockpins.pin_packages(world.network(), two, "noble", key)
     assert pin.versions["x86_64"] == {"incus": "1", "incus-ui": "2"}
     assert len(pin.index) == 4
+
+
+# --- Valid-Until, one-version pins on arm64, flat repositories --------------------------------
+
+
+@pytest.mark.parametrize(
+    ("valid_until", "problem"),
+    [
+        ("Sat, 17 Oct 2026 11:59:59 UTC", "has passed"),
+        ("Sat, 17 Oct 2026 12:00:00 UTC", "has passed"),
+        ("next week", "is not a date"),
+    ],
+)
+def test_a_release_file_past_its_valid_until_is_not_pinned(valid_until: str, problem: str) -> None:
+    world = World()
+    world.set_meta()
+    base = "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble"
+    files = {
+        p: world.files[f"{base}/{p}"]
+        for p in ("main/binary-amd64/Packages.gz", "main/binary-arm64/Packages.gz")
+    }
+    world.files[f"{base}/InRelease"] = in_release(files, extra=f"Valid-Until: {valid_until}\n")
+    text, failed = run(world)
+    (incus,) = [f for f in failed if f.startswith("packages.incus.")]
+    assert incus.startswith("packages.incus.ubuntu-24.04:")
+    assert f"{base}/InRelease: Valid-Until" in incus
+    assert valid_until in incus
+    assert problem in incus
+    assert "ubuntu-24.04: NOT PINNED:" in text
+
+
+def test_a_release_file_valid_until_later_is_pinned() -> None:
+    world = World()
+    world.set_meta()
+    base = "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble"
+    files = {
+        p: world.files[f"{base}/{p}"]
+        for p in ("main/binary-amd64/Packages.gz", "main/binary-arm64/Packages.gz")
+    }
+    world.files[f"{base}/InRelease"] = in_release(
+        files, extra="Valid-Until: Sat, 17 Oct 2026 12:00:01 UTC\n"
+    )
+    _text, failed = run(world)
+    assert failed == []
+
+
+def test_a_driver_suite_past_its_valid_until_in_the_ports_archive_is_not_pinned() -> None:
+    world = World()
+    world.set_meta()
+    base = f"{lockpins.UBUNTU_ARCHIVES['arm64']}/dists/noble-updates"
+    path = "restricted/binary-arm64/Packages.gz"
+    world.files[f"{base}/InRelease"] = in_release(
+        {path: world.files[f"{base}/{path}"]},
+        components="main restricted",
+        extra="Valid-Until: Thu, 01 Jan 2026 00:00:00 UTC\n",
+    )
+    _text, failed = run(world)
+    (driver,) = [f for f in failed if f.startswith("packages.nvidia_driver.")]
+    assert driver.startswith("packages.nvidia_driver.ubuntu-24.04:")
+    assert f"{base}/InRelease: Valid-Until Thu, 01 Jan 2026 00:00:00 UTC has passed" in driver
+
+
+def test_the_driver_is_the_newest_version_both_architectures_list() -> None:
+    world = World()
+    world.set_meta()
+    (pinned,) = DRIVER["ubuntu-26.04"].values()
+    # A newer build on amd64 alone: arm64 does not list it, so the pin stays.
+    world.files.update(
+        ubuntu_signed(
+            "resolute-security", "Package: nvidia-driver-580-open\nVersion: 580.999-0\n", "amd64"
+        )
+    )
+    text, failed = run(world)
+    assert failed == []
+    driver = blocks_of(text)["packages.nvidia_driver"]["ubuntu-26.04"]
+    assert driver == {"nvidia-driver-580-open": pinned}
+    assert "# one version for amd64 and arm64, the newest both list, as the lock pins it" in text
+    assert "amd64 only" not in text
+
+
+def test_a_driver_with_no_version_both_architectures_list_is_not_pinned() -> None:
+    world = World()
+    world.set_meta()
+    for suite in ("resolute-updates", "resolute-security", "resolute"):
+        world.files.update(
+            ubuntu_signed(suite, "Package: nvidia-driver-580-open\nVersion: 580.2-0\n", "arm64")
+        )
+    text, failed = run(world)
+    driver = [f for f in failed if f.startswith("packages.nvidia_driver.")]
+    assert driver == [
+        "packages.nvidia_driver.ubuntu-26.04: nvidia-driver-580-open has no version Ubuntu lists"
+        " for both amd64 and arm64 in resolute; the lock pins one driver version for every"
+        " architecture"
+    ]
+    assert "# ubuntu-26.04: NOT PINNED:" in text
+
+
+def test_a_driver_package_missing_from_the_ports_archive_is_named_with_arm64() -> None:
+    world = World()
+    world.set_meta()
+    for suite in ("noble-updates", "noble-security", "noble"):
+        world.files.update(ubuntu_signed(suite, "Package: other\nVersion: 1\n", "arm64"))
+    _text, failed = run(world)
+    (driver,) = [f for f in failed if f.startswith("packages.nvidia_driver.")]
+    assert driver.startswith("packages.nvidia_driver.ubuntu-24.04:")
+    assert "Ubuntu's restricted pocket for noble (arm64) has no package nvidia-driver-580" in driver
+
+
+def test_a_flat_repository_of_every_architecture_keeps_each_architectures_packages() -> None:
+    world = World()
+    world.set_meta()
+    sources = copy.deepcopy(SOURCES)
+    flat = "https://example.com/flat"
+    sources["repositories"]["nvidia-container-toolkit-deb"]["uri"] = flat
+    # One index for both architectures: arm64 has a newer build than amd64.
+    stanzas = [
+        f"Package: {p}\nVersion: {v}\nArchitecture: {a}\n"
+        for p in CTK_PACKAGES
+        for a, v in (("amd64", "1.20.1-1"), ("arm64", "1.20.1-1"), ("arm64", "1.20.2-1"))
+    ]
+    stanzas.append("Package: libnvidia-container1\nVersion: 9.9.9-1\nArchitecture: riscv64\n")
+    index = gzip.compress("\n".join(stanzas).encode(), mtime=0)
+    world.files[f"{flat}/Packages.gz"] = index
+    world.files[f"{flat}/InRelease"] = in_release({"Packages.gz": index})
+    text, failed = lockpins.run(pinned_lock(), sources, FACTS, world.network(), NOW)
+    assert failed == []
+    ctk = blocks_of(text)["packages.nvidia_container_toolkit"]["ubuntu-24.04"]
+    assert ctk == {p: {"x86_64": "1.20.1-1", "aarch64": "1.20.2-1"} for p in CTK_PACKAGES}
+    # Read for both architectures, named once per release (four releases).
+    assert text.count(f"{flat}/Packages.gz sha256 ") == 4
+
+
+def test_a_release_file_naming_a_field_twice_is_not_pinned() -> None:
+    world = World()
+    world.set_meta()
+    base = "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble"
+    files = {
+        p: world.files[f"{base}/{p}"]
+        for p in ("main/binary-amd64/Packages.gz", "main/binary-arm64/Packages.gz")
+    }
+    world.files[f"{base}/InRelease"] = in_release(
+        files,
+        extra=(
+            "Valid-Until: Sun, 18 Oct 2026 12:00:00 UTC\n"
+            "valid-until: Fri, 16 Oct 2026 12:00:00 UTC\n"
+        ),
+    )
+    _text, failed = run(world)
+    assert [f for f in failed if f.startswith("packages.incus.")] == [
+        f"packages.incus.ubuntu-24.04: {base}/InRelease: a paragraph names the field"
+        " 'valid-until' twice"
+    ]

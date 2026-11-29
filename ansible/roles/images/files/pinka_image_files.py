@@ -34,7 +34,7 @@ import yaml
 
 CHUNK = 1 << 20
 SUMS = "SHA256SUMS"
-FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
+FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}\Z")
 METADATA = "metadata.yaml"
 # A metadata.yaml larger than this is refused.
 METADATA_LIMIT = 1 << 20

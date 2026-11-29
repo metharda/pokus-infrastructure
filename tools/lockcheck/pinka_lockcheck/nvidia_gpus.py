@@ -41,12 +41,12 @@ OPEN_PACKAGE = "nvidia-driver-{branch}-open"
 PROPRIETARY_PACKAGE = "nvidia-driver-{branch}"
 README_URL = "https://raw.githubusercontent.com/NVIDIA/open-gpu-kernel-modules/{version}/README.md"
 OPEN_FEATURE = "kernelopen"
-DEVID_RE = re.compile(r"^0x([0-9A-Fa-f]{4})$")
+DEVID_RE = re.compile(r"^0x([0-9A-Fa-f]{4})\Z")
 MODALIAS_RE = re.compile(r"pci:v000010DEd0000([0-9A-F]{4})", re.IGNORECASE)
 README_ROW_RE = re.compile(
     r"^\|\s*[^|]+?\s*\|\s*([0-9A-F]{4})(?:\s+[0-9A-F]{4}\s+[0-9A-F]{4})?\s*\|\s*$", re.MULTILINE
 )
-PACKAGE_RE = re.compile(r"^nvidia-driver-(\d+)-open$")
+PACKAGE_RE = re.compile(r"^nvidia-driver-(\d+)-open\Z")
 
 Extractor = Callable[[bytes, str], bytes]
 

@@ -72,6 +72,17 @@ never deleted: a researcher who leaves is locked and their files are kept.
 
     `<machine>` is the name of this lab host's host_vars file.
 
+    On a host an earlier uninstall removed accounts from (with
+    `--purge-data`), `/var/lib/pinka-kept/removed-accounts.json` names their
+    UIDs and GIDs. A new researcher and their primary group then get the next
+    free UID and GID above every one in it (and at least 1000), and so do the
+    groups `pinka` and `pinka-admin` when bootstrap creates them. A new
+    researcher whose name is already a group's is refused (its primary group
+    could not get such a GID): remove or rename that group first (also when
+    an earlier, interrupted bootstrap created it). The record
+    must be root's own, writable by root only and well formed, or bootstrap
+    stops before it changes anything.
+
 ## Rotate a researcher's SSH key
 
 `sudo pinka user keys <name> --key-file <key-file>` replaces the key file
@@ -101,7 +112,25 @@ sudo ./bootstrap/bootstrap.sh --machine <machine> --tags users_groups
     researchers_removed: [<name>]
     ```
 
-    `<name>` is the account to lock; `<machine>` is this host.
+    `<name>` is the account to lock; `<machine>` is this host. The role
+    refuses, before anything changes, a name of one of the lab's own
+    accounts or groups (infra's or the active platform's), `root` and any
+    account of UID 0, and an account the install record lists as existing
+    before pinka (unless the record knows it as pinka's, a researcher kept
+    by an earlier uninstall). On a host whose install record is legacy
+    (written before the record existed), pinka cannot tell which accounts
+    it created, so `researchers_removed` takes only names this run also
+    lists in `researchers`. A record written again after it was lost lists
+    every account then on the host as existing before pinka, so none of
+    them can be locked this way. Lock any other account by hand, as root:
+
+    <!-- qa:skip reason="locks an account on the lab host" -->
+    ```bash
+    usermod -L -e 1 -s /usr/sbin/nologin <name>
+    ```
+
+    `<name>` is the account to lock: password locked (`-L`), expired
+    (`-e 1`), no login shell (`-s`), as uninstall locks one.
 
 2. Apply the role:
 

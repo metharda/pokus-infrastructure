@@ -45,10 +45,10 @@ from packaging.version import InvalidVersion, Version
 
 EXECUTABLE_LANGS = frozenset({"bash", "sh", "shell", "console", "zsh", "powershell", "pwsh"})
 QA_ENVS = frozenset({"E0", "E1", "E2", "E3"})
-QA_MARKER_RE = re.compile(r"^\s*<!--\s*qa:(?P<kind>[a-z-]+)(?P<attrs>.*?)-->\s*$")
-FENCE_RE = re.compile(r"^(?P<indent>\s*)(?P<fence>`{3,}|~{3,})(?P<info>.*)$")
-HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<text>.+?)\s*#*\s*$")
-PREREQ_RE = re.compile(r'^\s*(?:!!!|\?\?\?\+?)\s+[\w-]+\s+"Prerequisites"\s*$')
+QA_MARKER_RE = re.compile(r"^\s*<!--\s*qa:(?P<kind>[a-z-]+)(?P<attrs>.*?)-->\s*\Z")
+FENCE_RE = re.compile(r"^(?P<indent>\s*)(?P<fence>`{3,}|~{3,})(?P<info>.*)\Z")
+HEADING_RE = re.compile(r"^(?P<hashes>#{1,6})\s+(?P<text>.+?)\s*#*\s*\Z")
+PREREQ_RE = re.compile(r'^\s*(?:!!!|\?\?\?\+?)\s+[\w-]+\s+"Prerequisites"\s*\Z')
 PLACEHOLDER_RE = re.compile(r"<([A-Za-z][A-Za-z0-9_.-]*)>")
 SECTION_LEVEL = 2
 

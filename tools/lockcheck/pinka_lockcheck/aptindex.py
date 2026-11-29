@@ -8,15 +8,22 @@ distribution's archive keyring) and the index has the hash the release file
 states (SHA256, or SHA512 where a repository states only that). What is read
 of the release file is the text gpgv verified (its output), never the file
 as downloaded: gpgv accepts unsigned text before and after the signed block.
-Two layouts: ``<uri>/dists/<suite>/InRelease`` with the indexes below
-``<component>/binary-<arch>/``, and a flat repository (suite ``/``) with
-``<uri>/InRelease`` and the indexes next to it.
+A release file whose ``Valid-Until`` has passed is refused: a mirror (or an
+attacker) can serve an old, validly signed release file, and its date is
+the only thing that says so. Two layouts: ``<uri>/dists/<suite>/InRelease``
+with the indexes below ``<component>/binary-<arch>/``, and a flat
+repository (suite ``/``) with ``<uri>/InRelease`` and the indexes next to
+it, one index for every architecture unless its URI names one: an index
+read for an architecture keeps only the packages of that architecture (or
+``all``).
 
 Network and ``gpgv`` are parameters, so the tests run without either.
 """
 
 from __future__ import annotations
 
+import datetime as dt
+import email.utils
 import gzip
 import hashlib
 import lzma
@@ -25,7 +32,7 @@ import shutil
 import subprocess
 import tempfile
 import zlib
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,6 +86,23 @@ def verify_signature(keyring: bytes, signed: bytes) -> str:
         raise AptIndexError(f"the signed text is not UTF-8: {exc}") from exc
 
 
+def field(paragraph: Mapping[str, str], name: str) -> str | None:
+    """A field of a paragraph, its name compared without case, as apt does.
+
+    Args:
+        paragraph: A paragraph of :func:`paragraphs`.
+        name: The field's name.
+
+    Returns:
+        The field's value, or None without it.
+    """
+    wanted = name.lower()
+    for key, value in paragraph.items():
+        if key.lower() == wanted:
+            return value
+    return None
+
+
 def paragraphs(text: str) -> Iterable[dict[str, str]]:
     """The paragraphs of a Debian control file (a release file, a package index).
 
@@ -87,15 +111,25 @@ def paragraphs(text: str) -> Iterable[dict[str, str]]:
 
     Yields:
         One mapping per paragraph; a continued field's lines joined with newlines.
+
+    Raises:
+        AptIndexError: If a paragraph names a field twice, its names compared
+            without case (dpkg refuses such a file; which value counts would
+            be a guess).
     """
     for block in re.split(r"\n\s*\n", text):
         fields: dict[str, str] = {}
+        names: set[str] = set()
         key = ""
         for line in block.splitlines():
             if line.startswith((" ", "\t")) and key:
                 fields[key] += "\n" + line.strip()
             elif ":" in line:
                 key, _, value = line.partition(":")
+                key = key.rstrip()  # "Valid-Until :" names Valid-Until too
+                if key.lower() in names:
+                    raise AptIndexError(f"a paragraph names the field {key!r} twice")
+                names.add(key.lower())
                 fields[key] = value.strip()
         if fields:
             yield fields
@@ -159,10 +193,51 @@ class Repository:
         return cls(f"{uri}/dists/{suite}", f"{component}/binary-{apt_arch}/", component)
 
 
+def utc_now() -> dt.datetime:
+    """The current time, aware (UTC)."""
+    return dt.datetime.now(dt.UTC)
+
+
+def valid_until_problem(release: str, now: dt.datetime) -> str | None:
+    """Why a release file is out of date, from its ``Valid-Until`` field.
+
+    Args:
+        release: The release file's signed text.
+        now: The current time (aware).
+
+    Returns:
+        None when the release file has no ``Valid-Until`` or it lies ahead;
+        otherwise what is wrong, naming the date (or the field named twice).
+    """
+    try:
+        head = next(iter(paragraphs(release)), {})
+    except AptIndexError as exc:
+        return str(exc)
+    value = field(head, "Valid-Until")
+    if value is None:
+        return None
+    try:
+        until = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return f"Valid-Until {value!r} is not a date (refused: its age cannot be checked)"
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=dt.UTC)
+    if until <= now:
+        return (
+            f"Valid-Until {value} has passed: a stale release file (a mirror out of date,"
+            " or an old one served again)"
+        )
+    return None
+
+
 def read_release(
-    fetch: Callable[[str], bytes], verify: Callable[[bytes, bytes], str], keyring: bytes, base: str
+    fetch: Callable[[str], bytes],
+    verify: Callable[[bytes, bytes], str],
+    keyring: bytes,
+    base: str,
+    now: Callable[[], dt.datetime] = utc_now,
 ) -> str:
-    """Download a release file and check its signature.
+    """Download a release file and check its signature and its ``Valid-Until``.
 
     Args:
         fetch: ``url -> content``.
@@ -170,19 +245,25 @@ def read_release(
             raising on a bad signature.
         keyring: The keyring to check it with, binary.
         base: The release file's directory.
+        now: The current time (aware), for ``Valid-Until``.
 
     Returns:
         The release file's text as the signature check verified it.
 
     Raises:
-        AptIndexError: If the signature does not verify.
+        AptIndexError: If the signature does not verify, or ``Valid-Until``
+            has passed or is not a date.
     """
     url = f"{base}/InRelease"
     signed = fetch(url)
     try:
-        return verify(keyring, signed)
+        text = verify(keyring, signed)
     except AptIndexError as exc:
         raise AptIndexError(f"{url}: {exc}") from exc
+    problem = valid_until_problem(text, now())
+    if problem:
+        raise AptIndexError(f"{url}: {problem}")
+    return text
 
 
 @dataclass(frozen=True)
@@ -237,19 +318,48 @@ def read_packages(fetch: Callable[[str], bytes], release: str, repository: Repos
             text = opener(data).decode("utf-8")
         except (OSError, EOFError, lzma.LZMAError, zlib.error, UnicodeDecodeError) as exc:
             raise AptIndexError(f"{url} cannot be read: {exc}") from exc
-        return IndexFile(url, field, actual, list(paragraphs(text)))
+        try:
+            return IndexFile(url, field, actual, list(paragraphs(text)))
+        except AptIndexError as exc:
+            raise AptIndexError(f"{url}: {exc}") from exc
     raise AptIndexError(
         f"{repository.base}/InRelease lists no package index in {repository.prefix or './'}"
     )
 
 
-def read_index(fetch: Callable[[str], bytes], release: str, repository: Repository) -> Index:
+def of_arch(packages: Iterable[dict[str, str]], apt_arch: str) -> list[dict[str, str]]:
+    """The paragraphs of an index that install on one architecture.
+
+    A flat repository's one index lists every architecture's packages; a
+    paragraph of another architecture is not installable here.
+
+    Args:
+        packages: An index's paragraphs.
+        apt_arch: The architecture (``amd64``, ``arm64``).
+
+    Returns:
+        Those whose ``Architecture`` is ``apt_arch`` or ``all`` (a paragraph
+        without the field, which an index never has, is kept).
+    """
+    kept = []
+    for paragraph in packages:
+        arch = field(paragraph, "Architecture")
+        if arch is None or arch in (apt_arch, "all"):
+            kept.append(paragraph)
+    return kept
+
+
+def read_index(
+    fetch: Callable[[str], bytes], release: str, repository: Repository, apt_arch: str = ""
+) -> Index:
     """The packages and versions of a package index (:func:`read_packages`).
 
     Args:
         fetch: ``url -> content``.
         release: The release file's signed text (:func:`read_release`).
         repository: Where the index is.
+        apt_arch: Only this architecture's packages (:func:`of_arch`); every
+            package when empty.
 
     Returns:
         The index's packages and versions.
@@ -258,7 +368,8 @@ def read_index(fetch: Callable[[str], bytes], release: str, repository: Reposito
         AptIndexError: As :func:`read_packages`.
     """
     index = read_packages(fetch, release, repository)
+    listed = of_arch(index.packages, apt_arch) if apt_arch else index.packages
     versions: dict[str, set[str]] = {}
-    for paragraph in index.packages:
+    for paragraph in listed:
         versions.setdefault(paragraph.get("Package", ""), set()).add(paragraph.get("Version", ""))
     return Index(index.url, versions)

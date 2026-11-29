@@ -12,6 +12,8 @@ uninstall_family:
   # No purge: the removal keeps configuration and data alike; the guard keeps
   # the kept data read-only while packages go.
   remove_keeping_config: [pacman, -R, --noconfirm]
+  # Never purges (remove equals remove_keeping_config): no configuration files to check.
+  conffiles: []
   purge_deletes: {}
   masked_on_remove: {}
   blocked: 'removing (?P<package>\S+) breaks dependency'

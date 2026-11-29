@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -24,6 +25,7 @@ import yaml
 from bashlib import BOOTSTRAP, INFRA, bash, q
 
 FIXTURES = INFRA / "preflight" / "tests" / "fixtures"
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 UNPRIVILEGED = (
     ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"] if os.geteuid() == 0 else []
 )
@@ -125,6 +127,10 @@ def test_help_lists_every_option() -> None:
         (["--machine", "lab1", "--replace-platform", "Old-One"], "invalid platform name"),
         (["--machine", "lab1", "--replace-platform", "x"], "invalid platform name"),
         (["--machine", "lab1", "--restore=yes"], "option --restore takes no value"),
+        (["--machine", "lab1", "--ref", "v1\x7f"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "v1\x85"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "v1\x1b[31m"], "invalid --ref"),
+        (["--machine", "lab1", "--ref", "-x"], "invalid --ref"),
         (["--machine", "lab1", "--skip-tags=images,"], "invalid tag list"),
         (["--machine", "lab1", "--inspect-platform", "--check"], "--inspect-platform excludes"),
         (["--machine", "lab1", "--inspect-platform", "--restore"], "--inspect-platform excludes"),
@@ -138,6 +144,13 @@ def test_usage_errors_exit_64(args: list[str], message: str) -> None:
     res = run_unprivileged(["bash", str(BOOTSTRAP / "bootstrap.sh"), *args])
     assert res.returncode == 64
     assert message in res.stderr
+    assert not CONTROL.search(res.stderr.replace("\n", "")), res.stderr  # never echoed
+
+
+def test_a_ref_of_the_ref_characters_is_accepted() -> None:
+    for ref in ("v1.2.3", "main", "release/2026.11", "0" * 40):
+        res = bash(f"parse_args --machine lab1 --ref {ref} && validate_args && echo ok")
+        assert res.stdout.strip() == "ok", (ref, res.stderr)
 
 
 def test_an_option_value_may_follow_an_equals_sign() -> None:
@@ -1908,7 +1921,7 @@ def test_the_tooling_goes_last_and_closes_the_report(
     stub = "" if removed else "rm() { return 1; }"
     res = bash(
         f"""
-        UNINSTALL_REPORT={q(report)}
+        OPT_EXISTED=true UNINSTALL_REPORT={q(report)}
         {stub}
         remove_tooling {q(opt)}
         """
@@ -1918,6 +1931,153 @@ def test_the_tooling_goes_last_and_closes_the_report(
     assert tooling["result"] == result
     assert reason in tooling["reason"]
     assert opt.exists() is not removed
+
+
+def test_the_tooling_stays_when_uninstall_kept_it(tmp_path: Path) -> None:
+    # It existed before this run, and uninstall's deletion rule kept it at apply
+    # time: bootstrap leaves it.
+    report = tmp_path / "report.json"
+    kept = {
+        "phase": "paths",
+        "kind": "tooling",
+        "name": "/opt/pinka",
+        "action": "remove",
+        "result": "kept",
+        "reason": "stays: a mount point lies at it or below it (/opt/pinka)",
+    }
+    report.write_text(json.dumps({"items": [kept]}, indent=2))
+    opt = tmp_path / "opt"
+    (opt / "bin").mkdir(parents=True)
+    res = bash(
+        f"""
+        OPT_EXISTED=true UNINSTALL_REPORT={q(report)}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert res.returncode == 0, res.stderr
+    assert opt.exists()
+    assert f"{opt} stays: the uninstall report says why" in res.stderr + res.stdout
+    assert json.loads(report.read_text())["items"][0] == kept
+    # Without a report, it stays too.
+    res = bash(
+        f"""
+        OPT_EXISTED=true UNINSTALL_REPORT={q(tmp_path / "missing.json")}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert res.returncode == 0, res.stderr
+    assert opt.exists()
+    assert "there is no uninstall report that lets it go" in res.stderr + res.stdout
+
+
+def test_tooling_this_run_created_is_bootstraps_own_and_goes_on_one_file_system(
+    tmp_path: Path,
+) -> None:
+    # Created by this run (it did not exist before): bootstrap's own working
+    # directory, removed without the rule, never across a mount point.
+    opt = tmp_path / "opt"
+    (opt / "bin").mkdir(parents=True)
+    calls = tmp_path / "calls"
+    res = bash(
+        f"""
+        OPT_EXISTED=false UNINSTALL_REPORT={q(tmp_path / "missing.json")}
+        rm() {{ printf '%s\\n' "$*" >>{q(calls)}; command rm "$@"; }}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert res.returncode == 0, res.stderr
+    assert not opt.exists()
+    assert calls.read_text().splitlines() == [f"-rf --one-file-system -- {opt}"]
+
+
+def test_tooling_with_a_mount_at_or_below_it_stays(tmp_path: Path) -> None:
+    # rm --one-file-system does not skip a bind mount from the same file
+    # system: the mount table is read first, and /opt/pinka stays.
+    report = tmp_path / "report.json"
+    pending = {
+        "phase": "paths",
+        "kind": "tooling",
+        "name": "/opt/pinka",
+        "action": "remove",
+        "result": "pending",
+        "reason": "bootstrap removes it after the play",
+    }
+    opt = tmp_path / "opt pinka"
+    (opt / "bin").mkdir(parents=True)
+    mounts = tmp_path / "mountinfo"
+    escaped = str(opt).replace(" ", "\\040")
+    for existed in ("true", "false"):
+        report.write_text(json.dumps({"items": [pending]}, indent=2))
+        mounts.write_text(
+            "22 1 0:22 / / rw - ext4 /dev/vda1 rw\n"
+            f"23 22 0:22 /x {escaped}/bin rw - ext4 /dev/vda1 rw\n"
+        )
+        res = bash(
+            f"""
+            OPT_EXISTED={existed} UNINSTALL_REPORT={q(report)} MOUNTINFO_FILE={q(mounts)}
+            remove_tooling {q(opt)}
+            """
+        )
+        assert res.returncode == 0, res.stderr
+        assert opt.exists(), existed
+        item = json.loads(report.read_text())["items"][0]
+        assert item["result"] == "kept"
+        assert item["reason"] == (
+            f"stays: a mount point lies at it or below it ({opt}/bin): "
+            "uninstall never deletes across one"
+        )
+    # A mount table that cannot be read keeps it too; one above it does not.
+    report.write_text(json.dumps({"items": [pending]}, indent=2))
+    res = bash(
+        f"""
+        OPT_EXISTED=false UNINSTALL_REPORT={q(report)} MOUNTINFO_FILE={q(tmp_path / "none")}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert opt.exists()
+    assert "cannot be read" in json.loads(report.read_text())["items"][0]["reason"]
+    mounts.write_text(f"22 1 0:22 / {tmp_path} rw - ext4 /dev/vda1 rw\n")
+    res = bash(
+        f"""
+        OPT_EXISTED=false UNINSTALL_REPORT={q(report)} MOUNTINFO_FILE={q(mounts)}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert res.returncode == 0, res.stderr
+    assert not opt.exists()
+
+
+def test_tooling_below_a_linked_parent_with_a_mount_stays(tmp_path: Path) -> None:
+    # /opt can be a link (/opt -> var/opt): the mount table lists the real path.
+    real = tmp_path / "var" / "opt"
+    (real / "pinka" / "cache").mkdir(parents=True)
+    (tmp_path / "opt").symlink_to(real)
+    opt = tmp_path / "opt" / "pinka"
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text(f"23 22 0:22 /x {real}/pinka/cache rw - ext4 /dev/vda1 rw\n")
+    res = bash(
+        f"""
+        OPT_EXISTED=false UNINSTALL_REPORT={q(tmp_path / "none.json")} MOUNTINFO_FILE={q(mounts)}
+        remove_tooling {q(opt)}
+        """
+    )
+    assert res.returncode == 0, res.stderr
+    assert (real / "pinka" / "cache").is_dir()
+    assert f"a mount point lies at it or below it ({real}/pinka/cache)" in res.stdout + res.stderr
+
+
+def test_a_dry_run_keeps_its_own_tooling_with_a_mount_below_it(tmp_path: Path) -> None:
+    mounts = tmp_path / "mountinfo"
+    mounts.write_text("23 22 0:22 /x /opt/pinka/cache rw - ext4 /dev/vda1 rw\n")
+    calls_file = q(tmp_path / "calls")
+    record = (
+        f"""rm() {{ [[ $* == */opt/pinka ]] && echo "rm $*" >>{calls_file} || command rm "$@"; }}"""
+    )
+    setup = f"OPT_DRY_RUN=true OPT_EXISTED=false MOUNTINFO_FILE={q(mounts)}\n{record}"
+    code, out, calls = uninstall_flow(tmp_path, setup, PLAN)
+    assert code == 0, out
+    assert calls == ["play plan"]
+    assert "/opt/pinka stays: a mount point lies at it or below it (/opt/pinka/cache)" in out
 
 
 def uninstall_flow(
@@ -1967,6 +2127,26 @@ def test_a_dry_run_shows_the_plan_and_removes_nothing(tmp_path: Path) -> None:
     assert code == 0
     assert "the plan" in out
     assert "final=0" in out
+    assert calls == ["play plan"]
+
+
+def test_a_dry_run_removes_only_the_tooling_this_run_created(tmp_path: Path) -> None:
+    # Created by this run: bootstrap's own, removed on one file system. There
+    # before the run: no deletion rule ran in a dry run, so it stays.
+    calls_file = q(tmp_path / "calls")
+    record = (
+        f"""rm() {{ [[ $* == */opt/pinka ]] && echo "rm $*" >>{calls_file} || command rm "$@"; }}"""
+    )
+    code, out, calls = uninstall_flow(
+        tmp_path, f"OPT_DRY_RUN=true OPT_EXISTED=false\n{record}", PLAN
+    )
+    assert code == 0, out
+    assert calls == ["play plan", "rm -rf --one-file-system -- /opt/pinka"]
+    shutil.rmtree(tmp_path / "work")
+    shutil.rmtree(tmp_path / "reports")
+    (tmp_path / "calls").unlink()
+    code, out, calls = uninstall_flow(tmp_path, f"OPT_DRY_RUN=true\n{record}", PLAN)
+    assert code == 0, out
     assert calls == ["play plan"]
 
 

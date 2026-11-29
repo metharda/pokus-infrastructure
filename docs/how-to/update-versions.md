@@ -86,9 +86,16 @@ repository and its security alerts:
    image digest exists in its registry with the recorded sizes, each binary
    has the pinned sha256, each repository key has the pinned fingerprint, and
    each package version of an apt release is still in the index apt installs
-   it from (a package's one version in the amd64 index, a version per
-   architecture in its architecture's), read through the index's signed
-   release file:
+   it from (a package's one version in the amd64 and the arm64 indexes, since
+   it installs on both; a version per architecture in its architecture's),
+   read through the index's signed release file. A release file whose
+   `Valid-Until` has passed is refused with that date: a mirror that stopped
+   updating, or an old release file served again, would otherwise pass for
+   the current one. Ubuntu serves arm64 from its ports archive
+   (`ports.ubuntu.com/ubuntu-ports`), signed with the same archive key, so
+   the NVIDIA driver's pins are looked up there for arm64. A flat repository
+   whose one index lists every architecture counts only each architecture's
+   packages (and those of `all`):
 
     <!-- qa:run env=E0 -->
     ```bash

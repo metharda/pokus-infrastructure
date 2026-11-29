@@ -21,6 +21,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import socket
 import ssl
@@ -65,6 +66,32 @@ def normalize(code: str) -> str:
     if len(value) != CODE_LENGTH or any(c not in ALPHABET for c in value):
         raise PairingError("not a pairing code (12 characters, as shown on the inference node)")
     return value
+
+
+# What a peer's message may carry into peer.crt and peer.json: one PEM
+# certificate of base64 lines only (Python's PEM decoding skips other bytes,
+# so a control character would not change the fingerprint), and a node name
+# of a hostname's characters.
+PEM_RE = re.compile(
+    r"-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]{1,76}\n)+-----END CERTIFICATE-----\n?"
+)
+NODE_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
+
+
+def _checked(cert: str, node: str) -> None:
+    """Refuse a peer's certificate or node name that would bring other characters in.
+
+    Args:
+        cert: The PEM certificate the peer sent.
+        node: The node name the peer sent.
+
+    Raises:
+        PairingError: If either holds anything else (never shown).
+    """
+    if not PEM_RE.fullmatch(cert):
+        raise PairingError("malformed pairing message: the certificate is not one plain PEM block")
+    if not NODE_RE.fullmatch(node):
+        raise PairingError("malformed pairing message: the node name is not a host name")
 
 
 def cert_sha256(pem: str) -> str:
@@ -194,6 +221,7 @@ def accept_lab(
         node, lab_mode = str(message["node"]), str(message["lab_mode"])
     except (KeyError, ValueError, TypeError) as exc:
         raise PairingError(f"malformed pairing request: {exc}") from exc
+    _checked(lab_cert, node)
     own_sha = cert_sha256(inference.cert_pem)
     expected = mac(code, "lab", lab_sha, own_sha, node, lab_mode)
     if message.get("protocol") != PROTOCOL or not hmac.compare_digest(
@@ -234,6 +262,7 @@ def accept_inference(code: str, answer: dict[str, Any], lab: Identity, server_sh
         node, lab_mode = str(answer["node"]), str(answer["lab_mode"])
     except (KeyError, ValueError, TypeError) as exc:
         raise PairingError(f"malformed pairing answer: {exc}") from exc
+    _checked(cert, node)
     if sha != server_sha:
         raise PairingError("the answer names another certificate than the TLS server used")
     expected = mac(code, "inference", sha, cert_sha256(lab.cert_pem), node, lab_mode)

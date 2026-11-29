@@ -22,11 +22,14 @@ from pinka_lab.system import EXIT_NOT_FOUND, System
 
 ACTIVE_PLATFORM = "/etc/pinka/platform/active.json"
 CONTROL_UNIT = "pinka-inference-control.service"
-NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,31}$")
+NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,31}\Z")
 KEY_RE = re.compile(
     r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) \S+"
 )
 ENTRY_RE = re.compile(r"^\s+- \{name: (?P<name>[^,}]+)")
+# A control character (C0, DEL or C1) in a key file would reach
+# authorized_keys (the same class as the play's check).
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
 UPDATE_COMMANDS = {
     "debian": [["apt-get", "update"], ["apt-get", "--yes", "upgrade"]],
     "redhat": [["dnf", "--assumeyes", "upgrade"]],
@@ -45,7 +48,7 @@ DOCS_UNIT = "pinka-docs.service"
 # The deployment tool (platform role): purges a replaced platform
 # and runs the active platform's hooks in their units.
 PLATFORM_TOOL = "/usr/local/libexec/pinka/pinka-platform"
-PLATFORM_NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,11}$")
+PLATFORM_NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,11}\Z")
 # Seconds `pinka start` waits for the health hook, unless lab.json says otherwise.
 HEALTH_WAIT = 300
 # Seconds a single health hook may take in `pinka status` (systemd-run included).
@@ -1041,7 +1044,15 @@ def _read_key_file(system: System, path: str) -> str:
     text = system.read_text(path)
     if text is None:
         raise CommandError(f"cannot read {path}")
-    keys = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
+    # Only "\n" ends a line (splitlines also splits at some control
+    # characters); a line may end in "\r" no more than hold another one.
+    for number, line in enumerate(text.split("\n"), 1):
+        bad = CONTROL.search(line)
+        if bad:
+            raise CommandError(
+                f"{path}: line {number} holds a control character (U+{ord(bad.group()):04X})"
+            )
+    keys = [line.strip() for line in text.split("\n") if line.strip() and not line.startswith("#")]
     if not keys or not all(KEY_RE.match(k) for k in keys):
         raise CommandError(f"{path} does not contain only OpenSSH public keys")
     return "\n".join(keys) + "\n"
@@ -1061,7 +1072,7 @@ def researcher_entries(lines: list[str]) -> tuple[int, int, list[str]]:
         CommandError: If the list is not written one flow mapping per line.
     """
     for index, line in enumerate(lines):
-        if re.match(r"^researchers:\s*(#.*)?$", line):
+        if re.match(r"^researchers:\s*(#.*)?\Z", line):
             end, names = index + 1, []
             while end < len(lines) and (lines[end].startswith(" ") or not lines[end].strip()):
                 match = ENTRY_RE.match(lines[end])
@@ -1144,7 +1155,7 @@ def user_remove(system: System, config: LabConfig, name: str) -> int:
         )
     ]
     for index, line in enumerate(lines):
-        match = re.match(r"^researchers_removed:\s*\[(.*)\]\s*$", line)
+        match = re.match(r"^researchers_removed:\s*\[(.*)\]\s*\Z", line)
         if match:
             removed = [n.strip() for n in match.group(1).split(",") if n.strip()]
             lines[index] = f"researchers_removed: [{', '.join([*removed, name])}]"
@@ -1324,7 +1335,7 @@ def pair_connect(
     require_root(system, "pair connect")
     if config.node_role != "lab":
         raise CommandError("pair connect runs on a lab node (node_role: lab)")
-    if not re.match(r"^[a-z0-9][a-z0-9.-]{0,62}$", node):
+    if not re.match(r"^[a-z0-9][a-z0-9.-]{0,62}\Z", node):
         raise CommandError(f"not a tailnet node name: {node!r}")
     directory, me = _identity(system, config)
     try:

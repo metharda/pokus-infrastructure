@@ -494,6 +494,22 @@ def test_prepare_writes_the_files_and_the_link(lab: tuple[arb.Arbiter, FakeSyste
     assert (etc / "current.yaml").read_text() == before
 
 
+def test_a_deployment_spec_with_a_control_character_is_refused(
+    lab: tuple[arb.Arbiter, FakeSystem],
+) -> None:
+    arbiter, _ = lab
+    etc = arbiter.paths.vllm
+    arbiter.prepare("dep-test@1")
+    before = (etc / "current.yaml").read_text()
+    spec(arbiter.paths, "dep-odd@1", overrides={"tool_call_parser": "hermes\x1b"})
+    with pytest.raises(arb.ArbiterError, match=r"overrides/tool_call_parser: holds a control"):
+        arbiter.prepare("dep-odd@1")
+    spec(arbiter.paths, "dep-odd@2", sampling_defaults={"stop\x85": 1})
+    with pytest.raises(arb.ArbiterError, match=r"sampling_defaults/\(a key\): holds a control"):
+        arbiter.prepare("dep-odd@2")
+    assert (etc / "current.yaml").read_text() == before
+
+
 # --- modes and transitions ---------------------------------------------------------------
 
 
@@ -1703,7 +1719,15 @@ def test_the_tree_hash_format_is_exact(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    [b"new\nline", b"back\\slash", b"tab\tx", b"del\x7f", b"not-utf8-\xff"],
+    [
+        b"new\nline",
+        b"back\\slash",
+        b"tab\tx",
+        b"del\x7f",
+        b"not-utf8-\xff",
+        b"c1-\xc2\x85",
+        b"c1-\xc2\x9b",
+    ],
 )
 def test_names_the_hash_format_cannot_hold_are_refused(tmp_path: Path, name: bytes) -> None:
     from pinka_lab.system import RealSystem  # noqa: PLC0415 - the operator CLI's host access
@@ -1722,3 +1746,34 @@ def test_names_the_hash_format_cannot_hold_are_refused(tmp_path: Path, name: byt
     with pytest.raises(arb.ArbiterError, match=refused):
         arb.tree_hash([{"path": "d/" + os.fsdecode(name), "sha256": "0" * 64}])
     assert RealSystem().tree_digest(str(tree)) is None
+
+
+@pytest.mark.parametrize(
+    ("request_", "expected"),
+    [
+        (
+            {"request": "train", "job": "tune", "submission": {"hyperparameters": {"lr": "1\n"}}},
+            "submission/hyperparameters/lr: holds a control character (U+000A at 1)",
+        ),
+        (
+            {"request": "train", "job": "tune", "submission": {"hyperparameters": {"k\x1b": 1}}},
+            "submission/hyperparameters/(a key): holds a control character (U+001B at 1)",
+        ),
+        (
+            {"request": "train", "job": "tune", "submission": {"instances": [{"id": "i\x85"}]}},
+            "submission/instances/0/id: holds a control character (U+0085 at 1)",
+        ),
+        (
+            {"request": "publish-dataset", "source": "/x", "provenance": {"note": "a\x9b"}},
+            "provenance/note: holds a control character (U+009B at 1)",
+        ),
+    ],
+)
+def test_a_request_with_a_control_character_is_refused(
+    lab: tuple[arb.Arbiter, FakeSystem], request_: dict[str, Any], expected: str
+) -> None:
+    arbiter, _ = lab
+    with pytest.raises(arb.ArbiterError) as raised:
+        arbiter.handle(request_, 60578)
+    assert expected in str(raised.value)
+    assert "the request holds control characters" in str(raised.value)

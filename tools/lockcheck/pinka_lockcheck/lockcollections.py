@@ -42,9 +42,9 @@ from typing import Any
 from pinka_lockcheck import artifact, checks, net, retry
 
 GALAXY = "https://galaxy.ansible.com"
-NAME_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
-VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
-CONSTRAINT_RE = re.compile(r"^(==|!=|>=|<=|>|<)?\s*(\S+)$")
+NAME_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+\Z")
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
+CONSTRAINT_RE = re.compile(r"^(==|!=|>=|<=|>|<)?\s*(\S+)\Z")
 
 Fetch = Callable[[str], bytes]
 

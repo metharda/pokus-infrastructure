@@ -31,7 +31,7 @@ from ruamel.yaml import YAML
 
 from pinka_installer.answers import Answers
 from pinka_platform import contract as contract_mod
-from pinka_platform import deploy, mirror, names, sources
+from pinka_platform import controlchars, deploy, mirror, names, sources
 
 # The platform role's read-only deploy key (ansible/roles/platform/vars/main.yml).
 DEPLOY_KEY = Path("/var/lib/pinka/git/deploy_key")
@@ -155,7 +155,17 @@ def tool_settings(
 
     Returns:
         The settings, as ``deploy.Settings.from_json`` reads them.
+
+    Raises:
+        ValueError: If a platform setting holds a control character.
     """
+    # The settings reach the known hosts, the allowed signers, the mirror's
+    # git configuration, the inspection's plan (the platform settings) and
+    # the records: the answers are refused with a control character anywhere,
+    # before any file is written (the problems never show the value).
+    found = controlchars.problems(answers.to_dict())
+    if found:
+        raise ValueError("the answers hold control characters (C0, C1 or DEL): " + "; ".join(found))
     ssh = bool(ssh_repos(answers))
     known_hosts = directory / "known_hosts"
     signers = directory / "allowed_signers"
@@ -216,9 +226,12 @@ def inspect(
     facts = host or (lambda name: names.host_facts(name, paths.etc_platform))
     contract = contract_mod.load(contract_dir)
     with tempfile.TemporaryDirectory(prefix="pinka-installer-") as scratch:
-        data = tool_settings(
-            answers, Path(scratch), versions_lock, deploy_key=deploy_key, replace=replace
-        )
+        try:
+            data = tool_settings(
+                answers, Path(scratch), versions_lock, deploy_key=deploy_key, replace=replace
+            )
+        except ValueError as exc:
+            return Inspection(ok=False, error=str(exc))
         settings = deploy.Settings.from_json(json.loads(json.dumps(data)))
         try:
             if full:

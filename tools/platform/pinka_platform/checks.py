@@ -14,7 +14,7 @@ from pinka_platform.problems import Problem
 FORBIDDEN_POLICY_ROOTS = frozenset({"pinka", "system"})
 AGENT = "untrusted-agent"
 HUMANS = ("researchers", "admins")
-_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._+@-]+$")
+_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._+@-]+\Z")
 
 
 def relative_path_problem(value: str) -> str | None:

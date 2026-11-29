@@ -65,7 +65,7 @@ EMAIL_RE = re.compile(
     r"(?<![\w.+%-])(?P<local>[A-Za-z0-9._%+-]+)@"
     r"(?P<domain>(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![\w-])"
 )
-OPENSSH_ALGORITHM_RE = re.compile(r"^[a-z0-9.]+-[a-z0-9.-]+@openssh\.com$")
+OPENSSH_ALGORITHM_RE = re.compile(r"^[a-z0-9.]+-[a-z0-9.-]+@openssh\.com\Z")
 IPV4_RE = re.compile(r"(?<![\w.])(?P<addr>\d{1,3}(?:\.\d{1,3}){3})(?:/(?P<len>\d{1,2}))?(?![\w.-])")
 IPV6_RE = re.compile(
     r"(?<![\w:.])(?P<addr>(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4})"

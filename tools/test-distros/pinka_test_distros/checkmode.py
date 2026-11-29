@@ -67,7 +67,7 @@ SOURCED_ROLES = {
     "incus": "incus",
     "nvidia_container_toolkit": "nvidia_container_toolkit",
 }
-FINGERPRINT_RE = re.compile(r"^([0-9A-F]{40}|[0-9A-F]{64})$")
+FINGERPRINT_RE = re.compile(r"^([0-9A-F]{40}|[0-9A-F]{64})\Z")
 # The example vault, with a local backup repository (an SFTP one needs the server's host keys).
 VAULT_EXAMPLE = ANSIBLE / "group_vars" / "all" / "vault.yml.example"
 CI_RESTIC_REPOSITORY = "/var/backups/pinka-restic"

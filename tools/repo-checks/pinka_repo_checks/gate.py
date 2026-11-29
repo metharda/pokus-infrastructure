@@ -10,9 +10,11 @@ failed, so one run reports every failure.
 
 * On success it prints one line: the counts of passed, failed and skipped
   items and of warnings, the number of steps and where the logs are. Below
-  it, one line per skipped test, as the test runs name them
-  (``skipped test: <id> (reason: <reason>)``, :mod:`pinka_repo_checks.ci_skips`):
-  every gate report names each skipped test, not only their count.
+  it, one line per skipped test, expected failure and unexpected pass, as
+  the test runs name them (``skipped test: <id> (reason: <reason>)``,
+  ``unexpected pass: <id> (reason: <reason>)``,
+  :mod:`pinka_repo_checks.ci_skips`): every gate report names each, not only
+  their count.
 * On failure it prints the complete output of every failing step, then the
   same line, marked ``FAILED``, and exits with 1. pytest runs with
   ``--tb=long`` (``PYTEST_ADDOPTS``), so every traceback is complete.
@@ -52,9 +54,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
+from pinka_repo_checks import ci_skips
+
 SETUP = "setup"
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-PYTEST_SUMMARY_RE = re.compile(r"^=+ (?P<body>.+?) in \d+(?:\.\d+)?s(?: \([0-9:]+\))? =+$")
+PYTEST_SUMMARY_RE = re.compile(r"^=+ (?P<body>.+?) in \d+(?:\.\d+)?s(?: \([0-9:]+\))? =+\Z")
 PYTEST_PART_RE = re.compile(
     r"(?P<n>\d+) (?P<kind>passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b"
 )
@@ -63,10 +67,11 @@ ISOLATED_RE = re.compile(  # pinka_repo_checks.isolated.summary
     r"^test-isolated: (?:FAILED: )?(?P<passed>\d+) passed, (?P<failed>\d+) failed, "
     r"(?P<skipped>\d+) skipped, (?P<warnings>\d+) warnings \("
 )
-UNITTEST_RESULT_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<detail>[^)]*)\))?$")
+UNITTEST_RESULT_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<detail>[^)]*)\))?\Z")
 UNITTEST_PART_RE = re.compile(r"(?P<kind>[a-z ]+)=(?P<n>\d+)")
 ANSIBLE_LINT_RE = re.compile(r"\b(?P<n>\d+) warning\(s\)")
-SKIPPED_TEST_PREFIX = "skipped test: "  # pinka_repo_checks.ci_skips.line
+# The lines that name a skipped test, an expected failure or an unexpected pass.
+NAMED_PREFIXES = (ci_skips.LINE_PREFIX, ci_skips.XPASS_PREFIX)
 WARNING_LINE_RE = re.compile(
     r"^[\s│|]*(?:⚠\s*)?warning\b"  # warning: ..., WARNING - ..., │ ⚠ Warning ...
     r"|^\S+?:\d+(?::\d+)?: warning\b"  # <file>:<line>[:<col>]: warning ...
@@ -86,7 +91,8 @@ class Counts:
         skipped: Tests that did not run (skipped, deselected, expected failures).
         warnings: Warnings, as counted in the module docstring.
         tests: Whether the numbers count tests rather than the step itself.
-        skipped_tests: The lines that name a skipped test, in order.
+        skipped_tests: The lines that name a skipped test, an expected
+            failure or an unexpected pass, in order.
     """
 
     passed: int = 0
@@ -182,7 +188,7 @@ def parse(output: str, *, isolated: bool = False) -> Counts:
             continue  # a failing file's result: in the run's own line
         if _pytest(line, counts):
             continue
-        if line.lstrip().startswith(SKIPPED_TEST_PREFIX):  # test-isolated indents them
+        if line.lstrip().startswith(NAMED_PREFIXES):  # test-isolated indents them
             counts.skipped_tests.append(line.lstrip())
             continue
         if match := UNITTEST_RAN_RE.match(line):

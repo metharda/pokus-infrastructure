@@ -51,8 +51,9 @@ V2).
 
 Every platform release carries `platform-manifest.yaml` at its root. Infra
 validates it against `contract/platform-manifest.schema.json` (JSON Schema
-draft 2020-12; unknown fields are errors) and refuses the release before
-anything on the host changes: `pinka-platform validate` exits with 65, and
+draft 2020-12; unknown fields are errors; no string, keys included, may
+hold a control character, except the newlines and tabs of a job's command)
+and refuses the release before anything on the host changes: `pinka-platform validate` exits with 65, and
 bootstrap ends with exit code 65. Every field and every check is in the
 generated [Platform manifest](reference/platform-manifest.md) reference;
 the reserved names are listed there too.
@@ -479,6 +480,7 @@ and endpoints files
 | the reserved unit name `pinka-doctor` (`contract/reserved-names.yml` and the schema's `$defs`): doctor's periodic run, `pinka-doctor.timer` and `pinka-doctor.service` | nothing: a platform's units start with its own name, and `pinka` is a reserved platform name |
 | the host profile's `requirements.pool` has new required keys `required_gib`, `volume_size_gib` and `parts` | one more set of keys in the host profile ([Host profile](reference/host-profile.md)) |
 | the host profile `/etc/pinka/host-profile.json` ([Paths](#paths)) has a new required boolean `pending_verification`: whether the matched OS rule of the support matrix is pending verification (no `make test-distros` run of the release has passed yet, or the latest run of one of its targets did not pass every stage); the tier, the outcome and the exit code stay as they were | one more key in the host profile; a profile written before has none until bootstrap writes it again ([Host profile](reference/host-profile.md)) |
+| no string of the manifest, keys included, may hold a control character (C0, DEL or C1; rule `control-character`), except the newlines and tabs of a job's `command`, which is passed as arguments and never written into a unit (`contract/platform-manifest.schema.json`'s descriptions) | a manifest with such a character, which reached a unit, the principals or the endpoints file, is refused with exit code 65; a job's program passed with `-c` stays valid |
 
 ## Resolutions
 

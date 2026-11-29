@@ -9,9 +9,11 @@ are kept equal here.
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -182,3 +184,122 @@ def test_no_schema_combines_pattern_properties_with_unevaluated_properties() -> 
         if not {".venv", "node_modules", "build", ".ansible-collections"} & set(path.parts):
             combined += walk(json.loads(path.read_text(encoding="utf-8")), str(path))
     assert combined == []
+
+
+def _sre_parser() -> tuple[Any, Any]:
+    """The standard library's own regex parser and its constants (re._parser)."""
+    return importlib.import_module("re._constants"), importlib.import_module("re._parser")
+
+
+def example(pattern: str) -> str:
+    """A shortest value that Python's ``re`` matches with the whole pattern.
+
+    Built from the parsed pattern (``re._parser``, the standard library's own
+    parser): a literal is itself, a class its first member, a repeat its
+    minimum (at least one when the minimum is zero, so a value is not empty
+    by luck), a branch its first alternative, a group its content; anchors
+    write nothing.
+    """
+    c, _parser = _sre_parser()
+
+    def first_of(items: list[tuple[Any, Any]]) -> str:
+        negate = items and items[0][0] is c.NEGATE
+        if negate:
+            refused = {chr(v) for op, v in items[1:] if op is c.LITERAL}
+            return next(ch for ch in "xa0_" if ch not in refused)
+        op, value = items[0]
+        if op is c.LITERAL:
+            return chr(value)
+        if op is c.RANGE:
+            return chr(value[0])
+        if op is c.CATEGORY:
+            return {"CATEGORY_DIGIT": "0", "CATEGORY_SPACE": " "}.get(str(value), "a")
+        raise AssertionError((pattern, op))
+
+    def build(parsed: Any) -> str:
+        out = []
+        for op, value in parsed:
+            if op is c.LITERAL:
+                out.append(chr(value))
+            elif op is c.NOT_LITERAL:
+                out.append("x" if chr(value) != "x" else "a")
+            elif op is c.ANY:
+                out.append("a")
+            elif op is c.IN:
+                out.append(first_of(value))
+            elif op in (c.MAX_REPEAT, c.MIN_REPEAT):
+                low, _high, item = value
+                out.append(build(item) * max(low, 1))
+            elif op is c.SUBPATTERN:
+                out.append(build(value[-1]))
+            elif op is c.BRANCH:
+                out.append(build(value[1][0]))
+            elif op is c.CATEGORY:
+                out.append(first_of([(op, value)]))
+            elif op in (c.AT, c.ASSERT, c.ASSERT_NOT):
+                continue  # writes nothing (the value is checked against the pattern)
+            else:
+                raise AssertionError((pattern, op))
+        return "".join(out)
+
+    return build(_parser.parse(pattern))
+
+
+def end_anchored_patterns() -> list[str]:
+    """The schema patterns that end the value in every alternative (``...$``)."""
+    c, _parser = _sre_parser()
+
+    def ends(parsed: Any) -> bool:
+        items = list(parsed)
+        if not items:
+            return False
+        op, value = items[-1]
+        if op is c.AT:
+            return value is c.AT_END
+        if op is c.BRANCH:
+            return all(ends(alternative) for alternative in value[1])
+        if op is c.SUBPATTERN:
+            return ends(value[-1])
+        return False
+
+    return sorted(p for p in schema_patterns() if ends(_parser.parse(p)))
+
+
+def test_every_schema_pattern_is_end_anchored_or_a_known_prefix() -> None:
+    # A pattern that does not end the value on purpose (a prefix rule) is
+    # named here; a new one shows up and is decided on.
+    prefixes = sorted(schema_patterns() - set(end_anchored_patterns()))
+    assert prefixes == sorted(PREFIX_PATTERNS)
+
+
+# Patterns that check how a value begins, not the whole value: an absolute
+# path, a URL's scheme, a model entry still to verify. Where such a
+# value reaches a rendered file, the control-character check refuses a final
+# newline (or any other control character) in it.
+PREFIX_PATTERNS = {"^/", "^https://", "^TODO\\(verify\\)"}
+
+
+@pytest.mark.parametrize("pattern", end_anchored_patterns())
+def test_every_validator_refuses_a_final_newline_on_every_anchored_pattern(pattern: str) -> None:
+    value = example(pattern)
+    assert re.fullmatch(pattern.removeprefix("^").removesuffix("$"), value) or re.search(
+        pattern, value
+    ), (pattern, value)
+    # preflight's and the platform tool's validators implement only the
+    # keywords their schemas use (no patternProperties).
+    for good, bad in ((value, value + "\n"),):
+        string = {"type": "string", "pattern": pattern}
+        keyed = {
+            "type": "object",
+            "patternProperties": {pattern: {"type": "string"}},
+            "additionalProperties": False,
+        }
+        assert schema_check.validate(good, string) == []
+        assert schema_check.validate(bad, string) != []
+        assert list(platform_schema.errors(good, string)) == []
+        assert list(platform_schema.errors(bad, string)) != []
+        for validator in (lockcheck.Validator, docs_lint.Validator, answers.Validator):
+            assert list(validator(string).iter_errors(good)) == [], validator
+            assert list(validator(string).iter_errors(bad)) != [], validator
+            assert list(validator(keyed).iter_errors({good: "x"})) == [], validator
+            assert list(validator(keyed).iter_errors({bad: "x"})) != [], validator

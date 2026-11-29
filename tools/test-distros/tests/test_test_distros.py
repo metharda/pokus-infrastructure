@@ -160,6 +160,7 @@ SNAPSHOT: dict[str, list[str]] = {
     "nftables": [],
     "listening": ["tcp 0.0.0.0:22", "udp 0.0.0.0:41641"],
     "files": ["/etc/ssh/sshd_config"],
+    "config_left": [],
     "settings": ["net.ipv4.ip_forward = 0"],
     "tailscale": [
         "state Running",
@@ -1189,6 +1190,24 @@ def test_snapshot_differences() -> None:
     assert snapshot.kept_account("users", "+researcher1:1001:/h:/usr/sbin/nologin", None) is None
 
 
+def test_the_configuration_of_packages_removed_not_purged_is_kept() -> None:
+    # Debian's family: dpkg keeps the configuration of a package removed, not
+    # purged; only the files it still lists for such a package are excused,
+    # and not for a package already left so before the install.
+    left = ["docker-ce /etc/docker/key.json", "docker-ce /etc/default/docker"]
+    old = ["owner-tool /etc/owner-tool.conf"]
+    files = ["/etc/docker/key.json", "/etc/owner-tool.conf", "/etc/sysctl.d/99-other.conf"]
+    after = changed(files=[*SNAPSHOT["files"], *files], config_left=[*left, *old])
+    failing, kept = snapshot.differences(changed(config_left=old), after)
+    assert failing == ["files: +/etc/owner-tool.conf", "files: +/etc/sysctl.d/99-other.conf"]
+    assert kept == [
+        f"files: +/etc/docker/key.json (kept: {snapshot.CONFIG_LEFT})",
+        f"config_left: +{left[1]} (kept: {snapshot.CONFIG_LEFT})",
+        f"config_left: +{left[0]} (kept: {snapshot.CONFIG_LEFT})",
+    ]
+    assert snapshot.CONFIG_LEFT == "kept on purpose: a purge is not checked against the rule"
+
+
 def test_the_lane_matches_bootstrap() -> None:
     stages_sh = (INFRA / "bootstrap" / "lib" / "stages.sh").read_text()
     assert f'log_info "{harness.NOTHING_LEFT}"' in stages_sh
@@ -1472,7 +1491,10 @@ def test_required_play_is_the_provider_agnostic_roles() -> None:
     assert len(plays) == 1
     roles = [task["ansible.builtin.import_role"]["name"] for task in plays[0]["tasks"]]
     assert roles == ["platform_facts", *checkmode.REQUIRED_ROLES]
-    assert "ansible_check_mode" in plays[0]["pre_tasks"][0]["ansible.builtin.assert"]["that"]
+    # First the control-character check (it changes nothing), then the
+    # check-mode assertion, before any role.
+    assert plays[0]["pre_tasks"][0]["pinka_input_check"] == {}
+    assert "ansible_check_mode" in plays[0]["pre_tasks"][1]["ansible.builtin.assert"]["that"]
     assert not set(checkmode.REQUIRED_ROLES) & set(checkmode.SOURCED_ROLES)
 
 

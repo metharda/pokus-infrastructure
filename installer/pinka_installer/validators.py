@@ -23,21 +23,21 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from pinka_platform import sources
+from pinka_platform import controlchars, sources
 
-HOSTNAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
-LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
-TAG_RE = re.compile(r"^tag:[a-z][a-z0-9-]{0,62}$")
-HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
-REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
-SIZE_RE = re.compile(r"^([1-9][0-9]*)(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)$")
-TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
-INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}$")
-SNAPSHOT_RE = re.compile(r"^(latest|[0-9a-f]{8,64})$")
-CAP_SIZE_RE = re.compile(r"^[1-9][0-9]*[KMG]$")
-RETENTION_RE = re.compile(r"^([1-9][0-9]*)([a-z])$")
-PROMETHEUS_SIZE_RE = re.compile(r"^(?:0|([1-9][0-9]*)(KB|MB|GB|TB|KiB|MiB|GiB|TiB))$")
+HOSTNAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\Z")
+LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z")
+USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}\Z")
+TAG_RE = re.compile(r"^tag:[a-z][a-z0-9-]{0,62}\Z")
+HF_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}\Z")
+REVISION_RE = re.compile(r"^[0-9a-f]{40}\Z")
+SIZE_RE = re.compile(r"^([1-9][0-9]*)(B|KB|MB|GB|TB|KiB|MiB|GiB|TiB)\Z")
+TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])\Z")
+INTERFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,14}\Z")
+SNAPSHOT_RE = re.compile(r"^(latest|[0-9a-f]{8,64})\Z")
+CAP_SIZE_RE = re.compile(r"^[1-9][0-9]*[KMG]\Z")
+RETENTION_RE = re.compile(r"^([1-9][0-9]*)([a-z])\Z")
+PROMETHEUS_SIZE_RE = re.compile(r"^(?:0|([1-9][0-9]*)(KB|MB|GB|TB|KiB|MiB|GiB|TiB))\Z")
 # Days per unit of a retention period (Prometheus and Loki take h, d, w and y;
 # Tempo, a Go duration, takes hours only).
 RETENTION_DAYS = {"h": 1 / 24, "d": 1, "w": 7, "y": 365}
@@ -45,11 +45,11 @@ CAP_FACTORS = {"K": 2**10, "M": 2**20, "G": 2**30}
 MAX_CONCURRENT_TARGETS = 40
 # Characters of a value no dropdown offers shown in its refusal.
 OFFERED_SHOWN = 40
-SERVICE_SECRET_RE = re.compile(r"^[a-z][a-z0-9]{0,9}\.[a-z][a-z0-9_-]{0,63}$")
+SERVICE_SECRET_RE = re.compile(r"^[a-z][a-z0-9]{0,9}\.[a-z][a-z0-9_-]{0,63}\Z")
 PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-LISTENER_RE = re.compile(r"^(tcp|udp)/([1-9][0-9]{0,4})$")
+LISTENER_RE = re.compile(r"^(tcp|udp)/([1-9][0-9]{0,4})\Z")
 MAX_PORT = 65535
-SFTP_RE = re.compile(r"^sftp:(?P<user>[a-z_][a-z0-9_.-]*)@(?P<host>[^\s:/]+):(?P<path>/\S*)$")
+SFTP_RE = re.compile(r"^sftp:(?P<user>[a-z_][a-z0-9_.-]*)@(?P<host>[^\s:/]+):(?P<path>/\S*)\Z")
 
 # Accounts that exist on every Linux host or belong to the lab itself.
 RESERVED_USERNAMES = frozenset(
@@ -968,7 +968,21 @@ def parse_ssh_keys(text: str) -> tuple[list[SshKey], list[str]]:
     errors: list[str] = []
     if PRIVATE_KEY_RE.search(text):
         return [], ["this is a PRIVATE key; paste the public key (the .pub file) instead"]
-    for number, raw in enumerate(text.splitlines(), start=1):
+    # Only a newline separates keys (str.splitlines would also split at other
+    # control characters); any other control character in a line is refused:
+    # the line becomes an authorized_keys line.
+    for number, raw in enumerate(text.split("\n"), start=1):
+        bad = controlchars.CONTROL.search(raw)
+        if bad:
+            hint = (
+                " (a Windows line end: save the file with Unix line ends)"
+                if bad.group() == "\r"
+                else ""
+            )
+            errors.append(
+                f"line {number}: holds a control character (U+{ord(bad.group()):04X}){hint}"
+            )
+            continue
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         try:

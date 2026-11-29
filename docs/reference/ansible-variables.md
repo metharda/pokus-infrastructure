@@ -2751,7 +2751,7 @@ Variables the role reads from elsewhere:
 | `pinka_groups` | [lab-wide](#pinka_groups) | Groups ({name, system}) from group_vars/all/main.yml. |
 | `pinka_service_home` | [lab-wide](#pinka_service_home) | Parent of the service account homes. |
 | `researchers` | [lab-wide](#researchers) | Researchers ({name, admin, shell, keys_file}); keys_file is relative to the repository root. |
-| `researchers_removed` | [lab-wide](#researchers_removed) | Researchers that are locked (password, shell nologin, expired), never deleted. |
+| `researchers_removed` | [lab-wide](#researchers_removed) | Researchers that are locked (password, shell nologin, expired), never deleted; a name of an account or group of infra or of the active platform, root, an account of UID 0, and an account that existed before pinka (unless the install record knows it as pinka's) are refused; with a legacy install record only names in researchers are taken. |
 
 ### `users_groups_nologin_shell`
 

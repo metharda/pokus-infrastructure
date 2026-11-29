@@ -95,6 +95,9 @@ OPT_JSON=false
 readonly MACHINE_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 readonly TAGS_RE='^[a-z0-9_]+(,[a-z0-9_]+)*$'
 readonly PLATFORM_NAME_RE='^[a-z][a-z0-9]{1,11}$'
+# A ref is recorded in bootstrap-state.json, the log and the play's variables:
+# letters, digits and . _ / = - only (no control character, ever).
+readonly REF_RE='^[0-9A-Za-z][0-9A-Za-z._/=-]{0,199}$'
 # The shared components --remove-component may name.
 readonly REMOVABLE_COMPONENTS=' docker incus tailscale nvidia '
 
@@ -263,6 +266,12 @@ validate_uninstall_args() {
   return 0
 }
 
+# ref_ok REF: whether REF holds only the characters of REF_RE.
+ref_ok() {
+  local LC_ALL=C
+  [[ $1 =~ $REF_RE ]]
+}
+
 # validate_args: check values and combinations after parsing.
 validate_args() {
   "$OPT_HELP" && return 0
@@ -288,6 +297,11 @@ validate_args() {
   fi
   if [[ $OPT_TUI == on ]] && "$OPT_MOK_PASSWORD_STDIN"; then
     usage_error "--tui and --mok-password-stdin exclude each other (the TUI asks for the password)"
+    return
+  fi
+  # ref_ok compares in the C locale: a range matches ASCII only.
+  if [[ -n $OPT_REF ]] && ! ref_ok "$OPT_REF"; then
+    usage_error "invalid --ref (letters, digits and . _ / = -, starting with a letter or digit, at most 200 characters)"
     return
   fi
   if [[ -n $OPT_REPLACE_PLATFORM && ! $OPT_REPLACE_PLATFORM =~ $PLATFORM_NAME_RE ]]; then

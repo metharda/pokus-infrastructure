@@ -412,3 +412,37 @@ def test_resume_state(tmp_path: Path) -> None:
     assert state.load(path) is None
     state.clear(path)
     assert not path.exists()
+
+
+def test_the_resume_state_is_not_written_with_a_control_character(tmp_path: Path) -> None:
+    path = tmp_path / "installer" / "state.json"
+    good = state.State(screen="storage", answers={"mode": "fresh"})
+    state.save(good, path)
+    before = path.read_bytes()
+    bad = state.State(screen="platform", answers={"platform_settings": {"job": "a\x1bb"}})
+    with pytest.raises(ValueError, match=r"answers/platform_settings/job: holds a control"):
+        state.save(bad, path)
+    assert path.read_bytes() == before  # the earlier state stays
+
+
+def test_a_secret_with_a_control_character_is_refused_by_name(repo: Paths) -> None:
+    answers = full_answers()  # ctl.webhook: provided
+    keys = ("ctl.api-token", "ctl.webhook")
+    roles = ["example_ctl"]
+    environ = {
+        "PINKA_SECRET_PLATFORM_CTL_WEBHOOK": "hook-secret\r",  # an env file with CRLF
+        "PINKA_SECRET_GRAFANA_ADMIN_PASSWORD": "good-pass\twith-tab",
+    }
+    provided = vault.Provided.from_environment(environ, keys)
+    with pytest.raises(vault.VaultError) as raised:
+        vault.build(answers, None, provided, roles, counter(), platform_secrets=keys)
+    message = str(raised.value)
+    assert "vault_platform_secrets/ctl/webhook: holds a control character (U+000D at 11)" in message
+    assert "hook-secret" not in message and "good-pass" not in message
+    # An existing vault's value too.
+    existing = {"vault_hf_token": "hf_abc\x1b"}
+    good = vault.Provided.from_environment({"PINKA_SECRET_PLATFORM_CTL_WEBHOOK": "w"}, keys)
+    with pytest.raises(
+        vault.VaultError, match=r"vault_hf_token: holds a control character \(U\+001B at 6\)"
+    ):
+        vault.build(answers, existing, good, roles, counter(), platform_secrets=keys)

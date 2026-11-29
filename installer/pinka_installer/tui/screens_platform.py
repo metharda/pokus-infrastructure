@@ -274,7 +274,7 @@ class PlatformScreen(StepScreen):
         with tempfile.TemporaryDirectory(prefix="pinka-installer-") as scratch:
             try:
                 env = release.access_env(answers, Path(scratch), self.ctx.paths.versions_lock)
-            except mirror.FetchError as exc:
+            except (mirror.FetchError, ValueError) as exc:
                 self.app.call_from_thread(self.notify, str(exc), severity="error")
                 return
             done = self.ctx.host.run(["git", "ls-remote", "--tags", source.repo], env=env)

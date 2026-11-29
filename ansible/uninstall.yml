@@ -10,6 +10,13 @@
   hosts: localhost
   gather_facts: false
   pre_tasks:
+    # Before anything is written: no value the play is given (the host
+    # profile, bootstrap's options) holds a control character (C0, C1 or DEL)
+    # (action_plugins/pinka_input_check.py).
+    - name: Refuse control characters in the values the play is given
+      pinka_input_check: {}
+      tags: [always]
+
     - name: Check the variables passed by bootstrap
       ansible.builtin.assert:
         that:

@@ -23,6 +23,7 @@ from ruamel.yaml import YAML
 
 from pinka_installer import validators
 from pinka_installer.paths import Paths
+from pinka_platform import controlchars
 
 GIB = 2**30
 
@@ -301,9 +302,13 @@ def plan_of(paths: Paths, host_vars: Mapping[str, Any], lock: Mapping[str, Any])
         The plan.
 
     Raises:
-        PlanError: If a setting cannot be used, or names a serving profile or
-            a golden image blueprint that does not exist.
+        PlanError: If a value holds a control character, a setting cannot be
+            used, or it names a serving profile or a golden image blueprint
+            that does not exist.
     """
+    found_control = controlchars.problems(host_vars, "host_vars")
+    if found_control:
+        raise PlanError("; ".join(found_control))
     requirements = json.loads(
         (paths.infra / "preflight" / "requirements.json").read_text(encoding="utf-8")
     )
@@ -316,4 +321,8 @@ def plan_of(paths: Paths, host_vars: Mapping[str, Any], lock: Mapping[str, Any])
     for name in found["images"]:
         if name not in blueprints:
             raise PlanError(validators.unknown_blueprint(name, blueprints))
+    # Every value of the plan, whatever field it is, before it is written.
+    found_control = controlchars.problems(found, "plan")
+    if found_control:
+        raise PlanError("; ".join(found_control))
     return found

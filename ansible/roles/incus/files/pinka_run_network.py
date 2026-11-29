@@ -45,8 +45,8 @@ from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote
 
-NAME_RE = re.compile(r"^r-[a-z0-9]{12}$")
-REQUEST_RE = re.compile(r"^(?P<request>create|delete) (?P<network>\S+)$")
+NAME_RE = re.compile(r"^r-[a-z0-9]{12}\Z")
+REQUEST_RE = re.compile(r"^(?P<request>create|delete) (?P<network>\S+)\Z")
 MAX_REQUEST = 256
 ACL = "pinka-run-default"
 DESCRIPTION = "pinka run network (created by pinka-run-network)"

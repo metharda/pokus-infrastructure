@@ -40,7 +40,7 @@ Without `--purge-data` it also keeps the lab's data, wherever it lives:
 | The data of a Docker, Incus or Tailscale pinka installed | Docker's data root (what `docker info` names, `/var/lib/docker` by default) and `/var/lib/containerd`; `/var/lib/incus`; `/var/lib/tailscale` |
 | A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool; Incus itself stays installed for it |
 | The accounts and groups that own the data: pinka's, the platforms', the researchers' | kept, the accounts locked: the password locked, a login shell that lets nobody in, expired; noted in `/var/lib/pinka/kept-accounts.json` (root only) |
-| The researchers' homes | `/home/<name>` |
+| The researchers' homes, also with `--purge-data` | `/home/<name>`: uninstall never deletes a home or anything in it; it only takes the SSH keys pinka added out of `~/.ssh/authorized_keys` |
 | Records, attestations, verification results | copied to `/var/lib/pinka-kept/qa/` and `/var/lib/pinka-kept/records/` before `/etc/pinka` and `/var/lib/pinka` go |
 | The backups' key and settings, the restic binary, the vault password bootstrap stored | copied to `/var/lib/pinka-kept/backup/` and `/var/lib/pinka-kept/vault-pass`, also with `--purge-data` |
 | The logs; the backups | `/var/log/pinka-bootstrap`, `/var/log/pinka-uninstall`; the restic repository, wherever it is |
@@ -216,13 +216,22 @@ usable; they should not stay on this host.
     works as well (`sudo cp -a /var/lib/pinka-kept /media/<stick>/`).
 
 2. Check the copy there (`tar -tvf pinka-kept.tar` lists
-   `pinka-kept/backup/secrets/password`), then delete the directory here:
+   `pinka-kept/backup/secrets/password`), then delete the directory here,
+   all but the record of removed accounts:
 
     <!-- qa:skip reason="deletes the kept secrets" -->
     ```bash
-    sudo find /var/lib/pinka-kept -type f -exec shred -u {} +
-    sudo rm -rf /var/lib/pinka-kept
+    sudo find /var/lib/pinka-kept -type f ! -path /var/lib/pinka-kept/removed-accounts.json -exec shred -u {} +
+    sudo find /var/lib/pinka-kept -mindepth 1 ! -type d ! -type f -delete
+    sudo find /var/lib/pinka-kept -mindepth 1 -depth -type d -empty -delete
     ```
+
+    Leave `/var/lib/pinka-kept/removed-accounts.json` on the host. It holds
+    no secret: the name, UID, primary group and GID and the home of each
+    account uninstall removed, noted before it went. A later install reads it
+    and gives new researchers, their primary groups and the groups `pinka`
+    and `pinka-admin` (when it creates them) UIDs and GIDs above every one in
+    it; a later uninstall keeps those accounts' homes that are still there.
 
 3. On an SSD or a copy-on-write file system (btrfs), `shred` cannot reach
    every old copy of a file. There, also change the repository's password
@@ -233,10 +242,46 @@ usable; they should not stay on this host.
 
 Add `--purge-data` to remove the lab's data as well, and with it the
 accounts and groups that own it: `/srv/pinka`, the data of the components
-pinka installed (for example `/var/lib/docker`), the accounts and groups
-pinka and the platforms created, and the homes of the researchers pinka
-created. Accounts, groups and data go only together. Uninstall asks for the
-machine name a second time. The backups stay.
+pinka installed (for example `/var/lib/docker`), and the accounts and
+groups pinka and the platforms created. Accounts, groups and data go only
+together. Uninstall asks for the machine name a second time. The backups
+stay.
+
+The homes of the researchers stay where they are, also with
+`--purge-data`: an administrator can keep anything in a home (a backup
+repository, the source of a bind mount, data of a component pinka does not
+know), so uninstall never deletes the home of an account in `/etc/passwd`
+or anything in one. One rule holds for every path uninstall deletes, the
+lab's data, pinka's state, records, configuration and fixed paths
+included: the path stays when, as written or with its links resolved, it
+is a home, holds one or lies inside one, or when a mount point lies at it
+or below it in the host's mount table at that moment. When the mount table
+or `/etc/passwd` cannot be read, every path stays. The one exception is
+the home of an account of pinka's or of a platform once this uninstall has
+removed that account; not while the account is still there, not when its
+removal failed, and not when its name appears more than once in
+`/etc/passwd`. An empty or relative home in `/etc/passwd` counts as `/`:
+every path stays until that entry is fixed. On the Debian family, only a
+package whose purge is known to delete certain paths is purged, and only
+when those paths and its configuration files (as dpkg lists them) all pass
+the rule; every other package is removed without purging, and the report
+lists the packages left with their configuration files. The rpm and pacman
+families never purge: their removal keeps changed configuration files as
+they are. `/opt/pinka`, where bootstrap's tools live, follows the rule
+too, except when this run created it: then it is bootstrap's own working
+directory and goes last, never across a mount point. The plan and the
+report give the reason for each path that stays.
+
+The plan and the report list each kept home with its path, the UID that
+owns it and the UID of the removed account. They print no command: look
+inside the home first and remove by hand only what was the account's. The
+UID of a removed account becomes free: until the home is gone, an account
+created later with that UID owns it.
+
+Accounts known only through a directory service (LDAP, sssd) and not in
+`/etc/passwd` are outside this guarantee: uninstall does not see their
+homes. Before `--purge-data` on such a host, check that no such home lies
+in the lab's paths (`/srv/pinka`, `/var/lib/pinka`, `/etc/pinka`).
 
 <!-- qa:skip reason="deletes the lab's data" -->
 ```bash

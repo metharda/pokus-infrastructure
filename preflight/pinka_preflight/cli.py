@@ -22,7 +22,7 @@ import traceback
 from collections.abc import Sequence
 from typing import Any
 
-from pinka_preflight import __version__, render, schema_check
+from pinka_preflight import __version__, controlchars, render, schema_check
 from pinka_preflight.detect.access import detect_access
 from pinka_preflight.detect.components import component_conflicts, detect_components
 from pinka_preflight.detect.conflicts import Conflict, detect_conflicts, kept_lab
@@ -459,6 +459,37 @@ def _use_color(choice: str) -> bool:
     return sys.stderr.isatty()
 
 
+def _emit(text: str, output: str | None) -> None:
+    """Write the report to ``--output``, or to stdout without it."""
+    if output:
+        with open(output, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    else:
+        sys.stdout.write(text)
+
+
+def _refuse_control_characters(report: dict[str, Any]) -> bool:
+    """Whether the profile holds a control character (then it says so on stderr).
+
+    The profile reaches rendered files (the play renders from it): a value
+    read from the host (firmware strings, os-release, a GPU's name) with a
+    control character (C0, C1 or DEL) is refused before anything is written.
+
+    Args:
+        report: The host profile.
+
+    Returns:
+        True when refused.
+    """
+    found = controlchars.problems(report)
+    if found:
+        sys.stderr.write(
+            "pinka-preflight: the host profile would hold control characters "
+            "(C0, C1 or DEL), refused (preflight_error): " + "; ".join(found) + "\n"
+        )
+    return bool(found)
+
+
 def main(argv: Sequence[str]) -> int:
     """Run preflight.
 
@@ -498,12 +529,9 @@ def main(argv: Sequence[str]) -> int:
         sys.stderr.write("pinka-preflight: detection failed (preflight_error)\n")
         traceback.print_exc()
         return EXIT_PREFLIGHT_ERROR
-    text = to_json(report)
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as handle:
-            handle.write(text)
-    else:
-        sys.stdout.write(text)
+    if _refuse_control_characters(report):
+        return EXIT_PREFLIGHT_ERROR
+    _emit(to_json(report), args.output)
     if not args.quiet:
         sys.stderr.write(render.render(report, color=_use_color(args.color)))
     if not fs.is_fixture and not args.no_write:
