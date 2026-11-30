@@ -92,7 +92,7 @@ def test_containers_projects_and_incus_objects_are_pinkas() -> None:
     incus_defaults = load_yaml(ROLES / "incus" / "defaults" / "main.yml")
     assert incus["pools"] == [incus_defaults["incus_pool_name"]]
     assert incus["networks"] == [incus_defaults["incus_build_network"]]
-    assert incus["acls"] == [incus_defaults["incus_run_acl"]]
+    assert incus["acls"] == ["pinka-run-default"]  # the run-network helper's (test_run_network)
     assert set(incus["projects"]) <= set(reserved["incus"]["names"])
     assert incus["run_network_patterns"] == reserved["incus"]["patterns"]
     assert NAMES["interfaces"] == ["pinka-otlp0"]
@@ -691,7 +691,6 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
             "incus_found_profiles": {"results": profiles},
             "incus_pool": {"name": "pinka-targets"},
             "incus_networks": [{"name": "pinka-build0"}, {"name": "incusbr-1000"}],
-            "incus_run_acl": "pinka-run-default",
             "incus_projects": [{"name": "bench"}, {"name": "user-1000"}],
             "incus_profiles": [
                 {"project": "bench", "name": "target-container"},

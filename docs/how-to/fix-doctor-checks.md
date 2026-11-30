@@ -718,9 +718,36 @@ looks like:
   (`bridge.external_interfaces`), which pinka never sets;
 - a run network the run-network helper created and has not deleted since,
   as its log `/var/lib/pinka/run-networks/operations.jsonl` records it, with
-  the helper's fixed settings (no NAT, no IPv6, no uplink, the run ACL).
-  A creation the log records as failed does not count: if Incus created the
-  network anyway, the helper logs it once the platform asks for it again.
+  exactly the helper's settings and no other: `ipv4.address` (the IPv4
+  subnet Incus chose), `ipv4.nat=false`, `ipv6.address=none` and
+  `security.acls=pinka-run-default`. Any other setting, an uplink
+  (`bridge.external_interfaces`) included, or a missing one is listed as a
+  change. A creation the log records as failed does not count: if Incus
+  created the network anyway, the helper refuses to take it over, and it
+  stays listed here until it is removed (by the platform, through the
+  helper's `delete`, or by an administrator).
+
+Remove a run network only through the platform (the helper's `delete`):
+the helper's log then records that it is gone. A run network removed any
+other way stays the helper's in its log, so the name is accepted again if
+something else creates it with the other three settings and any IPv4
+address (one that overlaps a network of the host's included).
+
+A run network whose deletion did not finish (Incus refused it, for example
+while instances still used it, or the helper stopped before its last entry)
+is no longer the helper's either: the helper wrote that it was being
+deleted before it asked Incus. It is listed here until it is removed (by
+the platform, through the helper's `delete`, once nothing uses it, or by an
+administrator).
+
+When doctor cannot read the helper's log (`cannot read the run-network
+helper's log`), or the helper refuses every creation because its log is
+damaged, never edit the log: a line removed by hand can make a name the
+helper's again. Move the log aside (`sudo mv` it next to itself with a date
+suffix) and keep it. Every run network then counts as unknown, and the
+helper refuses to take over any of them: they stay listed here until the
+platform deletes them through the helper (each one once nothing uses it)
+and creates new ones.
 
 The detail names each other network, and each one whose settings changed,
 with its project. Doctor changes nothing. For each one, find out who created
@@ -731,7 +758,9 @@ or changed it and why:
 - `journalctl -u incus` around the time it appeared;
 - whether the active platform created it without the run-network helper:
   a run network the helper did not create has none of its fixed settings
-  (no NAT, no uplink, the run ACL) guaranteed.
+  (no NAT, no uplink, the run ACL) guaranteed, and the helper refuses to
+  take over a network of that name; its refusal is in its log and the
+  journal.
 
 A network the lab does not know is outside its run ACL and isolation rules;
 whoever owns it decides what happens to it. The check is an error and runs

@@ -90,7 +90,7 @@ doctor_gpu_image: >-
 doctor_incus:
   pool: "{{ incus_pool_name }}"
   backend: "{{ host_profile.storage_backend }}"
-  run_acl: "{{ incus_run_acl }}"
+  run_acl: pinka-run-default  # the run-network helper's, fixed
   events_unit: pinka-incus-events.service
   projects: [bench, build]
   profiles: >-

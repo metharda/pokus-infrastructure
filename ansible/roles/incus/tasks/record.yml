@@ -53,7 +53,7 @@
     incus_desired:
       pool: "{{ incus_pool.name }}"
       networks: "{{ incus_networks | map(attribute='name') | list }}"
-      acls: ["{{ incus_run_acl }}"]
+      acls: [pinka-run-default]
       projects: "{{ incus_projects | map(attribute='name') | list }}"
       profiles: "{{ incus_profiles }}"
       certificates: "{{ (incus_service_certificates + [incus_metrics_certificate]) | map(attribute='name') | list }}"

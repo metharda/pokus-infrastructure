@@ -1423,12 +1423,13 @@ def check_incus_objects(ctx: Context) -> Outcome:
     return passed("projects and profiles present")
 
 
-# The run-network helper's log (pinka_run_network.py): the outcomes after
-# which a run network exists (created, or found with the fixed settings) and
-# those after which it is gone; a refused or failed request changes nothing.
+# The run-network helper's log (pinka_run_network.py): the outcome after
+# which a run network is the helper's (its creation; "exists" is answered
+# only for one already created, so it does not count) and those after which
+# it is gone; a refused or failed request changes nothing.
 RUN_NETWORK_LOG = "/var/lib/pinka/run-networks/operations.jsonl"
-RUN_NETWORK_PRESENT = ("created", "exists")
-RUN_NETWORK_GONE = ("deleted", "absent")
+RUN_NETWORK_PRESENT = ("created",)
+RUN_NETWORK_GONE = ("deleting", "deleted", "absent")  # "deleting": written before Incus deletes
 # Networks named in the detail of incus.networks.
 NETWORKS_SHOWN = 10
 
@@ -1436,9 +1437,9 @@ NETWORKS_SHOWN = 10
 def recorded_run_networks(log: Iterable[str]) -> set[str]:
     """The run networks the helper's log records as there now.
 
-    A network counts when the last of its entries that changed something says
-    it was created or found; a later deletion takes it out again, so a name
-    the helper deleted and something else created again is not accounted for.
+    A network counts when the last of its creation and deletion entries says
+    the helper created it; a later deletion takes it out again, so a name the
+    helper deleted and something else created again is not accounted for.
 
     Args:
         log: The lines of the operation log.
@@ -1469,8 +1470,10 @@ def _listed(names: Sequence[str]) -> str:
 # The settings the run-network helper gives every run network
 # (pinka_run_network.NETWORK_TYPE and NETWORK_CONFIG; a test keeps them
 # equal), and the setting that gives a bridge an uplink, which pinka never
-# sets. Incus replaces ipv4.address "auto" with the subnet it picked, so a
-# run network must have an IPv4 address, whichever.
+# sets. Incus replaces ipv4.address "auto" with the subnet it picked and adds
+# no key to these (Incus 6.0.7, internal/server/network/driver_bridge.go
+# FillConfig), so a run network has exactly these keys, an IPv4 CIDR as its
+# address.
 RUN_NETWORK_TYPE = "bridge"
 RUN_NETWORK_CONFIG = {
     "ipv4.address": "auto",
@@ -1501,20 +1504,43 @@ def _recorded_objects(objects: Sequence[str], kind: str) -> set[str]:
     return {o.split(":", 1)[1] for o in objects if o.startswith(f"{kind}:")}
 
 
+# a.b.c.d/nn as Incus writes it: no leading zeros, no netmask form, no spaces.
+RUN_NETWORK_CIDR_RE = re.compile(
+    r"(?:(?:0|[1-9][0-9]{0,2})\.){3}(?:0|[1-9][0-9]{0,2})/(?:0|[1-9][0-9]?)"
+)
+
+
+def _ipv4_cidr(value: object) -> bool:
+    """Whether a value is an IPv4 address with a prefix length, as Incus writes it."""
+    if not isinstance(value, str) or not RUN_NETWORK_CIDR_RE.fullmatch(value):
+        return False
+    try:
+        return ipaddress.ip_interface(value).version == 4  # noqa: PLR2004 - IPv4
+    except ValueError:
+        return False
+
+
 def _run_settings_problem(network: Mapping[str, Any]) -> str | None:
-    """What makes a run network differ from the helper's fixed settings, or None."""
+    """What makes a run network differ from the helper's fixed settings, or None.
+
+    Its keys must be exactly the helper's: an extra key (an uplink, a default
+    ACL action, routes, raw dnsmasq settings) is named, as is a missing one.
+    """
     config = network.get("config") or {}
     if network.get("type") != RUN_NETWORK_TYPE:
         return f"type {network.get('type')}"
-    wrong = sorted(
-        k
-        for k, v in RUN_NETWORK_CONFIG.items()
-        if k != RUN_NETWORK_ADDRESS and str(config.get(k)) != v
-    )
-    if str(config.get(RUN_NETWORK_ADDRESS) or "none") == "none":
-        wrong.insert(0, RUN_NETWORK_ADDRESS)
-    if config.get(UPLINK):
-        wrong.append(UPLINK)
+    wrong = [
+        f"{k} (never set by the helper)" for k in sorted(set(config) - set(RUN_NETWORK_CONFIG))
+    ]
+    wrong += [f"{k} missing" for k in sorted(set(RUN_NETWORK_CONFIG) - set(config))]
+    for key, value in RUN_NETWORK_CONFIG.items():
+        if key not in config:
+            continue
+        if key == RUN_NETWORK_ADDRESS:
+            if not _ipv4_cidr(config[key]):
+                wrong.append(f"{key} not an IPv4 CIDR")
+        elif str(config[key]) != value:
+            wrong.append(key)
     return ", ".join(wrong) if wrong else None
 
 

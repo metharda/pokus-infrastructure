@@ -1527,16 +1527,9 @@ NAT bridge of the build project.
 - Type: `str`
 - Default: `pinka-build0`
 
-### `incus_run_acl`
-
-Network ACL the platform attaches to every run network.
-
-- Type: `str`
-- Default: `pinka-run-default`
-
 ### `incus_run_acl_egress`
 
-Egress rules of the run ACL (derived; OTLP to the VM listener with vm_targets).
+Egress rules of the run ACL pinka-run-default (derived; OTLP to the VM listener with vm_targets).
 
 - Type: `list` of `dict`
 - Default:

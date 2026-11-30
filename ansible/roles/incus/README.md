@@ -69,10 +69,21 @@ Incus for benchmark targets and personal sandboxes:
   `create r-<12 letters or digits>` and `delete r-<...>`, creates the bridge
   in the `default` project with fixed settings (`ipv4.address=auto`,
   `ipv4.nat=false`, `ipv6.address=none`, `security.acls=pinka-run-default`,
-  no uplink) and refuses an existing network with other settings. Every
-  operation goes to `/var/lib/pinka/run-networks/operations.jsonl` (0600) and
-  the journal. Doctor's `incus.networks` reads the log: a run network counts
-  while its last change says it is there, and only with these settings.
+  nothing else, so no uplink). It answers that a network exists only when
+  its log shows it created that network and has not deleted it since, and
+  the network has exactly these four settings (Incus replaces `auto` with
+  the subnet it chose and, with all four set, adds none); any other network
+  of that name is refused, and so is every creation while the log is not
+  UTF-8. Only a creation makes a network the helper's. The request is read
+  first; then one request at a time holds the log locked, from reading it
+  to writing its entry. A deletion is written to the log (`deleting`,
+  synced) before Incus is asked to delete, so a deletion is never missing
+  from it; a last line a crash left unfinished is ended before the next
+  entry. The ACL's name is fixed, not a setting. Every operation, every
+  refusal included, goes to `/var/lib/pinka/run-networks/operations.jsonl`
+  (0600) and the journal (only the journal when the log cannot be written:
+  the answer is then an error, even when Incus already made the change).
+  Doctor's `incus.networks` counts a run network by the same rules.
 - **Events:** `pinka-incus-events.service` runs
   `incus monitor --all-projects --type=lifecycle --type=logging --format=json`
   into the journal with the identifier `pinka-incus-events` (blank lines

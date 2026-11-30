@@ -1151,19 +1151,34 @@ class IncusTest(Base):
             outcome.detail,
             "changed settings: incusbr-1000 (project default): bridge.external_interfaces,"
             " which pinka never sets, r-aaaaaaaaaaaa (project default): not the run-network"
-            " helper's settings (ipv4.nat, bridge.external_interfaces);"
-            " pinka's: incusbr-1000; run networks: 1",
+            " helper's settings (bridge.external_interfaces (never set by the helper),"
+            " ipv4.nat); pinka's: incusbr-1000; run networks: 1",
         )
         other = {**nat, "type": "macvlan", "config": self.RUN_CONFIG}
         outcome = run(checks.check_incus_networks, self.networks_host([other], log=log))
         self.assertOutcome(outcome, "fail", "(type macvlan)")
-        for address in ("none", None):
+        for address, problem in (
+            ("none", "ipv4.address not an IPv4 CIDR"),
+            ("auto", "ipv4.address not an IPv4 CIDR"),
+            (None, "ipv4.address missing"),
+        ):
             config = {**self.RUN_CONFIG, "ipv4.address": address}
             if address is None:
                 del config["ipv4.address"]
             bare = {**nat, "config": config}
             outcome = run(checks.check_incus_networks, self.networks_host([bare], log=log))
-            self.assertOutcome(outcome, "fail", "settings (ipv4.address)")
+            self.assertOutcome(outcome, "fail", f"settings ({problem})")
+        # A setting the helper never sets, such as a default ACL action.
+        extra = {
+            **nat,
+            "config": {**self.RUN_CONFIG, "security.acls.default.egress.action": "allow"},
+        }
+        outcome = run(checks.check_incus_networks, self.networks_host([extra], log=log))
+        self.assertOutcome(
+            outcome,
+            "fail",
+            "settings (security.acls.default.egress.action (never set by the helper))",
+        )
 
     def test_networks_of_a_project_with_its_own_are_never_pinkas(self) -> None:
         projects = [

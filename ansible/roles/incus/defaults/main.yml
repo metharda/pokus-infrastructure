@@ -36,11 +36,12 @@ incus_pool_device_force_wipe: false
 incus_https_address: 127.0.0.1:8443
 # NAT bridge of the build project.
 incus_build_network: pinka-build0
-# ACL the platform attaches to every run network: everything that leaves the
-# bridge is rejected except DHCP and DNS to the host and, with vm_targets, OTLP
-# to the collector's VM listener (contracts.md#telemetry, C4).
-incus_run_acl: pinka-run-default
-# Egress rules of the run ACL (derived from pinka_vm_otlp and the vm_targets feature).
+# Egress rules of the run ACL pinka-run-default, which the run-network helper
+# attaches to every run network (its name is fixed, the helper's own):
+# everything that leaves the bridge is rejected except DHCP and DNS to the
+# host and, with vm_targets, OTLP to the collector's VM listener
+# (contracts.md#telemetry, C4). Derived from pinka_vm_otlp and the vm_targets
+# feature.
 incus_run_acl_egress: >-
   {{ [{'action': 'allow', 'state': 'enabled', 'protocol': 'tcp',
        'destination': pinka_vm_otlp.address ~ '/32',
