@@ -242,6 +242,35 @@ class InstallRecordTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, message):
                 mod.merge(record, items)
 
+    def test_the_preexisting_networks_of_an_adopted_incus_are_written_once(self) -> None:
+        # The first list stays: a network created after pinka adopted the
+        # Incus never joins it, so doctor still reports that one as unknown.
+        record_path = self.tmp / "r.json"
+        mod.run_module(params(record_path), check_mode=False, run=fake_run())
+        first = {"incus_preexisting_networks": ["lxdbr0", "incusbr0", "lxdbr0"]}
+        result = mod.run_module(
+            params(record_path, state="add", added=first), check_mode=False, run=fake_run()
+        )
+        self.assertTrue(result["changed"])
+        later = {"incus_preexisting_networks": ["incusbr0", "lxdbr0", "created-later"]}
+        again = mod.run_module(
+            params(record_path, state="add", added=later), check_mode=False, run=fake_run()
+        )
+        self.assertFalse(again["changed"])
+        added = json.loads(record_path.read_text())["added"]
+        self.assertEqual(added["incus_preexisting_networks"], ["incusbr0", "lxdbr0"])
+        # An empty first list stays too (an Incus with no network of its own).
+        fresh = self.tmp / "fresh.json"
+        mod.run_module(params(fresh), check_mode=False, run=fake_run())
+        empty: dict[str, list[str]] = {"incus_preexisting_networks": []}
+        for items in (empty, later):
+            mod.run_module(
+                params(fresh, state="add", added=items), check_mode=False, run=fake_run()
+            )
+        self.assertEqual(json.loads(fresh.read_text())["added"]["incus_preexisting_networks"], [])
+        # A new record has no list until the incus role writes one.
+        self.assertNotIn("incus_preexisting_networks", mod.empty_added())
+
     def test_init_keeps_the_mode_and_owner_of_shared_files(self) -> None:
         shared = self.tmp / "sshd_config"
         shared.write_text("Port 22\n")

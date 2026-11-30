@@ -21,9 +21,8 @@ refused. The answer is one JSON line: ``{"ok": true, "network": ...,
 request, network, peer, outcome) is appended to
 ``/var/lib/pinka/run-networks/operations.jsonl`` and printed to the journal.
 
-``unknown`` (root only) lists the Incus networks that neither infra created
-nor this helper's log records, whatever their names; doctor and the
-platform's integrity check flag them.
+Doctor's ``incus.networks`` reads the log: a network that neither infra
+created nor this log records as there is reported, whatever its name.
 """
 
 from __future__ import annotations
@@ -39,8 +38,7 @@ import re
 import socket
 import struct
 import sys
-from collections.abc import Callable, Iterable, Mapping
-from fnmatch import fnmatchcase
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote
@@ -209,11 +207,17 @@ def _get(query: Query, network: str) -> dict[str, Any] | None:
     return dict(found or {})
 
 
+# Incus replaces ipv4.address "auto" with the subnet it picked, so a network
+# made with the fixed settings lists an address there, never "auto".
+ADDRESS = "ipv4.address"
+
+
 def _fixed(found: Mapping[str, Any]) -> bool:
     config = found.get("config") or {}
     return (
         found.get("type") == NETWORK_TYPE
-        and all(str(config.get(k)) == v for k, v in NETWORK_CONFIG.items())
+        and str(config.get(ADDRESS) or "none") != "none"
+        and all(str(config.get(k)) == v for k, v in NETWORK_CONFIG.items() if k != ADDRESS)
         and not config.get("bridge.external_interfaces")
     )
 
@@ -345,51 +349,6 @@ def serve(
     return 0
 
 
-def recorded_networks(log: Iterable[str]) -> set[str]:
-    """The networks the helper's log records as created.
-
-    Args:
-        log: Lines of the operation log.
-
-    Returns:
-        Network names with a ``created`` or ``exists`` outcome.
-    """
-    found: set[str] = set()
-    for line in log:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict) and entry.get("outcome") in {"created", "exists"}:
-            found.add(str(entry.get("network")))
-    return found
-
-
-def unknown(
-    networks: Iterable[Mapping[str, Any]], infra: Iterable[str], log: Iterable[str]
-) -> list[str]:
-    """The managed Incus networks that neither infra created nor the log records.
-
-    Args:
-        networks: The networks of the ``default`` project (``/1.0/networks?recursion=1``).
-        infra: Names or shell patterns of the networks infra creates or allows
-            (the researchers' personal bridges).
-        log: Lines of the operation log.
-
-    Returns:
-        Sorted names; whatever the name, a network outside both lists is unknown.
-    """
-    patterns = list(infra)
-    recorded = recorded_networks(log)
-    return sorted(
-        str(n["name"])
-        for n in networks
-        if n.get("managed", True)
-        and str(n["name"]) not in recorded
-        and not any(fnmatchcase(str(n["name"]), p) for p in patterns)
-    )
-
-
 def main(argv: list[str]) -> int:
     """Run a subcommand.
 
@@ -402,32 +361,17 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="run-network", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve", help="answer one request on stdin/stdout (socket activation)")
-    unknown_cmd = sub.add_parser(
-        "unknown", help="list networks neither infra nor the helper created"
-    )
-    unknown_cmd.add_argument(
-        "--infra", action="append", default=[], help="a network (or pattern) infra creates"
-    )
-    args = parser.parse_args(argv)
+    parser.parse_args(argv)
     settings = Settings()
-    query = incus_query(settings)
-    if args.command == "serve":
-        return serve(
-            settings,
-            sys.stdin,
-            sys.stdout,
-            uid=peer_uid(0),
-            allowed_uid=controller_uid(settings),
-            query=query,
-            journal=sys.stderr,
-        )
-    try:
-        log = settings.log.read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        log = []
-    networks = query("GET", "/1.0/networks?recursion=1", None) or []
-    print(json.dumps({"unknown": unknown(networks, args.infra, log)}))
-    return 0
+    return serve(
+        settings,
+        sys.stdin,
+        sys.stdout,
+        uid=peer_uid(0),
+        allowed_uid=controller_uid(settings),
+        query=incus_query(settings),
+        journal=sys.stderr,
+    )
 
 
 if __name__ == "__main__":

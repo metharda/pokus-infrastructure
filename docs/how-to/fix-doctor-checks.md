@@ -705,6 +705,45 @@ The `bench` or `build` project or one of the lab's profiles is missing. Run
 bootstrap with `--tags incus`; it creates missing objects and never deletes
 any.
 
+## `incus.networks`: a network no source of the lab accounts for {#check-incus-networks}
+
+Every network in the projects pinka manages (Incus's `default` project,
+where pinka's networks live, and pinka's own projects) must be accounted
+for by one of the lab's own records, by its exact name, whatever the name
+looks like:
+
+- the networks the install record notes pinka created: the image build
+  network and each researcher's personal network (one that stays after its
+  researcher left the settings stays pinka's); none of them has an uplink
+  (`bridge.external_interfaces`), which pinka never sets;
+- a run network the run-network helper created and has not deleted since,
+  as its log `/var/lib/pinka/run-networks/operations.jsonl` records it, with
+  the helper's fixed settings (no NAT, no IPv6, no uplink, the run ACL).
+  A creation the log records as failed does not count: if Incus created the
+  network anyway, the helper logs it once the platform asks for it again.
+
+The detail names each other network, and each one whose settings changed,
+with its project. Doctor changes nothing. For each one, find out who created
+or changed it and why:
+
+- `sudo incus network show NAME --project PROJECT`: its description, its
+  settings (an uplink in `bridge.external_interfaces`, NAT) and what uses it;
+- `journalctl -u incus` around the time it appeared;
+- whether the active platform created it without the run-network helper:
+  a run network the helper did not create has none of its fixed settings
+  (no NAT, no uplink, the run ACL) guaranteed.
+
+A network the lab does not know is outside its run ACL and isolation rules;
+whoever owns it decides what happens to it. The check is an error and runs
+in doctor's periodic run too.
+
+On an Incus pinka did not install (`--adopt-incus`), the managed networks
+it had when pinka adopted it are its owner's. The install record notes them
+once, on the run that adopts it, and doctor lists them as pre-existing,
+never as a failure; pinka never changes them. Without an install record, or
+with a legacy one, doctor cannot tell pinka's networks from others and skips
+the check (see [`install.record`](#check-install-record)).
+
 ## `images.golden`: an alias is not the golden image of its export {#check-images-golden}
 
 An alias `<blueprint>/<version>` of one of the lab's blueprints is not the

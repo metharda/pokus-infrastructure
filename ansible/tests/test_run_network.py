@@ -2,8 +2,7 @@
 
 Create and delete with the fixed settings; refusal of another name, request,
 setting or peer; the operation log; reconcile removing an orphaned network;
-and the list of networks that neither infra created nor the helper's log
-records, whatever their names.
+and doctor's reading of the log the helper writes.
 """
 
 from __future__ import annotations
@@ -18,6 +17,7 @@ from typing import Any
 
 import pinka_run_network as helper
 import pytest
+from pinka_lab import checks
 
 from ansible_testlib import GROUP_VARS, ROLES, ansible_vars, render_template
 
@@ -227,18 +227,68 @@ def test_the_controller_comes_from_the_rendering(tmp_path: Path) -> None:
     assert helper.controller_uid(settings) is None
 
 
-def test_unknown_networks_whatever_their_names(settings: helper.Settings) -> None:
+def test_doctor_reads_the_log_the_helper_writes(settings: helper.Settings) -> None:
+    # The helper's own log, written by serve(): doctor's incus.networks counts
+    # a run network while its last change says it is there.
     incus = FakeIncus()
-    serve(settings, incus, f"create {NAME}\n")
-    incus.networks["r-zzzzzzzzzzzz"] = {"name": "r-zzzzzzzzzzzz", "managed": True}
-    incus.networks["sneaky"] = {"name": "sneaky", "managed": True}
-    incus.networks["pinka-build0"] = {"name": "pinka-build0", "managed": True}
-    incus.networks["incusbr-1000"] = {"name": "incusbr-1000", "managed": True}
-    incus.networks["eth0"] = {"name": "eth0", "managed": False}
-    networks = incus("GET", "/1.0/networks?recursion=1", None)
-    infra = ["pinka-build0", "incusbr-*"]
+    kept, gone, again = "r-aaaaaaaaaaaa", "r-bbbbbbbbbbbb", "r-cccccccccccc"
+    serve(settings, incus, f"create {kept}\n")
+    serve(settings, incus, f"create {kept}\n")  # exists: still there
+    serve(settings, incus, f"create {gone}\n")
+    serve(settings, incus, f"delete {gone}\n")
+    serve(settings, incus, f"create {again}\n")
+    serve(settings, incus, f"delete {again}\n")
+    serve(settings, incus, "create sneaky\n")  # refused: never there
+    serve(settings, incus, f"delete {kept}\n", uid=CONTROLLER + 1)  # refused: changes nothing
     lines = settings.log.read_text().splitlines()
-    assert helper.unknown(networks, infra, lines) == ["r-zzzzzzzzzzzz", "sneaky"]
+    assert [entry["outcome"] for entry in map(json.loads, lines)] == [
+        "created",
+        "exists",
+        "created",
+        "deleted",
+        "created",
+        "deleted",
+        "refused",
+        "refused",
+    ]
+    # A name the helper deleted is not its, whoever creates it again.
+    assert checks.recorded_run_networks(lines) == {kept}
+    # Damaged lines are passed over.
+    assert checks.recorded_run_networks(["{", "[]", '{"network": 1}', *lines]) == {kept}
+
+
+def test_doctor_checks_the_settings_the_helper_gives() -> None:
+    # incus.networks compares a run network with the helper's fixed settings.
+    assert checks.RUN_NETWORK_TYPE == helper.NETWORK_TYPE
+    assert checks.RUN_NETWORK_CONFIG == helper.NETWORK_CONFIG
+    assert checks.RUN_NETWORK_ADDRESS == helper.ADDRESS
+    assert checks.UPLINK == "bridge.external_interfaces"
+    incus = FakeIncus()
+    helper.create(incus, NAME)
+    # Incus lists the subnet it picked where the helper asked for "auto".
+    incus.networks[NAME]["config"]["ipv4.address"] = "10.20.30.1/24"
+    assert checks._run_settings_problem(incus.networks[NAME]) is None
+    # The helper takes such a network as its own: a second create finds it.
+    assert helper.create(incus, NAME) is False
+    incus.networks[NAME]["config"]["ipv4.address"] = "none"
+    assert checks._run_settings_problem(incus.networks[NAME]) == "ipv4.address"
+    with pytest.raises(helper.HelperError, match="exists with other settings"):
+        helper.create(incus, NAME)
+    # Both refuse a network with no IPv4 address, an empty one or an uplink.
+    for change, problem in (
+        ({"ipv4.address": ""}, "ipv4.address"),
+        ({"ipv4.address": None}, "ipv4.address"),
+        (
+            {"ipv4.address": "10.20.30.1/24", "bridge.external_interfaces": "eth1"},
+            "bridge.external_interfaces",
+        ),
+    ):
+        config = {**helper.NETWORK_CONFIG, **change}
+        network = {"name": NAME, "type": "bridge", "managed": True, "config": config}
+        incus.networks[NAME] = network
+        assert checks._run_settings_problem(network) == problem, change
+        with pytest.raises(helper.HelperError, match="exists with other settings"):
+            helper.create(incus, NAME)
 
 
 def test_peer_uid_of_a_unix_socket() -> None:

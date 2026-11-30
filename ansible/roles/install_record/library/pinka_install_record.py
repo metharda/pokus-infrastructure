@@ -39,14 +39,19 @@ component and uninstall removes only pinka's part.
   install), holds, accounts, groups, memberships and keys added to
   pre-existing accounts, ``tailscale serve`` entries, the repository keys
   pinka imported into the package manager's keyring (``repo_keys``), the
-  Incus objects pinka created on an Incus it did not install
-  (``incus_objects``), the pre-existing access closed with the owner's
+  Incus objects pinka created on an Incus it did not install, and the
+  networks and projects it creates on its own (``incus_objects``; uninstall
+  reads them only on an Incus pinka did not install, doctor's
+  ``incus.networks`` on both), the pre-existing access closed with the owner's
   consent (``closed_access``: ``tcp/8080``, ``install_path``), and
   ``changed``: a setting of the host as it was before pinka first changed it
   (the time zone, a sysctl value, a firewalld zone, Incus's server address),
   for uninstall to set back; the first value recorded for a setting
-  stays. It writes only when something is new, so a second run reports no
-  change.
+  stays. ``incus_preexisting_networks``: on an Incus pinka did not install,
+  the managed networks it had when pinka adopted it, written once by the
+  run that adopts it (the first list stays, so a network created later never
+  joins it); doctor reports them as pre-existing, apart from unknown ones. It writes only when
+  something is new, so a second run reports no change.
 * ``state: remove`` takes listeners out of ``closed_access`` that are
   reachable again because the owner no longer consents to close them; it
   removes nothing else (what pinka added stays recorded until uninstall),
@@ -133,8 +138,9 @@ options:
       add only; the items to merge: components (name to true), packages, holds, accounts,
       groups, tailscale_serve, repo_keys, incus_objects, closed_access, paths (directories
       pinka created outside its own paths, removed by uninstall when empty) (lists of names),
-      memberships ({user, group}), keys ({user, key}) and changed (setting to its value
-      before pinka changed it; the first value recorded stays). remove only; closed_access,
+      memberships ({user, group}), keys ({user, key}), changed (setting to its value
+      before pinka changed it; the first value recorded stays) and incus_preexisting_networks
+      (the networks an Incus pinka did not install had before; written once). remove only; closed_access,
       the listeners reachable again.
     type: dict
     default: {}
@@ -155,6 +161,8 @@ LIST_KEYS = (
 )
 # Settings pinka changes, with their value before the first change.
 CHANGED = "changed"
+# Lists written once: the first value stays.
+ONCE_KEYS = ("incus_preexisting_networks",)
 PAIR_KEYS = {"memberships": ("user", "group"), "keys": ("user", "key")}
 PACKAGE_LIST = {
     "apt": ["dpkg-query", "-W", "-f", "${Package}\t${Version}\n"],
@@ -580,6 +588,20 @@ def merge_changed(added: dict[str, Any], value: object) -> bool:
     return new
 
 
+def merge_once(added: dict[str, Any], key: str, value: object) -> bool:
+    """Write a list of :data:`ONCE_KEYS` unless it is there; the first list stays.
+
+    Returns:
+        Whether it was written.
+    """
+    if key in added:
+        return False
+    if not isinstance(value, Sequence) or isinstance(value, str):
+        raise ValueError(f"{key} needs a list of names")
+    added[key] = sorted({str(item) for item in value})
+    return True
+
+
 def merge(record: dict[str, Any], items: Mapping[str, Any]) -> bool:
     """Merge items into ``record['added']``.
 
@@ -601,6 +623,8 @@ def merge(record: dict[str, Any], items: Mapping[str, Any]) -> bool:
             changed = merge_components(added, value) or changed
         elif key == CHANGED:
             changed = merge_changed(added, value) or changed
+        elif key in ONCE_KEYS:
+            changed = merge_once(added, key, value) or changed
         elif key in LIST_KEYS:
             names = added.setdefault(key, [])
             for item in value or []:

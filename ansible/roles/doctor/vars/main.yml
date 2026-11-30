@@ -99,6 +99,10 @@ doctor_incus:
        + ([{'name': 'target-vm', 'project': 'bench'}] if pinka_features.vm_targets | default(false) else []) }}
   cert_dir: "{{ incus_cert_dir }}"
   certificates: "{{ incus_service_certificates + [incus_metrics_certificate] }}"
+  # incus.networks reads pinka's networks and projects from the install
+  # record (incus_objects), and the run networks from the run-network
+  # helper's log.
+  run_network_log: /var/lib/pinka/run-networks/operations.jsonl
   # The Incus pinka installed, told apart as the incus role and uninstall do
   # (incus_own); any other (adopted, or a legacy record) pinka leaves as it is.
   own: >-
@@ -130,7 +134,7 @@ doctor_periodic_checks: >-
   {{ (['incus.pool', 'incus.pool.undersized', 'incus.pool.space_low', 'incus.pool.overcommitted',
        'incus.pool.metadata_high', 'incus.pool.metadata_full', 'incus.pool.loop_allocated',
        'incus.pool.discards', 'incus.pool.buckets', 'incus.pool.loop_space_low',
-       'incus.pool.loop_space_full', 'incus.pool.loop_nocow'] if doctor_runs_lab else [])
+       'incus.pool.loop_space_full', 'incus.pool.loop_nocow', 'incus.networks'] if doctor_runs_lab else [])
      + ['disk.free_space'] }}
 doctor_periodic_calendar: >-
   {{ ('*:0/' ~ doctor_periodic_interval_minutes) if (doctor_periodic_interval_minutes | int) < 60

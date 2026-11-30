@@ -1220,6 +1220,41 @@ def incus_new_objects(found: Mapping[str, str], desired: Mapping[str, Any]) -> l
     return sorted(new)
 
 
+def incus_preexisting_networks(found: Mapping[str, str]) -> list[str]:
+    """The managed networks an Incus pinka did not install has when pinka adopts it.
+
+    The install record keeps the first list (``incus_preexisting_networks``),
+    so it names what was there before pinka created anything, a personal
+    network incus-user made before pinka included (pinka uses it, never
+    created it, and uninstall keeps it); doctor reports these as
+    pre-existing, never as unknown.
+
+    Args:
+        found: The listings of :func:`incus_new_objects`; ``networks`` is read
+            (``/1.0/networks?recursion=1``: the host's own interfaces are
+            listed too, unmanaged, and left out).
+
+    Returns:
+        The names, sorted.
+
+    Raises:
+        PinkaFilterError: If the networks could not be listed (a failed query
+            must not record an empty list, which stays).
+    """
+    text = found.get("networks", "")
+    try:
+        listing = json.loads(text) if text else None
+    except ValueError:
+        listing = None
+    if not isinstance(listing, list) or not all(isinstance(e, Mapping) for e in listing):
+        raise PinkaFilterError("the Incus networks could not be listed, so none are recorded")
+    return sorted(
+        str(entry.get("name", ""))
+        for entry in listing
+        if isinstance(entry, Mapping) and entry.get("managed", True) and entry.get("name")
+    )
+
+
 def incus_config_before(
     document: str, wanted: Mapping[str, Any], project: str | None = None
 ) -> dict[str, str]:
@@ -1613,6 +1648,7 @@ class FilterModule:
             "pinka_key_entries": key_entries,
             "pinka_new_memberships": new_memberships,
             "pinka_incus_new_objects": incus_new_objects,
+            "pinka_incus_preexisting_networks": incus_preexisting_networks,
             "pinka_incus_config_before": incus_config_before,
             "pinka_settings_before": settings_before,
             "pinka_subnet": subnet,

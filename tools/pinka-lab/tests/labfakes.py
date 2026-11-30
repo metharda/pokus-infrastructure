@@ -105,6 +105,7 @@ LAB: dict[str, Any] = {
         "cert_dir": "/etc/pinka/incus",
         "certificates": [{"account": "demo-ctl", "short": "demo-ctl", "name": "demo-ctl"}],
         "own": True,
+        "run_network_log": "/var/lib/pinka/run-networks/operations.jsonl",
     },
     "postgres": {
         "container": "pinka-postgres",

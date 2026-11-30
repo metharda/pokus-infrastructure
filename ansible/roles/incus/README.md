@@ -71,8 +71,8 @@ Incus for benchmark targets and personal sandboxes:
   `ipv4.nat=false`, `ipv6.address=none`, `security.acls=pinka-run-default`,
   no uplink) and refuses an existing network with other settings. Every
   operation goes to `/var/lib/pinka/run-networks/operations.jsonl` (0600) and
-  the journal. `run-network unknown` lists the networks that neither infra
-  created nor the log records, for doctor.
+  the journal. Doctor's `incus.networks` reads the log: a run network counts
+  while its last change says it is there, and only with these settings.
 - **Events:** `pinka-incus-events.service` runs
   `incus monitor --all-projects --type=lifecycle --type=logging --format=json`
   into the journal with the identifier `pinka-incus-events` (blank lines

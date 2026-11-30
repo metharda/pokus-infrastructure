@@ -400,6 +400,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_component_repos",
         "pinka_settings_before",
         "pinka_incus_new_objects",
+        "pinka_incus_preexisting_networks",
         "pinka_incus_config_before",
         "pinka_subnet",
         "pinka_listener_rules",
@@ -846,6 +847,25 @@ def test_incus_new_objects_are_those_missing_from_an_adopted_incus() -> None:
         "profile:bench/target-container",
         "project:bench",
     ]
+    # Every managed network there when pinka adopts the Incus is the host's
+    # (incus-user's personal network included); the host's own interfaces,
+    # listed unmanaged, are not networks of Incus. The listing is recursive.
+    listing = [
+        {"name": "incusbr0", "managed": True},
+        {"name": "incusbr-1000", "managed": True},
+        {"name": "eth0", "managed": False},
+        {"name": "lo", "managed": False},
+    ]
+    networks = {**found, "networks": json.dumps(listing)}
+    assert pinka.incus_preexisting_networks(networks) == ["incusbr-1000", "incusbr0"]
+    # incus_new_objects reads the recursive listing too.
+    assert "network:incusbr-1000" not in pinka.incus_new_objects(networks, desired)
+    # A failed listing records nothing, rather than an empty list that stays.
+    # A listing of URLs (not recursive) cannot tell managed networks apart.
+    urls = json.dumps(["/1.0/networks/incusbr0"])
+    for broken in ("", "not json", json.dumps({"a": 1}), urls):
+        with pytest.raises(pinka.PinkaFilterError, match="could not be listed"):
+            pinka.incus_preexisting_networks({**found, "networks": broken})
 
 
 def test_incus_config_before_notes_what_pinka_changes() -> None:
