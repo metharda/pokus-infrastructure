@@ -13,6 +13,7 @@ from labfakes import DIGEST, LAB, NOW, PROFILE, FakeSystem, context, info, lab_d
 from pinka_lab import checks, doctor, fingerprint
 from pinka_lab.checks import CHECKS
 from pinka_lab.doctor import Check, Outcome
+from pinka_lab.system import FileInfo
 
 PREFLIGHT = (
     "/usr/local/lib/pinka/preflight/pinka-preflight --no-write --srv-path /srv/pinka --quiet"
@@ -2563,3 +2564,89 @@ class InferenceIsolationTest(Base):
         unguarded = self.system(self.guard([0, 60578, 60579]))
         outcome = run(checks.check_inference_isolation, unguarded, inference_isolation=spec)
         self.assertOutcome(outcome, "fail", "no set inference_control_clients")
+
+
+class LabRootTest(Base):
+    """lab.root: the lab root is the recorded one; the lab roots kept elsewhere are named."""
+
+    ID = "0123456789abcdef0123456789abcdef"
+    MARKER = "/srv/pinka/.pinka-lab-root"
+    MOUNTS = (
+        "27 1 254:0 / / rw - ext4 /dev/vda rw\n48 27 254:96 / /srv/pinka rw - ext4 /dev/vdg rw\n"
+    )
+
+    def system(
+        self, *, marker: str | None = None, mounts: str | None = None, **record: Any
+    ) -> FakeSystem:
+        entry = {"path": "/srv/pinka", "real": "/srv/pinka", "id": self.ID, "mount_point": True}
+        data: dict[str, Any] = {"schema_version": 1, "lab_root": entry, **record}
+        files = {RECORD: json.dumps(data), "/proc/self/mountinfo": mounts or self.MOUNTS}
+        infos = {}
+        if marker != "":
+            files[self.MARKER] = json.dumps({"schema_version": 1, "id": marker or self.ID})
+            infos[self.MARKER] = info("root", "root", 0o600)
+        return FakeSystem(files=files, infos=infos)
+
+    def test_the_recorded_lab_root_passes_and_kept_ones_are_named(self) -> None:
+        self.assertOutcome(
+            run(checks.check_lab_root, self.system()),
+            "pass",
+            "/srv/pinka is the lab root pinka recorded",
+        )
+        kept = self.system(kept_lab_roots=[{"path": "/srv/old", "uids": [900]}])
+        self.assertOutcome(
+            run(checks.check_lab_root, kept),
+            "pass",
+            "; kept lab data of earlier installs, which nothing writes into: /srv/old",
+        )
+
+    def test_an_unmounted_or_another_lab_root_fails(self) -> None:
+        unmounted = self.system(marker="", mounts="27 1 254:0 / / rw - ext4 /dev/vda rw\n")
+        self.assertOutcome(
+            run(checks.check_lab_root, unmounted),
+            "fail",
+            "/srv/pinka is not the lab root pinka recorded: /srv/pinka is no mount point now",
+        )
+        self.assertOutcome(
+            run(checks.check_lab_root, self.system(marker="f" * 32)), "fail", "another lab's"
+        )
+        loose = self.system()
+        loose.infos[self.MARKER] = info("root", "root", 0o644)
+        self.assertOutcome(run(checks.check_lab_root, loose), "fail", "no regular file of root's")
+        linked = self.system()
+        linked.infos["/srv"] = FileInfo("root", "root", 0o777, False, True, 0)
+        linked.links["/srv"] = "/data"
+        self.assertOutcome(
+            run(checks.check_lab_root, linked), "fail", "its symbolic links lead to /data/pinka"
+        )
+
+    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+        linked = self.system()
+        entry = {"path": "/srv/pinka", "real": "/data/pinka", "id": self.ID, "mount_point": False}
+        linked.files[RECORD] = json.dumps({"schema_version": 1, "lab_root": entry})
+        linked.files["/proc/self/mountinfo"] = "27 1 254:0 / / rw - ext4 /dev/vda rw\n"
+        linked.files["/data/pinka/.pinka-lab-root"] = linked.files.pop(self.MARKER)
+        linked.infos["/data/pinka/.pinka-lab-root"] = info("root", "root", 0o600)
+        linked.infos["/"] = info("root", "root", 0o755, is_dir=True)
+        linked.infos["/srv"] = info("root", "root", 0o755, is_dir=True)
+        linked.infos["/srv/pinka"] = FileInfo("root", "root", 0o777, False, True, 0)
+        linked.links["/srv/pinka"] = "/data/pinka"
+        self.assertOutcome(run(checks.check_lab_root, linked), "pass", "is the lab root")
+        linked.infos["/srv"] = info("root", "root", 0o775, is_dir=True)  # root's, group-writable
+        self.assertOutcome(
+            run(checks.check_lab_root, linked),
+            "fail",
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
+        )
+        linked.infos["/srv"] = info("researcher1", "pinka", 0o755, is_dir=True)
+        self.assertOutcome(
+            run(checks.check_lab_root, linked),
+            "fail",
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
+        )
+
+    def test_without_root_a_record_or_an_identity(self) -> None:
+        self.assertOutcome(run(checks.check_lab_root, FakeSystem(euid=1000)), "skip", "needs root")
+        self.assertOutcome(run(checks.check_lab_root, FakeSystem()), "skip", "no install record")
+        none = FakeSystem(files={RECORD: json.dumps({"schema_version": 1})})
+        self.assertOutcome(run(checks.check_lab_root, none), "pass", "no identity recorded yet")

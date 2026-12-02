@@ -68,6 +68,46 @@
       check_mode: false
       changed_when: false
 
+# Before anything changes, and with no override (--refresh-profile included):
+# the lab root this run would use is the one the install record and the marker
+# inside it identify (preflight's lab_root), and no lab an uninstall kept
+# (kept_lab); otherwise the play stops naming the path and what differs.
+- name: Find the fresh profile's lab root conflicts
+  ansible.builtin.set_fact:
+    preflight_gate_lab_root: >-
+      {{ (preflight_gate_fresh.content | b64decode | from_json).conflicts | default([])
+         | selectattr('id', 'in', ['lab_root', 'kept_lab']) | list }}
+
+- name: Stop when the lab root is not the one pinka recorded
+  ansible.builtin.include_role:
+    name: bootstrap_signal
+  vars:
+    bootstrap_signal_code: 77
+    bootstrap_signal_message: >-
+      {{ preflight_gate_lab_root | map(attribute='message') | join('; ') }}.
+      {{ preflight_gate_lab_root | map(attribute='remediation') | join(' ') }}
+  when: preflight_gate_lab_root | length > 0
+
+# The same check with the install record module's own reading of the marker
+# (owner and mode, which preflight cannot see), still before anything changes;
+# nothing to check before the first record.
+- name: Check that the lab root is the one pinka recorded
+  pinka_install_record:
+    path: "{{ install_record_path | default(omit) }}"
+    state: lab_root
+    pinka_root: "{{ pinka_root }}"
+    check_only: true
+  register: preflight_gate_lab_root_check
+  failed_when: false  # the stop below ends the play with its message
+
+- name: Stop when the install record module finds another lab root
+  ansible.builtin.include_role:
+    name: bootstrap_signal
+  vars:
+    bootstrap_signal_code: 77
+    bootstrap_signal_message: "{{ preflight_gate_lab_root_check.msg }}"
+  when: preflight_gate_lab_root_check.msg is defined
+
 - name: Stop because the host changed
   ansible.builtin.include_role:
     name: bootstrap_signal

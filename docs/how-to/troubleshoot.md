@@ -156,9 +156,14 @@ printed the exact remediation, for example:
 - `lab_port_in_use` or `vm_collector_address_conflict`: another program uses
   a lab port or the VM collector address. Stop it, or
   [move the lab's port or address](move-a-lab-port.md).
+- `lab_root`: the lab root is not the one pinka recorded (its file system
+  is not mounted, another one is, a symbolic link in its path leads
+  elsewhere, or `pinka_root` changed); nothing was changed. See
+  [The lab root](uninstall.md#the-lab-root).
 - `kept_lab`: an uninstall without `--purge-data` kept a lab's data, and its
   accounts, in the research space this install would use, or in a
-  directory inside it or above it. Move the kept data out of the way and
+  directory inside it or above it; or the research space holds the marker
+  of a lab root that no install record names. Move the kept data out of the way and
   restore the lab from its backups into the research space it had, or
   delete the kept data on purpose; see
   [Install again on this host](uninstall.md#install-again-on-this-host).

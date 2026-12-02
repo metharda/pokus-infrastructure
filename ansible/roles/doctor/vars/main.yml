@@ -134,7 +134,8 @@ doctor_periodic_checks: >-
   {{ (['incus.pool', 'incus.pool.undersized', 'incus.pool.space_low', 'incus.pool.overcommitted',
        'incus.pool.metadata_high', 'incus.pool.metadata_full', 'incus.pool.loop_allocated',
        'incus.pool.discards', 'incus.pool.buckets', 'incus.pool.loop_space_low',
-       'incus.pool.loop_space_full', 'incus.pool.loop_nocow', 'incus.networks'] if doctor_runs_lab else [])
+       'incus.pool.loop_space_full', 'incus.pool.loop_nocow', 'incus.networks', 'lab.root']
+      if doctor_runs_lab else [])
      + ['disk.free_space'] }}
 doctor_periodic_calendar: >-
   {{ ('*:0/' ~ doctor_periodic_interval_minutes) if (doctor_periodic_interval_minutes | int) < 60

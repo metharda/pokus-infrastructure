@@ -59,6 +59,28 @@
         preflight_gate_profile: "{{ host_profile }}"
       tags: [always]
 
+    # Before anything changes: the lab root the restore writes into is the one
+    # the install record and the marker inside it identify (nothing recorded,
+    # nothing to check).
+    - name: Check that the lab root is the one pinka recorded
+      pinka_install_record:
+        path: "{{ install_record_path | default(omit) }}"
+        state: lab_root
+        pinka_root: "{{ pinka_root }}"
+        check_only: true
+      register: restore_lab_root_check
+      failed_when: false  # the stop below ends the play with its message
+      tags: [always]
+
+    - name: Stop when the lab root is not the one pinka recorded
+      ansible.builtin.include_role:
+        name: bootstrap_signal
+      vars:
+        bootstrap_signal_code: 77
+        bootstrap_signal_message: "{{ restore_lab_root_check.msg }}"
+      when: restore_lab_root_check.msg is defined
+      tags: [always]
+
     - name: Check that a backup repository is configured
       ansible.builtin.stat:
         path: /etc/pinka/secrets/backup/repository

@@ -36,6 +36,10 @@ Groups and accounts (`docs/contracts.md`).
   researcher this lab no longer names stays locked. A researcher named again
   gets that account back as it was, with its home, password and keys: a new
   person needs a new name.
+- New researchers and pinka's ordinary groups get UIDs and GIDs above every
+  one the record of removed accounts holds and every one kept with a lab
+  root an uninstall kept under another path (the install record's
+  `kept_lab_roots`), skipping those in use.
 
 ## Variables
 

@@ -3523,3 +3523,261 @@ class LoopPoolDirectoryTest(unittest.TestCase):
         self.assertEqual(mod.apply_created_dir(ctx, created[self.DISKS]), ("removed", ""))
         self.assertFalse(disks.exists())
         self.assertEqual(mod.apply_created_dir(ctx, created[self.DISKS]), ("already_gone", ""))
+
+
+class LabRootIdentityTest(unittest.TestCase):
+    """The lab root must be the one recorded: otherwise the whole uninstall is refused."""
+
+    ID = "c" * 32
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fake = FakeHost(Path(self._tmp.name))
+        full_install(self.fake)
+        for command in ("gpasswd", "usermod"):
+            self.fake.answer(command, rc=0)
+        self.fake.answer("pgrep", rc=1)
+        self.record_path = self.fake.root / "var/lib/pinka/install-record.json"
+        self.identity(mount_point=True)
+        self.mounted(True)
+        self.fake.file(
+            "srv/pinka/" + mod.LAB_ROOT_MARKER,
+            json.dumps({"schema_version": 1, "id": self.ID}),
+            0o600,
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def identity(self, **changes: Any) -> None:
+        data = json.loads(self.record_path.read_text())
+        data["lab_root"] = {
+            "path": "/srv/pinka",
+            "real": "/srv/pinka",
+            "id": self.ID,
+            "mount_point": False,
+            **changes,
+        }
+        self.record_path.write_text(json.dumps(data))
+
+    def mounted(self, own: bool) -> None:
+        lines = "27 1 254:0 / / rw,relatime - ext4 /dev/vda rw\n"
+        if own:
+            lines += "48 27 254:96 / /srv/pinka rw,relatime shared:30 - ext4 /dev/vdg rw\n"
+        self.fake.file("proc/self/mountinfo", lines)
+
+    def refusal(self, **overrides: Any) -> str:
+        return str(plan_of(self.fake, **overrides)["refusal"])
+
+    def test_the_recorded_lab_root_is_locked_as_before(self) -> None:
+        plan = plan_of(self.fake)
+        self.assertEqual(plan["refusal"], "")
+        self.assertEqual(named(plan, "lab_root")["/srv/pinka"]["reason"], mod.LAB_ROOT_LOCK)
+
+    def test_an_unmounted_lab_root_refuses_the_whole_uninstall(self) -> None:
+        (self.fake.root / "srv/pinka" / mod.LAB_ROOT_MARKER).unlink()
+        self.mounted(False)
+        for purge in (False, True):
+            refusal = self.refusal(purge_data=purge)
+            self.assertTrue(
+                refusal.startswith("the lab root /srv/pinka is not the one pinka recorded: "),
+                refusal,
+            )
+            self.assertIn("/srv/pinka is no mount point now", refusal)
+            self.assertIn("its marker .pinka-lab-root is missing", refusal)
+            self.assertIn("Nothing is changed: no lock, account, group, home or file", refusal)
+
+    def test_another_file_system_there_refuses(self) -> None:
+        self.fake.file(
+            "srv/pinka/" + mod.LAB_ROOT_MARKER,
+            json.dumps({"schema_version": 1, "id": "d" * 32}),
+            0o600,
+        )
+        self.fake.file(
+            "proc/self/mountinfo",
+            "27 1 254:0 / / rw - ext4 /dev/vda rw\n"
+            "48 27 254:112 / /srv/pinka rw - xfs /dev/vdh rw\n",
+        )
+        self.assertIn("its marker .pinka-lab-root is another lab's", self.refusal())
+
+    def test_a_guard_bind_left_by_an_earlier_uninstall_refuses_nothing(self) -> None:
+        # release_guards could not unmount it (busy), or the uninstall was killed.
+        self.fake.file(
+            "proc/self/mountinfo",
+            "27 1 254:0 / / rw - ext4 /dev/vda rw\n"
+            "48 27 254:96 / /srv/pinka rw shared:30 - ext4 /dev/vdg rw\n"
+            "61 48 254:96 / /srv/pinka ro shared:30 - ext4 /dev/vdg rw\n",
+        )
+        self.assertEqual(self.refusal(), "")
+
+    def purge_item(self, path: str) -> tuple[str, str] | None:
+        """apply_path on --purge-data's data item; the deletion fails halfway (None), as rmtree
+        raises on an immutable file, or the rule keeps the path (its result)."""
+        ctx = mod.Context(make_host(self.fake), params(self.fake, purge_data=True))
+        it = {"phase": "paths", "kind": "data", "name": path, "action": "remove", "reason": ""}
+        with mock.patch.object(mod.Host, "remove", side_effect=PermissionError(1, "immutable")):
+            try:
+                return mod.apply_path(ctx, it)
+            except PermissionError:
+                return None
+
+    def test_an_interrupted_purge_finishes_when_run_again(self) -> None:
+        # A lab root on the root file system: --purge-data deletes it.
+        self.identity(mount_point=False)
+        self.mounted(False)
+        self.assertIsNone(self.purge_item("/srv/pinka"))  # failed halfway, after the mark
+        self.assertIs(json.loads(self.record_path.read_text())["lab_root"]["purging"], True)
+        self.assertEqual(self.record_path.stat().st_mode & 0o777, 0o600)
+        # The deletion took the marker; the run again is not refused.
+        (self.fake.root / "srv/pinka" / mod.LAB_ROOT_MARKER).unlink()
+        self.assertEqual(self.refusal(purge_data=True), "")
+        # Without --purge-data it is refused; so is anything else until the purge finished.
+        refusal = self.refusal()
+        self.assertIn("did not finish: run the uninstall again with --purge-data", refusal)
+        self.assertIn("Nothing is changed", refusal)
+
+    def test_an_interrupted_purge_of_a_lab_root_noted_only_in_the_kept_note(self) -> None:
+        identity = {**json.loads(self.record_path.read_text())["lab_root"], "mount_point": False}
+        self.record_path.unlink()
+        note = self.fake.file(
+            "var/lib/pinka/kept-accounts.json",
+            json.dumps(
+                {"schema_version": 1, "lab_root": "/srv/pinka", "lab_root_identity": identity}
+            ),
+            0o600,
+        )
+        self.mounted(False)
+        self.purge_item("/srv/pinka")
+        self.assertIs(json.loads(note.read_text())["lab_root_identity"]["purging"], True)
+        (self.fake.root / "srv/pinka" / mod.LAB_ROOT_MARKER).unlink()
+        self.assertEqual(self.refusal(purge_data=True), "")
+
+    def test_a_lab_root_the_rule_keeps_is_not_marked(self) -> None:
+        # A mount point lies at the lab root (mounted in setUp): --purge-data keeps it.
+        result = self.purge_item("/srv/pinka")
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0] if result else "", "kept")
+        self.assertIn("a mount point lies", result[1] if result else "")
+        self.assertNotIn("purging", json.loads(self.record_path.read_text())["lab_root"])
+
+    def test_a_note_uninstall_does_not_trust_is_never_marked(self) -> None:
+        self.identity(mount_point=False)
+        self.mounted(False)
+        note = self.fake.file(
+            "var/lib/pinka/kept-accounts.json",
+            json.dumps({"lab_root": "/srv/pinka", "lab_root_identity": {"id": "x"}}),
+            0o666,
+        )
+        before = note.read_bytes()
+        self.purge_item("/srv/pinka")
+        self.assertIs(json.loads(self.record_path.read_text())["lab_root"]["purging"], True)
+        self.assertEqual(note.read_bytes(), before)
+        self.assertEqual(note.stat().st_mode & 0o777, 0o666)
+
+    def test_a_kept_lab_root_that_changed_is_never_purged(self) -> None:
+        (self.fake.root / "srv/old").mkdir()
+        identity = {"path": "/srv/old", "real": "/srv/old", "id": "a" * 32, "mount_point": False}
+        data = json.loads(self.record_path.read_text())
+        data["kept_lab_roots"] = [
+            {"path": "/srv/old", "identity": identity, "uids": [], "gids": []}
+        ]
+        self.record_path.write_text(json.dumps(data))
+        # Reused for unrelated data: no marker of that lab any more.
+        item = named(plan_of(self.fake, purge_data=True), "data")["/srv/old"]
+        self.assertEqual(item["action"], "keep")
+        self.assertIn("not deleted: its marker .pinka-lab-root is missing", item["reason"])
+        # Still that lab root: --purge-data removes it.
+        self.fake.file(
+            "srv/old/" + mod.LAB_ROOT_MARKER,
+            json.dumps({"schema_version": 1, "id": "a" * 32}),
+            0o600,
+        )
+        self.assertEqual(
+            named(plan_of(self.fake, purge_data=True), "data")["/srv/old"]["action"], "remove"
+        )
+        # Its purge interrupted after the marker went: marked, so the run again removes it.
+        self.purge_item("/srv/old")
+        kept = json.loads(self.record_path.read_text())["kept_lab_roots"][0]
+        self.assertIs(kept["identity"]["purging"], True)
+        (self.fake.root / "srv/old" / mod.LAB_ROOT_MARKER).unlink()
+        self.assertEqual(
+            named(plan_of(self.fake, purge_data=True), "data")["/srv/old"]["action"], "remove"
+        )
+
+    def test_a_marker_another_account_can_write_does_not_count(self) -> None:
+        (self.fake.root / "srv/pinka" / mod.LAB_ROOT_MARKER).chmod(0o644)
+        self.assertIn("no regular file of root's", self.refusal())
+
+    def test_without_a_record_the_kept_notes_identity_decides(self) -> None:
+        identity = json.loads(self.record_path.read_text())["lab_root"]
+        self.record_path.unlink()
+        self.fake.file(
+            "var/lib/pinka/kept-accounts.json",
+            json.dumps(
+                {"schema_version": 1, "lab_root": "/srv/pinka", "lab_root_identity": identity}
+            ),
+            0o600,
+        )
+        self.assertEqual(self.refusal(), "")
+        self.mounted(False)
+        self.assertIn("/srv/pinka is no mount point now", self.refusal())
+
+    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+        lab = self.fake.root / "data/lab"
+        FakeHost.parents(lab)
+        (self.fake.root / "srv/pinka").rename(lab)
+        self.fake.link("srv/pinka", "/data/lab")
+        self.identity(real="/data/lab", mount_point=False)
+        self.mounted(False)
+        self.assertEqual(self.refusal(), "")
+        (self.fake.root / "srv").chmod(0o775)
+        self.assertIn(
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", self.refusal()
+        )
+        # Also when a --purge-data run again finishes an interrupted one: the deletion would
+        # follow the link.
+        self.identity(real="/data/lab", mount_point=False, purging=True)
+        self.assertIn(
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
+            self.refusal(purge_data=True),
+        )
+        (self.fake.root / "srv").chmod(0o755)
+        self.assertEqual(self.refusal(purge_data=True), "")
+
+    def test_a_record_without_an_identity_checks_nothing(self) -> None:
+        data = json.loads(self.record_path.read_text())
+        del data["lab_root"]
+        self.record_path.write_text(json.dumps(data))
+        self.mounted(False)
+        self.assertEqual(self.refusal(), "")
+
+    def test_the_kept_note_carries_the_identity_and_the_kept_lab_roots(self) -> None:
+        (self.fake.root / "srv/old").mkdir()
+        data = json.loads(self.record_path.read_text())
+        data["kept_lab_roots"] = [{"path": "/srv/old", "identity": None, "uids": [900], "gids": []}]
+        self.record_path.write_text(json.dumps(data))
+        plan = plan_of(self.fake)
+        entries = named(plan, "kept_accounts")[mod.NAMES["kept_accounts"]]["entries"]
+        self.assertEqual(entries["lab_root_identity"]["id"], self.ID)
+        self.assertEqual(entries["kept_lab_roots"], data["kept_lab_roots"])
+        data_items = named(plan, "data")
+        self.assertEqual(data_items["/srv/old"]["action"], "keep")
+        self.assertIn("--purge-data removes it", data_items["/srv/old"]["reason"])
+        purged = named(plan_of(self.fake, purge_data=True), "data")
+        self.assertEqual(purged["/srv/old"]["action"], "remove")
+        self.assertEqual(named(plan_of(self.fake, purge_data=True), "kept_accounts"), {})
+
+    def test_a_marker_changed_after_the_plan_stops_the_lock(self) -> None:
+        p = params(self.fake)
+        mod.run_module(p, run=self.fake.run)
+        self.fake.file(
+            "srv/pinka/" + mod.LAB_ROOT_MARKER,
+            json.dumps({"schema_version": 1, "id": "e" * 32}),
+            0o600,
+        )
+        before = (self.fake.root / "srv/pinka").stat().st_mode
+        result = mod.run_module({**p, "state": "apply", "phase": "accounts"}, run=self.fake.run)
+        lock = {r["name"]: r for r in result["results"] if r["kind"] == "lab_root"}["/srv/pinka"]
+        self.assertEqual(lock["result"], "kept")
+        self.assertIn("its marker .pinka-lab-root is another lab's now", lock["reason"])
+        self.assertEqual((self.fake.root / "srv/pinka").stat().st_mode, before)

@@ -33,6 +33,11 @@ On a host that pinka provisioned before the record existed
 `legacy`: its "pre-existing" part then contains pinka's own items, so it
 decides nothing, and pinka's marks decide as before.
 
+`state: lab_root` (called by the layout role) records the lab root's
+identity once (`lab_root`: path, resolved path, mount point or not, the
+holding mount for messages, and the id of the marker it writes first inside
+the lab root), and afterwards only checks it.
+
 An uninstall without `--purge-data` keeps the accounts and groups that own
 the lab's data, the accounts locked, and notes them in
 `/var/lib/pinka/kept-accounts.json` (root only) with their IDs and what the
@@ -40,12 +45,16 @@ lock changed. At the next install `init` takes them over: an account or
 group that still has the noted UID or GID is pinka's again (in the added
 part, not in the pre-existing one; a group of Docker's or Incus's packages
 only leaves the pre-existing part), and the accounts' notes go into the
-record (`kept_accounts`). When uninstall did not finish and kept the
-record, they are added to it. Then the file goes; the play shows what was
-taken over. `state: unlock` undoes the lock of the accounts a role names,
-right before it manages them: `users_groups` names infra's accounts and
-the researchers in `researchers`, the platform role the accounts it
-renders. The login shell and the expiry come back as noted, and the
+record (`kept_accounts`). A lab root the file names under another path
+than this install's `pinka_root` goes into the record's `kept_lab_roots`
+with the IDs of the accounts and groups kept with it: kept data that
+nothing writes into, whose IDs `users_groups` never gives a new account,
+and that uninstall keeps unless `--purge-data`. When uninstall did not
+finish and kept the record, they are added to it. Then the file goes; the
+play shows what was taken over. `state: unlock` undoes the lock of the
+accounts a role names, right before it manages them: `users_groups` names
+infra's accounts and the researchers in `researchers`, the platform role
+the accounts it renders. The login shell and the expiry come back as noted, and the
 password is unlocked only where uninstall locked it; an account whose lock
 someone changed since, or another account with the name, is left as it
 is. Each named note then leaves the record. A kept account no role names

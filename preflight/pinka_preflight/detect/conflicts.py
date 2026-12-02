@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from pinka_preflight.fs import FileSystem
@@ -230,6 +232,226 @@ def detect_conflicts(
     return report
 
 
+# --- The lab root's identity: the same text in preflight, the install record module,
+# uninstall and doctor (a test compares them). A lab root is the one pinka recorded when
+# the install record's ``lab_root`` names its path, where its symbolic links led, whether
+# it was a mount point (``/proc/self/mountinfo``), and the id of the marker pinka wrote
+# inside it; the mount's source and type are recorded for messages.
+LAB_ROOT_MARKER = ".pinka-lab-root"
+LAB_ROOT_MARKER_MAX = 4096  # bytes: a longer file is no marker pinka wrote
+LAB_ROOT_MOUNTINFO = "/proc/self/mountinfo"
+LAB_ROOT_ID = re.compile(r"[0-9a-f]{32}")
+LAB_ROOT_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def lab_root_path(path: str) -> str:
+    """An absolute path normalized one way everywhere (``//`` at the start included)."""
+    norm = posixpath.normpath(path)
+    return "/" + norm.lstrip("/") if norm.startswith("/") else norm
+
+
+def lab_root_mounts(text: str) -> list[dict[str, str]]:
+    """The mounts of a mountinfo text, in the table's order, escapes decoded.
+
+    Each has the mount's id and its parent's, its root within its file system, its point,
+    major:minor, type and source.
+    """
+    mounts = []
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if "-" not in fields[6:]:  # six fixed fields, optional ones, then "-"
+            continue
+        rest = fields[fields.index("-", 6) + 1 :]
+        mounts.append(
+            {
+                "id": fields[0],
+                "parent": fields[1],
+                "major_minor": fields[2],
+                "root": LAB_ROOT_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), fields[3]),
+                "point": LAB_ROOT_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), fields[4]),
+                "fstype": rest[0] if rest else "",
+                "source": LAB_ROOT_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), rest[1])
+                if len(rest) > 1
+                else "",
+            }
+        )
+    return mounts
+
+
+def _lab_root_holds(point: str, real: str) -> bool:
+    return real == point or real.startswith(point.rstrip("/") + "/")
+
+
+def _lab_root_self_bind(mount: Mapping[str, str], below: Mapping[str, str]) -> bool:
+    """Whether a mount is a directory of the mount below bound onto itself (same content)."""
+    if mount["major_minor"] != below["major_minor"] or not _lab_root_holds(
+        below["point"], mount["point"]
+    ):
+        return False
+    inner = mount["point"][len(below["point"].rstrip("/")) :] or "/"
+    return lab_root_path(below["root"].rstrip("/") + inner) == lab_root_path(mount["root"])
+
+
+def lab_root_holding_mount(mounts: Sequence[Mapping[str, str]], real: str) -> dict[str, str]:
+    """The mount a lookup of ``real`` reaches, following the mount tree (not the line order).
+
+    From the one root mount down: of a mount's children whose points hold ``real``, the one with
+    the shortest point covers the others (one mounted deeper first, then covered, keeps the same
+    parent), and a mount stacked on the same point lies over the one below. A directory bound
+    onto itself (uninstall's read-only guard, for one) shows the same content, so it is passed
+    through: it neither makes ``real`` a mount point nor hides the mount below. A table without
+    exactly one root mount, or with an id twice on the way down, gives nothing (undecided).
+    """
+    ids = {m["id"] for m in mounts}
+    roots = [m for m in mounts if m["point"] == "/" and m["parent"] not in ids]
+    if len(roots) != 1 or sum(1 for m in mounts if m["id"] == roots[0]["id"]) > 1:
+        return {}
+    found, shown = roots[0], roots[0]
+    walked = {found["id"]}
+    while True:
+        children = [
+            m
+            for m in mounts
+            if m["parent"] == found["id"] and m is not found and _lab_root_holds(m["point"], real)
+        ]
+        if not children:
+            return dict(shown)
+        found = min(children, key=lambda m: len(m["point"]))
+        if found["id"] in walked or sum(1 for m in mounts if m["id"] == found["id"]) > 1:
+            return {}  # an id twice on the way down: never followed in a loop
+        walked.add(found["id"])
+        if not _lab_root_self_bind(found, shown):
+            shown = found
+
+
+def lab_root_link_problems(
+    path: str, look: Callable[[str], Mapping[str, object] | None], max_links: int = 40
+) -> list[str]:
+    """Which symbolic links on the way to ``path`` are not safe (empty: none, or all safe).
+
+    The path is followed as a lookup follows it, links in link targets included. Each link and
+    each directory that holds one must be root's, and the directory writable by neither group nor
+    others: otherwise another account could point the lab root elsewhere.
+
+    Args:
+        path: The configured lab root (``lab_root_path``).
+        look: A path's ``link`` (its target, or None for no link), ``root`` (root's) and ``mode``
+            (permission bits), not following a link; None when it does not exist.
+        max_links: Links followed at most (a loop ends there).
+
+    Returns:
+        Each unsafe link or directory, named.
+    """
+    problems: list[str] = []
+    rest = [p for p in path.split("/") if p not in ("", ".")]
+    done, links = "/", 0
+    while rest:
+        here = lab_root_path(posixpath.join(done, rest.pop(0)))
+        info = look(here)
+        target = info.get("link") if info else None
+        if not isinstance(target, str):
+            done = here
+            continue
+        links += 1
+        if links > max_links:
+            problems.append(f"more than {max_links} symbolic links lead to {path}")
+            break
+        if not (info or {}).get("root"):
+            problems.append(f"the symbolic link {here} is not root's")
+        holder = look(done)
+        mode = (holder or {}).get("mode")
+        if not (holder or {}).get("root") or not isinstance(mode, int) or mode & 0o022:
+            problems.append(
+                f"{done}, which holds the symbolic link {here}, is not root's alone (root's and "
+                "writable by neither group nor others)"
+            )
+        rest = [p for p in target.split("/") if p not in ("", ".")] + rest
+        if target.startswith("/"):
+            done = "/"
+    return list(dict.fromkeys(problems))
+
+
+def lab_root_marker_id(text: str | None) -> str | None:
+    """The id in a marker's text, or None when it is no marker pinka writes."""
+    if text is None or len(text.encode("utf-8", "surrogateescape")) > LAB_ROOT_MARKER_MAX:
+        return None
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        return None
+    ident = data.get("id")
+    return ident if isinstance(ident, str) and LAB_ROOT_ID.fullmatch(ident) else None
+
+
+def lab_root_problems(
+    recorded: object,
+    path: str,
+    real: str,
+    mounts: Sequence[Mapping[str, str]] | None,
+    marker: tuple[str | None, str],
+) -> list[str]:
+    """What makes the lab root at ``path`` another than the one recorded (empty: the same).
+
+    Args:
+        recorded: The install record's ``lab_root``.
+        path: The configured lab root (``lab_root_path``).
+        real: The same path with every symbolic link followed.
+        mounts: The mount table (``lab_root_mounts``), or None when it cannot be read.
+        marker: The marker's id (None when there is none pinka wrote) and why there is none.
+
+    Returns:
+        Each difference, named.
+    """
+    if (
+        not isinstance(recorded, Mapping)
+        or not all(isinstance(recorded.get(k), str) for k in ("path", "real", "id"))
+        or not isinstance(recorded.get("mount_point"), bool)
+    ):
+        return ["the install record's lab_root entry is damaged"]
+    if recorded.get("purging") is True:
+        return [
+            "an uninstall with --purge-data was deleting it and did not finish: run the "
+            "uninstall again with --purge-data"
+        ]
+    problems = []
+    if path != recorded["path"]:
+        problems.append(f"the install record names the lab root {recorded['path']}")
+    if real != recorded["real"]:
+        problems.append(
+            f"its symbolic links lead to {real}, and to {recorded['real']} when pinka recorded it"
+        )
+    found = recorded.get("mount")
+    mount: Mapping[str, object] = found if isinstance(found, Mapping) else {}
+    was = " ".join(str(mount.get(k) or "") for k in ("fstype", "source")).strip()
+    if mounts is None:
+        problems.append(f"the mount table ({LAB_ROOT_MOUNTINFO}) cannot be read")
+    elif not lab_root_holding_mount(mounts, real):
+        problems.append(
+            f"the mount table ({LAB_ROOT_MOUNTINFO}) does not lead to it from one root mount "
+            "(run this on the host itself, not in a chroot)"
+        )
+    else:
+        now = lab_root_holding_mount(mounts, real).get("point") == real
+        if now and not recorded["mount_point"]:
+            problems.append(f"{real} is a mount point now, and was none when pinka recorded it")
+        if not now and recorded["mount_point"]:
+            problems.append(
+                f"{real} is no mount point now, and was one when pinka recorded it"
+                f"{f' ({was})' if was else ''}: is its file system mounted?"
+            )
+    ident, why = marker
+    if ident is None:
+        problems.append(f"its marker {LAB_ROOT_MARKER} is {why}")
+    elif ident != recorded["id"]:
+        problems.append(f"its marker {LAB_ROOT_MARKER} is another lab's")
+    return problems
+
+
+# --- end of the lab root's identity
+
+
 def _within(path: str, root: str) -> bool:
     """Tell whether a normalized path is ``root`` or lies below it."""
     return path == root or path.startswith(root.rstrip("/") + "/")
@@ -295,16 +517,41 @@ def kept_lab(fs: FileSystem, srv_path: str) -> list[Conflict]:
     Returns:
         A ``kept_lab`` conflict (needs action), or nothing.
     """
-    text = fs.read_text(KEPT_ACCOUNTS)
-    try:
-        note = json.loads(text) if text is not None else None
-    except (ValueError, RecursionError):
-        return []
-    lab_root = note.get("lab_root") if isinstance(note, dict) else None
-    if not isinstance(lab_root, str) or not lab_root.startswith("/"):
-        return []
     if not srv_path.startswith("/"):
         return []
+    for lab_root, last in _kept_roots(fs):
+        found = _kept_lab_at(fs, lab_root, srv_path, last=last)
+        if found:
+            return found
+    return []
+
+
+def _json_object(fs: FileSystem, path: str) -> dict[str, object]:
+    text = fs.read_text(path)
+    try:
+        data = json.loads(text) if text is not None else None
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _kept_roots(fs: FileSystem) -> list[tuple[str, bool]]:
+    """The kept lab roots, each with whether it is the last uninstall's own.
+
+    The kept-accounts note's lab root (the last uninstall's), then the lab roots earlier installs
+    kept that the note and the install record carry on.
+    """
+    note, record = _json_object(fs, KEPT_ACCOUNTS), _json_object(fs, INSTALL_RECORD)
+    roots: list[tuple[object, bool]] = [(note.get("lab_root"), True)]
+    for source in (note, record):
+        carried = source.get("kept_lab_roots")
+        if isinstance(carried, list):
+            roots += [(r.get("path"), False) for r in carried if isinstance(r, dict)]
+    return [(r, last) for r, last in roots if isinstance(r, str) and r.startswith("/")]
+
+
+def _kept_lab_at(fs: FileSystem, lab_root: str, srv_path: str, *, last: bool) -> list[Conflict]:
+    """A ``kept_lab`` conflict when the research space meets this kept lab root, or nothing."""
     data = _resolved(fs, lab_root)  # uninstall locks a linked lab root where it leads
     if not (fs.exists(lab_root) or fs.exists(data)):
         return []
@@ -321,8 +568,161 @@ def kept_lab(fs: FileSystem, srv_path: str) -> list[Conflict]:
         )
     message = _kept_lab_message(kept, srv, where)
     link = None if not fs.is_symlink(lab_root) else (data if fs.exists(data) else "")
-    remediation = _kept_lab_remediation(kept, srv, link)
+    if last:
+        remediation = _kept_lab_remediation(kept, srv, link)
+    else:
+        # An earlier install's kept data: its backups are not this lab's to restore there, and
+        # an uninstall with --purge-data would delete the lab installed since as well.
+        remediation = (
+            f"{kept} holds the data an install before the last one kept. Choose a research "
+            "space that is neither that directory nor inside it nor above it (pinka_root in the "
+            "machine's host_vars file), or move or delete that data yourself, then re-run "
+            "preflight. See docs/how-to/uninstall.md."
+        )
     return [Conflict("kept_lab", "needs_action", message, remediation)]
+
+
+# The install record (pinka_install_record): its lab_root names the lab root's identity.
+INSTALL_RECORD = "/var/lib/pinka/install-record.json"
+
+
+def unfinished_purge(fs: FileSystem) -> list[Conflict]:
+    """An uninstall with --purge-data that did not finish, as the kept-accounts note marks it.
+
+    Its identity marked ``purging`` must not travel into a new install's record, where a later
+    purge would take the marked lab root by its path alone: the uninstall finishes first.
+
+    Args:
+        fs: Filesystem view.
+
+    Returns:
+        A ``kept_lab`` conflict (needs action), or nothing.
+    """
+    note, record = _json_object(fs, KEPT_ACCOUNTS), _json_object(fs, INSTALL_RECORD)
+    found = [(note.get("lab_root"), note.get("lab_root_identity"))]
+    for source in (note, record):  # an interrupted --purge-data marks the record's kept roots too
+        carried = source.get("kept_lab_roots")
+        if isinstance(carried, list):
+            found += [(r.get("path"), r.get("identity")) for r in carried if isinstance(r, dict)]
+    for path, identity in found:
+        if isinstance(identity, dict) and identity.get("purging") is True and isinstance(path, str):
+            return [
+                Conflict(
+                    "kept_lab",
+                    "needs_action",
+                    f"An uninstall with --purge-data was deleting the lab data in {path} and did "
+                    "not finish",
+                    "Finish it first: sudo ./bootstrap/bootstrap.sh --uninstall --purge-data "
+                    "--machine <machine>, then re-run preflight. See docs/how-to/uninstall.md.",
+                )
+            ]
+    return []
+
+
+def _look(fs: FileSystem) -> Callable[[str], dict[str, object] | None]:
+    """A path's link target, whether it is root's, and its mode, as preflight reads them."""
+
+    def look(path: str) -> dict[str, object] | None:
+        found = fs.owner_mode(path)
+        if found is None:
+            return None
+        link = fs.readlink(path) if fs.is_symlink(path) else None
+        return {"link": link, "root": found[0] == 0, "mode": found[1]}
+
+    return look
+
+
+def _marker(fs: FileSystem, root: str) -> tuple[str | None, str]:
+    """The lab root's marker id as preflight can read it, or None and why there is none.
+
+    Preflight reads no owner or mode; the install record module checks them before it
+    records or accepts a marker.
+    """
+    marker = posixpath.join(root, LAB_ROOT_MARKER)
+    if fs.is_symlink(marker):
+        return None, "a symbolic link"
+    if not fs.exists(marker):
+        return None, "missing"
+    if not fs.is_file(marker):
+        return None, "no regular file"
+    ident = lab_root_marker_id(fs.read_text(marker))
+    return (ident, "") if ident else (None, "not a marker pinka wrote")
+
+
+def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
+    """The lab root this install would use is not the one pinka recorded, or another lab's.
+
+    With an install record that names the lab root's identity (``lab_root``), the research
+    space must be that lab root: the same path, its symbolic links leading where they led, a
+    mount point exactly when it was one, and the marker pinka wrote inside it. Without a record,
+    a marker at the research space is a lab an uninstall kept (``kept_lab``), unless the
+    kept-accounts note already named it. With neither, nothing is checked (a fresh install).
+
+    Args:
+        fs: Filesystem view.
+        srv_path: The research space this install would use.
+        kept_found: Whether ``kept_lab`` already reported a kept lab there.
+
+    Returns:
+        A ``lab_root`` or ``kept_lab`` conflict (needs action), or nothing.
+    """
+    if not srv_path.startswith("/"):
+        return []
+    path = lab_root_path(fs.normalize(srv_path))
+    real = _resolved(fs, path)
+    text = fs.read_text(INSTALL_RECORD)
+    record: object = None
+    if text is not None:
+        try:
+            record = json.loads(text)
+        except (ValueError, RecursionError):
+            record = {"lab_root": "damaged"}
+        if not isinstance(record, dict):
+            record = {"lab_root": "damaged"}
+    marker = _marker(fs, real)
+    if isinstance(record, dict):
+        if record.get("lab_root") is None:
+            return []
+        mountinfo = fs.read_text(LAB_ROOT_MOUNTINFO)
+        mounts = lab_root_mounts(mountinfo) if mountinfo is not None else None
+        problems = lab_root_problems(record["lab_root"], path, real, mounts, marker)
+        problems += lab_root_link_problems(path, _look(fs))
+        if not problems:
+            return []
+        recorded = record["lab_root"] if isinstance(record["lab_root"], dict) else {}
+        named = recorded.get("path") if isinstance(recorded.get("path"), str) else path
+        return [
+            Conflict(
+                "lab_root",
+                "needs_action",
+                f"The lab root {path} is not the one pinka recorded: {'; '.join(problems)}",
+                f"Nothing was changed. Make {named} the lab root pinka recorded again: mount its "
+                "file system there (for a disk of its own, check /etc/fstab and run mount), or "
+                "put back the symbolic link as it was; if pinka_root in the machine's host_vars "
+                f"file is wrong, set it to {named}. Then run bootstrap again. If an uninstall "
+                "with --purge-data did not finish, run sudo ./bootstrap/bootstrap.sh --uninstall "
+                "--purge-data --machine <machine> again first. See docs/how-to/uninstall.md (the "
+                "lab root).",
+            )
+        ]
+    if marker[0] is None or kept_found:
+        return []
+    where = f"{real}, where the link {path} leads," if fs.is_symlink(path) else real
+    return [
+        Conflict(
+            "kept_lab",
+            "needs_action",
+            f"{path} holds the marker of a lab root pinka installed before ({LAB_ROOT_MARKER}), "
+            "and no install record names it: an uninstall kept that lab's data there, and a new "
+            "install does not take kept data over",
+            f"Restore the lab from its backups into this research space: move {where} out of "
+            f"the way (for example to {real}.kept), run sudo ./bootstrap/bootstrap.sh --machine "
+            "<machine> --restore. Or, to use the directory for a new lab, move or delete the old "
+            f"data yourself and then remove the marker {real}/{LAB_ROOT_MARKER} on purpose "
+            "(--purge-data cannot: no install record names this lab root, and it never deletes "
+            "a file system of its own). Then re-run preflight. See docs/how-to/uninstall.md.",
+        )
+    ]
 
 
 def _kept_lab_message(kept: str, srv: str, where: str) -> str:
