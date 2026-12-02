@@ -14,8 +14,9 @@ import json
 import re
 import ssl
 import time
+import urllib.parse
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from pinka_lab import commands, golden, pool, window
@@ -1420,6 +1421,227 @@ def check_incus_objects(ctx: Context) -> Outcome:
     if missing:
         return failed("missing: " + ", ".join(missing))
     return passed("projects and profiles present")
+
+
+# The run-network helper's log (pinka_run_network.py): the outcome after
+# which a run network is the helper's (its creation; "exists" is answered
+# only for one already created, so it does not count) and those after which
+# it is gone; a refused or failed request changes nothing.
+RUN_NETWORK_LOG = "/var/lib/pinka/run-networks/operations.jsonl"
+RUN_NETWORK_PRESENT = ("created",)
+RUN_NETWORK_GONE = ("deleting", "deleted", "absent")  # "deleting": written before Incus deletes
+# Networks named in the detail of incus.networks.
+NETWORKS_SHOWN = 10
+
+
+def recorded_run_networks(log: Iterable[str]) -> set[str]:
+    """The run networks the helper's log records as there now.
+
+    A network counts when the last of its creation and deletion entries says
+    the helper created it; a later deletion takes it out again, so a name the
+    helper deleted and something else created again is not accounted for.
+
+    Args:
+        log: The lines of the operation log.
+
+    Returns:
+        The networks' names.
+    """
+    present: dict[str, bool] = {}
+    for line in log:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get("network"), str):
+            continue
+        if entry.get("outcome") in RUN_NETWORK_PRESENT:
+            present[entry["network"]] = True
+        elif entry.get("outcome") in RUN_NETWORK_GONE:
+            present[entry["network"]] = False
+    return {name for name, there in present.items() if there}
+
+
+def _listed(names: Sequence[str]) -> str:
+    more = len(names) - NETWORKS_SHOWN
+    return ", ".join(names[:NETWORKS_SHOWN]) + (f" and {more} more" if more > 0 else "")
+
+
+# The settings the run-network helper gives every run network
+# (pinka_run_network.NETWORK_TYPE and NETWORK_CONFIG; a test keeps them
+# equal), and the setting that gives a bridge an uplink, which pinka never
+# sets. Incus replaces ipv4.address "auto" with the subnet it picked and adds
+# no key to these (Incus 6.0.7, internal/server/network/driver_bridge.go
+# FillConfig), so a run network has exactly these keys, an IPv4 CIDR as its
+# address.
+RUN_NETWORK_TYPE = "bridge"
+RUN_NETWORK_CONFIG = {
+    "ipv4.address": "auto",
+    "ipv4.nat": "false",
+    "ipv6.address": "none",
+    "security.acls": "pinka-run-default",
+}
+RUN_NETWORK_ADDRESS = "ipv4.address"
+UPLINK = "bridge.external_interfaces"
+
+
+def _recorded_names(record: Mapping[str, Any], key: str) -> list[str] | None:
+    """A list of names in the record's ``added`` part; None if it has another shape."""
+    added = record.get("added")
+    if added is None:
+        return []
+    if not isinstance(added, Mapping):
+        return None
+    names = added.get(key)
+    if names is None:
+        return []
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        return None
+    return names
+
+
+def _recorded_objects(objects: Sequence[str], kind: str) -> set[str]:
+    return {o.split(":", 1)[1] for o in objects if o.startswith(f"{kind}:")}
+
+
+# a.b.c.d/nn as Incus writes it: no leading zeros, no netmask form, no spaces.
+RUN_NETWORK_CIDR_RE = re.compile(
+    r"(?:(?:0|[1-9][0-9]{0,2})\.){3}(?:0|[1-9][0-9]{0,2})/(?:0|[1-9][0-9]?)"
+)
+
+
+def _ipv4_cidr(value: object) -> bool:
+    """Whether a value is an IPv4 address with a prefix length, as Incus writes it."""
+    if not isinstance(value, str) or not RUN_NETWORK_CIDR_RE.fullmatch(value):
+        return False
+    try:
+        return ipaddress.ip_interface(value).version == 4  # noqa: PLR2004 - IPv4
+    except ValueError:
+        return False
+
+
+def _run_settings_problem(network: Mapping[str, Any]) -> str | None:
+    """What makes a run network differ from the helper's fixed settings, or None.
+
+    Its keys must be exactly the helper's: an extra key (an uplink, a default
+    ACL action, routes, raw dnsmasq settings) is named, as is a missing one.
+    """
+    config = network.get("config") or {}
+    if network.get("type") != RUN_NETWORK_TYPE:
+        return f"type {network.get('type')}"
+    wrong = [
+        f"{k} (never set by the helper)" for k in sorted(set(config) - set(RUN_NETWORK_CONFIG))
+    ]
+    wrong += [f"{k} missing" for k in sorted(set(RUN_NETWORK_CONFIG) - set(config))]
+    for key, value in RUN_NETWORK_CONFIG.items():
+        if key not in config:
+            continue
+        if key == RUN_NETWORK_ADDRESS:
+            if not _ipv4_cidr(config[key]):
+                wrong.append(f"{key} not an IPv4 CIDR")
+        elif str(config[key]) != value:
+            wrong.append(key)
+    return ", ".join(wrong) if wrong else None
+
+
+def _network_sources(ctx: Context) -> tuple[set[str], set[str], set[str], set[str]] | Outcome:
+    """What accounts for a network: the run networks, pinka's, the pre-existing ones, the projects.
+
+    Returns:
+        The four sets, or the outcome that ends the check (no usable record or log).
+    """
+    record = _install_record(ctx)
+    if record is None and ctx.system.info(
+        str(ctx.config.get("paths", "install_record", default=INSTALL_RECORD))
+    ):
+        return failed("cannot read the install record, so no network can be accounted for")
+    if record is None or record.get("legacy"):
+        return skipped(
+            "the install record is missing or legacy, so pinka's networks cannot be told"
+            " from others (see install.record)"
+        )
+    log_path = str(ctx.config.get("incus", "run_network_log", default=RUN_NETWORK_LOG))
+    text = ctx.system.read_text(log_path)
+    if text is None and ctx.system.info(log_path) is not None:
+        return failed(f"cannot read the run-network helper's log {log_path}")
+    objects = _recorded_names(record, "incus_objects")
+    before_adoption = _recorded_names(record, "incus_preexisting_networks")
+    if objects is None or before_adoption is None:
+        return failed("the install record's Incus objects have another shape than pinka writes")
+    managed = {str(p) for p in ctx.config.get("incus", "projects", default=[])}
+    return (
+        recorded_run_networks((text or "").splitlines()),
+        _recorded_objects(objects, "network"),
+        set(before_adoption),
+        managed | _recorded_objects(objects, "project"),
+    )
+
+
+def check_incus_networks(ctx: Context) -> Outcome:  # noqa: PLR0912 - one pass over the sources
+    """Every network in the projects pinka manages is accounted for.
+
+    A network is known only when one of pinka's own sources accounts for it,
+    by its exact name: the networks the install record notes pinka created
+    (``incus_objects``, on its own Incus and an adopted one), or a run network
+    the run-network helper's log records as there, which must also have the
+    helper's fixed settings; no network of pinka's may have an uplink. A
+    network the install record notes as the adopted Incus's own when pinka
+    adopted it (``incus_preexisting_networks``) is pre-existing: reported,
+    never an error. Pinka's networks all live in Incus's default project
+    (its projects have no networks of their own), so a network in another
+    project pinka manages is never pinka's. Only reads.
+    """
+    if not ctx.config.runs_lab:
+        return skipped("no Incus on this node")
+    sources = _network_sources(ctx)
+    if not isinstance(sources, tuple):
+        return sources
+    runs, infra, preexisting, managed = sources
+    projects = {str(p.get("name")): p for p in _incus_query(ctx, "/1.0/projects?recursion=1") or []}
+    seen: list[tuple[str, Mapping[str, Any]]] = []
+    for project in ["default", *sorted(managed - {"default"})]:
+        query = "/1.0/networks?recursion=1"
+        if project != "default":
+            config = (projects.get(project) or {}).get("config") or {}
+            if str(config.get("features.networks", "false")) != "true":
+                continue  # its networks are the default project's
+            query += f"&project={urllib.parse.quote(project, safe='')}"
+        for network in _incus_query(ctx, query) or []:
+            # Unmanaged entries are the host's own interfaces, not Incus networks.
+            if network.get("managed", True):
+                seen.append((project, network))
+    ours, run, before, unknown, wrong = [], [], [], [], []
+    for project, network in sorted(seen, key=lambda s: (s[0], str(s[1].get("name")))):
+        name = str(network.get("name"))
+        here = f"{name} (project {project})"
+        if project != "default":
+            unknown.append(here)
+        elif name in preexisting:
+            # A personal network incus-user made before pinka adopted the
+            # Incus is pinka's to use, but never pinka's.
+            before.append(name)
+        elif name in infra:
+            ours.append(name)
+            if (network.get("config") or {}).get(UPLINK):
+                wrong.append(f"{here}: {UPLINK}, which pinka never sets")
+        elif name in runs:
+            run.append(name)
+            problem = _run_settings_problem(network)
+            if problem:
+                wrong.append(f"{here}: not the run-network helper's settings ({problem})")
+        else:
+            unknown.append(here)
+    found = [f"pinka's: {_listed(ours) or 'none'}", f"run networks: {len(run)}"]
+    if before:
+        found.append(f"pre-existing, left as they are: {_listed(before)}")
+    problems = []
+    if unknown:
+        problems.append(f"not accounted for: {_listed(unknown)}")
+    if wrong:
+        problems.append(f"changed settings: {_listed(wrong)}")
+    if problems:
+        return failed("; ".join([*problems, *found]))
+    return passed("; ".join(found))
 
 
 # Problems named in the detail of images.golden and images.properties.
@@ -3137,6 +3359,20 @@ CHECKS: tuple[Check, ...] = (
         "error",
         "Run bootstrap with --tags incus.",
         check_incus_objects,
+    ),
+    Check(
+        "incus.networks",
+        "Every network in the projects pinka manages is one the install record notes as"
+        " pinka's, a run network the run-network helper recorded (with its settings), or one"
+        " the Incus had when pinka adopted it.",
+        "error",
+        "Doctor changes nothing. For each network named, check who created it and why:"
+        " incus network show NAME --project PROJECT (its description, settings and users),"
+        " Incus's log (journalctl -u incus), and whether the active platform created it without"
+        " the run-network helper, whose log /var/lib/pinka/run-networks/operations.jsonl"
+        " records every run network it created. A network the lab does not know is outside its"
+        " run ACL and isolation rules; whoever owns it decides what happens to it.",
+        check_incus_networks,
     ),
     Check(
         "incus.auto_update",

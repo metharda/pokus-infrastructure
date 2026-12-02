@@ -207,10 +207,11 @@
   loop_control:
     label: "{{ item.name }}"
 
-- name: Converge the run network ACL {{ incus_run_acl }}
+# The name is the run-network helper's (fixed; never a setting).
+- name: Converge the run network ACL pinka-run-default
   pinka_incus_object:
     kind: network_acl
-    name: "{{ incus_run_acl }}"
+    name: pinka-run-default
     description: "pinka run networks: nothing leaves the bridge except DHCP, DNS and the VM telemetry listener"
     ingress: []
     egress: "{{ incus_run_acl_egress }}"

@@ -4,14 +4,17 @@
 # later), the install record notes the objects pinka is about to create and
 # the server settings it is about to change, before it acts: uninstall
 # removes only those objects there and sets the settings back. Pinka's own
-# Incus goes as a whole.
+# Incus goes as a whole. On the run that adopts the Incus (the record names
+# no object of pinka's there yet) it also notes the managed networks the
+# Incus has, once: doctor reports those as pre-existing, not unknown. An
+# Incus adopted before the record kept this list has none.
 - name: Read the Incus objects that exist
   ansible.builtin.command:
     argv: ["{{ incus_cli }}", query, "{{ item.url }}"]
   loop:
     - {key: server, url: /1.0}
     - {key: storage-pools, url: /1.0/storage-pools}
-    - {key: networks, url: /1.0/networks}
+    - {key: networks, url: "/1.0/networks?recursion=1"}
     - {key: network-acls, url: /1.0/network-acls}
     - {key: projects, url: /1.0/projects}
     - {key: certificates, url: "/1.0/certificates?recursion=1"}
@@ -34,10 +37,13 @@
 - name: Record what pinka creates and changes in this Incus
   pinka_install_record:
     state: add
-    added:
-      incus_objects: "{{ incus_found | pinka_incus_new_objects(incus_desired) }}"
-      changed: "{{ incus_found.server | default('') | pinka_incus_config_before(incus_server_config) }}"
+    added: >-
+      {{ {'incus_objects': incus_found | pinka_incus_new_objects(incus_desired),
+          'changed': incus_found.server | default('') | pinka_incus_config_before(incus_server_config)}
+         | combine({'incus_preexisting_networks': incus_found | pinka_incus_preexisting_networks}
+                   if incus_adopting else {}) }}
   vars:
+    incus_adopting: "{{ ((pinka_record_added | default({})).incus_objects | default([])) | length == 0 }}"
     incus_found: >-
       {{ dict(incus_found_objects.results | map(attribute='item.key')
               | zip(incus_found_objects.results | map(attribute='stdout', default='')))
@@ -47,7 +53,7 @@
     incus_desired:
       pool: "{{ incus_pool.name }}"
       networks: "{{ incus_networks | map(attribute='name') | list }}"
-      acls: ["{{ incus_run_acl }}"]
+      acls: [pinka-run-default]
       projects: "{{ incus_projects | map(attribute='name') | list }}"
       profiles: "{{ incus_profiles }}"
       certificates: "{{ (incus_service_certificates + [incus_metrics_certificate]) | map(attribute='name') | list }}"

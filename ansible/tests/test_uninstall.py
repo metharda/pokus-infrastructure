@@ -92,7 +92,7 @@ def test_containers_projects_and_incus_objects_are_pinkas() -> None:
     incus_defaults = load_yaml(ROLES / "incus" / "defaults" / "main.yml")
     assert incus["pools"] == [incus_defaults["incus_pool_name"]]
     assert incus["networks"] == [incus_defaults["incus_build_network"]]
-    assert incus["acls"] == [incus_defaults["incus_run_acl"]]
+    assert incus["acls"] == ["pinka-run-default"]  # the run-network helper's (test_run_network)
     assert set(incus["projects"]) <= set(reserved["incus"]["names"])
     assert incus["run_network_patterns"] == reserved["incus"]["patterns"]
     assert NAMES["interfaces"] == ["pinka-otlp0"]
@@ -669,7 +669,10 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
             "stdout": json.dumps({"config": {"core.https_address": "[::]:8443"}}),
         },
         {"item": {"key": "storage-pools"}, "stdout": json.dumps(["/1.0/storage-pools/default"])},
-        {"item": {"key": "networks"}, "stdout": json.dumps(["/1.0/networks/incusbr-1000"])},
+        {
+            "item": {"key": "networks"},
+            "stdout": json.dumps([{"name": "incusbr-1000", "managed": True}]),
+        },
         {"item": {"key": "network-acls"}, "stdout": "[]"},
         {
             "item": {"key": "projects"},
@@ -688,7 +691,6 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
             "incus_found_profiles": {"results": profiles},
             "incus_pool": {"name": "pinka-targets"},
             "incus_networks": [{"name": "pinka-build0"}, {"name": "incusbr-1000"}],
-            "incus_run_acl": "pinka-run-default",
             "incus_projects": [{"name": "bench"}, {"name": "user-1000"}],
             "incus_profiles": [
                 {"project": "bench", "name": "target-container"},
@@ -699,8 +701,8 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
             "incus_server_config": {"core.https_address": "127.0.0.1:8443"},
         },
     )
-    added = entry["pinka_install_record"]["added"]
-    assert template_value(added["incus_objects"], variables) == [
+    added = template_value(entry["pinka_install_record"]["added"], variables)
+    assert added["incus_objects"] == [
         "acl:pinka-run-default",
         "certificate:pinka-metrics",
         "network:pinka-build0",
@@ -708,9 +710,10 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
         "profile:bench/target-container",
         "project:bench",
     ]
-    assert template_value(added["changed"], variables) == {
-        "incus:config:core.https_address": "[::]:8443"
-    }
+    assert added["changed"] == {"incus:config:core.https_address": "[::]:8443"}
+    # The run that adopts the Incus also notes its managed networks;
+    # uninstall never reads that list.
+    assert added["incus_preexisting_networks"] == ["incusbr-1000"]
 
 
 def test_incus_records_the_researchers_it_adds_to_its_group() -> None:

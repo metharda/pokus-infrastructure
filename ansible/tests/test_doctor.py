@@ -333,6 +333,10 @@ def test_incus_and_images() -> None:
     assert incus["projects"] == ["bench", "build"]
     assert {"name": "target-vm", "project": "bench"} in incus["profiles"]
     assert incus["cert_dir"] == "/etc/pinka/incus"
+    # incus.networks reads pinka's networks and projects from the install
+    # record, not from the play's facts (bootstrap --tags doctor has none).
+    assert incus["run_network_log"] == "/var/lib/pinka/run-networks/operations.jsonl"
+    assert "networks" not in incus
     # As the incus role and uninstall tell pinka's own Incus from any other:
     # the fixture's host profile has no Incus, so this run installs it.
     assert incus["own"] is True
@@ -543,6 +547,7 @@ def test_the_periodic_service(role: str, pool_checks: bool) -> None:
     checks = argv[3].split(",")
     assert checks[-1] == "disk.free_space"
     assert ("incus.pool.overcommitted" in checks) is pool_checks
+    assert ("incus.networks" in checks) is pool_checks
     from pinka_lab.checks import CHECKS  # noqa: PLC0415 - the CLI's own list
 
     assert set(checks) <= {c.id for c in CHECKS}  # doctor --only refuses unknown IDs

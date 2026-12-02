@@ -939,6 +939,308 @@ class IncusTest(Base):
         self.assertOutcome(outcome, "fail", "build")
         self.assertIn("profile target-container (bench)", outcome.detail)
 
+    # --- incus.networks -----------------------------------------------------------------
+
+    RUN_LOG = "/var/lib/pinka/run-networks/operations.jsonl"
+    PROJECTS = [
+        {"name": "default", "config": {"features.networks": "true"}},
+        {"name": "bench", "config": {"features.networks": "false"}},
+        {"name": "build", "config": {"features.networks": "false"}},
+        {"name": "user-1000", "config": {"features.networks": "false"}},
+    ]
+    # What the incus role records on pinka's own Incus.
+    OWN = (
+        "network:pinka-build0",
+        "network:incusbr-1000",
+        "project:bench",
+        "project:build",
+        "project:user-1000",
+    )
+    # As Incus lists a run network: the subnet it picked where the helper asked for "auto".
+    RUN_CONFIG = {
+        "ipv4.address": "10.20.30.1/24",
+        "ipv4.nat": "false",
+        "ipv6.address": "none",
+        "security.acls": "pinka-run-default",
+    }
+
+    @staticmethod
+    def record(*objects: str, legacy: bool = False, **added: Any) -> dict[str, Any]:
+        return {
+            "schema_version": 1,
+            "legacy": legacy,
+            "preexisting": {"components": {}},
+            "added": {"components": {}, "incus_objects": list(objects), **added},
+        }
+
+    def networks_host(
+        self,
+        networks: Sequence[Any],
+        *,
+        log: Sequence[dict[str, Any]] = (),
+        record: dict[str, Any] | None = None,
+        projects: Sequence[dict[str, Any]] | None = None,
+        more: dict[str, Any] | None = None,
+    ) -> FakeSystem:
+        """A host whose default project has these managed networks, and the host's eth0.
+
+        A name stands for a bridge with no settings; a run network's name
+        (``r-``) gets the helper's fixed settings.
+        """
+        listed = []
+        for n in networks:
+            if isinstance(n, dict):
+                listed.append(n)
+            elif n.startswith("r-"):
+                listed.append(
+                    {"name": n, "managed": True, "type": "bridge", "config": self.RUN_CONFIG}
+                )
+            else:
+                listed.append({"name": n, "managed": True, "type": "bridge", "config": {}})
+        listed.append({"name": "eth0", "managed": False, "type": "physical", "config": {}})
+        commands = {
+            "incus query /1.0/projects?recursion=1": (
+                0,
+                list(self.PROJECTS if projects is None else projects),
+            ),
+            "incus query /1.0/networks?recursion=1": (0, listed),
+            **(more or {}),
+        }
+        files = {
+            "/var/lib/pinka/install-record.json": json.dumps(
+                self.record(*self.OWN) if record is None else record
+            )
+        }
+        if log:
+            files[self.RUN_LOG] = "".join(json.dumps(e) + "\n" for e in log)
+        return FakeSystem(commands, files=files)
+
+    def test_networks_pinka_and_the_helper_account_for_pass(self) -> None:
+        log = [
+            {"network": "r-aaaaaaaaaaaa", "outcome": "created"},
+            {"network": "r-bbbbbbbbbbbb", "outcome": "created"},
+            {"network": "r-bbbbbbbbbbbb", "outcome": "deleted"},
+        ]
+        system = self.networks_host(["pinka-build0", "incusbr-1000", "r-aaaaaaaaaaaa"], log=log)
+        outcome = run(checks.check_incus_networks, system)
+        self.assertOutcome(outcome, "pass")
+        self.assertEqual(outcome.detail, "pinka's: incusbr-1000, pinka-build0; run networks: 1")
+        # Only the default project is read: none of pinka's has networks of its own.
+        self.assertEqual(
+            [c for c in system.calls if "networks" in " ".join(c)],
+            [["incus", "query", "/1.0/networks?recursion=1"]],
+        )
+        self.assertEqual(system.written, {})  # only reads
+
+    def test_networks_no_source_accounts_for_fail_whatever_their_names(self) -> None:
+        log = [
+            {"network": "r-bbbbbbbbbbbb", "outcome": "created"},
+            {"network": "r-bbbbbbbbbbbb", "outcome": "deleted"},
+            {"network": "r-cccccccccccc", "outcome": "refused"},
+            {"network": "r-dddddddddddd", "outcome": "failed"},
+        ]
+        names = [
+            "pinka-build0",
+            "r-bbbbbbbbbbbb",
+            "r-cccccccccccc",
+            "r-dddddddddddd",
+            "incusbr-2000",
+            "lab-net",
+        ]
+        outcome = run(checks.check_incus_networks, self.networks_host(names, log=log))
+        self.assertOutcome(outcome, "fail")
+        self.assertEqual(
+            outcome.detail,
+            "not accounted for: incusbr-2000 (project default), lab-net (project default),"
+            " r-bbbbbbbbbbbb (project default), r-cccccccccccc (project default),"
+            " r-dddddddddddd (project default); pinka's: pinka-build0; run networks: 0",
+        )
+
+    def test_networks_a_former_researchers_network_stays_pinkas(self) -> None:
+        # Researcher 3000 left the settings; the record still names the network.
+        record = self.record(*self.OWN, "network:incusbr-3000")
+        system = self.networks_host(["pinka-build0", "incusbr-3000"], record=record)
+        self.assertOutcome(
+            run(checks.check_incus_networks, system), "pass", "pinka's: incusbr-3000, pinka-build0"
+        )
+
+    def test_networks_an_adopted_incus_keeps_its_own_apart(self) -> None:
+        record = self.record(
+            "network:pinka-build0",
+            "project:bench",
+            incus_preexisting_networks=["incusbr-1000", "incusbr0", "lxdbr0"],
+        )
+        system = self.networks_host(
+            ["pinka-build0", "incusbr-1000", "incusbr0", "lxdbr0"], record=record
+        )
+        outcome = run(checks.check_incus_networks, system, incus__own=False)
+        self.assertOutcome(outcome, "pass")
+        # incus-user's personal network, made before pinka adopted the Incus, is pre-existing.
+        self.assertEqual(
+            outcome.detail,
+            "pinka's: pinka-build0; run networks: 0;"
+            " pre-existing, left as they are: incusbr-1000, incusbr0, lxdbr0",
+        )
+        # Pre-existing ones stay apart in a failure too.
+        system = self.networks_host(["pinka-build0", "incusbr0", "later"], record=record)
+        outcome = run(checks.check_incus_networks, system, incus__own=False)
+        self.assertOutcome(outcome, "fail")
+        self.assertEqual(
+            outcome.detail,
+            "not accounted for: later (project default); pinka's: pinka-build0; run networks: 0;"
+            " pre-existing, left as they are: incusbr0",
+        )
+
+    def test_networks_a_missing_or_legacy_record_decides_nothing(self) -> None:
+        legacy = self.record(*self.OWN, legacy=True)
+        outcome = run(checks.check_incus_networks, self.networks_host(["lxdbr0"], record=legacy))
+        self.assertOutcome(outcome, "skip", "missing or legacy")
+        missing = self.networks_host(["lxdbr0"])
+        del missing.files["/var/lib/pinka/install-record.json"]
+        self.assertOutcome(run(checks.check_incus_networks, missing), "skip", "missing or legacy")
+        # A record that is there but cannot be read is a failure, named as such.
+        damaged = self.networks_host(["lxdbr0"])
+        damaged.files["/var/lib/pinka/install-record.json"] = "{"
+        self.assertOutcome(
+            run(checks.check_incus_networks, damaged), "fail", "cannot read the install record"
+        )
+        # So is one whose Incus objects have another shape than pinka writes.
+        for added in (
+            ["x"],
+            "x",
+            {"incus_objects": "network:x"},
+            {"incus_preexisting_networks": "lxdbr0"},
+            {"incus_objects": [1]},
+            {"incus_preexisting_networks": [1]},
+        ):
+            shaped = self.networks_host(["l", "x"], record={"legacy": False, "added": added})
+            self.assertOutcome(run(checks.check_incus_networks, shaped), "fail", "another shape")
+        # A well-formed record without added, or without the keys, decides as an empty one.
+        records: list[dict[str, Any]] = [
+            {"legacy": False},
+            {"legacy": False, "added": None},
+            {"added": {}},
+        ]
+        for record in records:
+            plain = self.networks_host([], record=record)
+            self.assertOutcome(
+                run(checks.check_incus_networks, plain), "pass", "pinka's: none; run networks: 0"
+            )
+            plain = self.networks_host(["x"], record=record)
+            self.assertOutcome(
+                run(checks.check_incus_networks, plain), "fail", "x (project default)"
+            )
+
+    def test_networks_with_changed_settings_fail(self) -> None:
+        log = [{"network": "r-aaaaaaaaaaaa", "outcome": "created"}]
+        nat = {
+            "name": "r-aaaaaaaaaaaa",
+            "managed": True,
+            "type": "bridge",
+            "config": {**self.RUN_CONFIG, "ipv4.nat": "true", "bridge.external_interfaces": "eth1"},
+        }
+        uplink = {
+            "name": "incusbr-1000",
+            "managed": True,
+            "type": "bridge",
+            "config": {"bridge.external_interfaces": "eth1"},
+        }
+        outcome = run(checks.check_incus_networks, self.networks_host([nat, uplink], log=log))
+        self.assertOutcome(outcome, "fail")
+        self.assertEqual(
+            outcome.detail,
+            "changed settings: incusbr-1000 (project default): bridge.external_interfaces,"
+            " which pinka never sets, r-aaaaaaaaaaaa (project default): not the run-network"
+            " helper's settings (bridge.external_interfaces (never set by the helper),"
+            " ipv4.nat); pinka's: incusbr-1000; run networks: 1",
+        )
+        other = {**nat, "type": "macvlan", "config": self.RUN_CONFIG}
+        outcome = run(checks.check_incus_networks, self.networks_host([other], log=log))
+        self.assertOutcome(outcome, "fail", "(type macvlan)")
+        for address, problem in (
+            ("none", "ipv4.address not an IPv4 CIDR"),
+            ("auto", "ipv4.address not an IPv4 CIDR"),
+            (None, "ipv4.address missing"),
+        ):
+            config = {**self.RUN_CONFIG, "ipv4.address": address}
+            if address is None:
+                del config["ipv4.address"]
+            bare = {**nat, "config": config}
+            outcome = run(checks.check_incus_networks, self.networks_host([bare], log=log))
+            self.assertOutcome(outcome, "fail", f"settings ({problem})")
+        # A setting the helper never sets, such as a default ACL action.
+        extra = {
+            **nat,
+            "config": {**self.RUN_CONFIG, "security.acls.default.egress.action": "allow"},
+        }
+        outcome = run(checks.check_incus_networks, self.networks_host([extra], log=log))
+        self.assertOutcome(
+            outcome,
+            "fail",
+            "settings (security.acls.default.egress.action (never set by the helper))",
+        )
+
+    def test_networks_of_a_project_with_its_own_are_never_pinkas(self) -> None:
+        projects = [
+            *self.PROJECTS[:1],
+            {"name": "bench", "config": {"features.networks": "true"}},
+            *self.PROJECTS[2:],
+            {"name": "theirs", "config": {"features.networks": "true"}},
+        ]
+        bench = [
+            {"name": "pinka-build0", "managed": True},
+            {"name": "r-aaaaaaaaaaaa", "managed": True},
+        ]
+        system = self.networks_host(
+            ["pinka-build0"],
+            log=[{"network": "r-aaaaaaaaaaaa", "outcome": "created"}],
+            projects=projects,
+            more={"incus query /1.0/networks?recursion=1&project=bench": (0, bench)},
+        )
+        outcome = run(checks.check_incus_networks, system)
+        self.assertOutcome(outcome, "fail")
+        self.assertTrue(
+            outcome.detail.startswith(
+                "not accounted for: pinka-build0 (project bench), r-aaaaaaaaaaaa (project bench);"
+            ),
+            outcome.detail,
+        )
+        # A project pinka does not manage is not read.
+        self.assertNotIn(
+            ["incus", "query", "/1.0/networks?recursion=1&project=theirs"], system.calls
+        )
+
+    def test_networks_the_default_project_is_always_read(self) -> None:
+        # A projects listing without the default project (or none at all).
+        for projects in ([], self.PROJECTS[1:]):
+            system = self.networks_host(["lab-net"], projects=projects)
+            self.assertOutcome(
+                run(checks.check_incus_networks, system), "fail", "lab-net (project default)"
+            )
+
+    def test_networks_an_unreadable_helper_log_fails(self) -> None:
+        system = self.networks_host(["pinka-build0"])
+        system.infos[self.RUN_LOG] = info("root", "root", 0o600)
+        outcome = run(checks.check_incus_networks, system)
+        self.assertOutcome(
+            outcome, "fail", f"cannot read the run-network helper's log {self.RUN_LOG}"
+        )
+
+    def test_networks_the_check(self) -> None:
+        self.assertOutcome(
+            run(checks.check_incus_networks, FakeSystem(), node_role="inference"), "skip"
+        )
+        with self.assertRaises(RuntimeError):
+            run(
+                checks.check_incus_networks,
+                self.networks_host([], more={"incus query /1.0/networks?recursion=1": (1, "")}),
+            )
+        registered = next(c for c in CHECKS if c.id == "incus.networks")
+        # An error: a network outside the helper may have NAT or an uplink, past the run ACL.
+        self.assertEqual(registered.severity, "error")
+        self.assertIn("Doctor changes nothing", registered.remediation)
+        self.assertNotRegex(registered.remediation.lower(), r"\b(delete|remove|rm)\b")
+
     def test_certificates(self) -> None:
         good = {
             "/etc/pinka/incus/demo-ctl/client.crt": info("demo-ctl", "root", 0o600),

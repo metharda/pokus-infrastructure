@@ -4,7 +4,11 @@
 # default project's settings pinka is about to change, with their value
 # before (first value wins), as for any setting pinka changes: uninstall sets
 # them back, also when it keeps Incus and its data. The daemon creates the
-# default project when it first starts, before it is initialized.
+# default project when it first starts, before it is initialized. It also
+# notes every network and project pinka creates there (uninstall removes
+# pinka's own Incus as a whole and does not read them; doctor's
+# incus.networks does, so a network stays pinka's after its researcher left
+# the settings).
 - name: Read the Incus server's settings
   ansible.builtin.command:
     argv: ["{{ incus_cli }}", query, /1.0]
@@ -20,6 +24,14 @@
   changed_when: false
   failed_when: incus_default_project_now.rc != 0 and not ansible_check_mode
   check_mode: false
+
+- name: Record the networks and projects pinka creates in its own Incus
+  pinka_install_record:
+    state: add
+    added:
+      incus_objects: >-
+        {{ (incus_networks | map(attribute='name') | map('regex_replace', '^', 'network:') | list)
+           + (incus_projects | map(attribute='name') | map('regex_replace', '^', 'project:') | list) }}
 
 - name: Record the settings pinka changes, with their value before
   pinka_install_record:

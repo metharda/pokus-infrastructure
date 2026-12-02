@@ -299,6 +299,53 @@ def test_the_settings_of_pinkas_own_incus_are_recorded() -> None:
         assert template_value(changed, variables) == expected
 
 
+def test_pinkas_own_incus_records_its_networks_and_projects(desired: dict[str, Any]) -> None:
+    # Doctor's incus.networks reads them, so a network stays pinka's after its
+    # researcher left the settings; recorded before anything is created.
+    tasks = load_yaml(ROLES / "incus" / "tasks" / "record_settings.yml")
+    names = [t["name"] for t in tasks]
+    entry = tasks[names.index("Record the networks and projects pinka creates in its own Incus")]
+    assert entry["pinka_install_record"]["state"] == "add"
+    objects = template_value(entry["pinka_install_record"]["added"]["incus_objects"], desired)
+    assert "network:pinka-build0" in objects
+    assert {o for o in objects if o.startswith("network:incusbr-")} == {
+        f"network:{r['network']}" for r in desired["incus_researchers"]
+    }
+    assert {"project:bench", "project:build"} <= set(objects)
+    assert {o for o in objects if o.startswith("project:user-")} == {
+        f"project:user-{r['uid']}" for r in desired["incus_researchers"]
+    }
+    assert all(o.split(":", 1)[0] in ("network", "project") for o in objects)
+
+
+@pytest.mark.parametrize(("recorded", "adopting"), [([], True), (["pool:pinka-targets"], False)])
+def test_an_adopted_incus_notes_its_networks_once_when_adopted(
+    recorded: list[str], adopting: bool
+) -> None:
+    # Only the run that adopts the Incus (no object of pinka's recorded yet)
+    # notes its managed networks; a later run would take networks created
+    # since for pre-existing ones.
+    tasks = {t["name"]: t for t in load_yaml(ROLES / "incus" / "tasks" / "record.yml")}
+    entry = tasks["Record what pinka creates and changes in this Incus"]
+    listing = [
+        {"name": "lxdbr0", "managed": True},
+        {"name": "eth0", "managed": False},
+    ]
+    variables = {
+        "pinka_record_added": {"incus_objects": recorded},
+        "incus_found": {"networks": json.dumps(listing), "server": "{}"},
+        "incus_desired": {"pool": "pinka-targets", "networks": ["pinka-build0"]},
+        "incus_server_config": {},
+    }
+    variables["incus_adopting"] = template_value(entry["vars"]["incus_adopting"], variables)
+    added = template_value(entry["pinka_install_record"]["added"], variables)
+    assert added["incus_objects"] == ["network:pinka-build0", "pool:pinka-targets"]
+    if adopting:
+        assert added["incus_preexisting_networks"] == ["lxdbr0"]  # managed only
+    else:
+        assert "incus_preexisting_networks" not in added
+
+
 def test_explicit_sizes_win() -> None:
     variables = incus_vars(researchers=[], incus_pool_size="300GiB", incus_pool_volume_size="5GiB")
     facts = run_set_facts(ROLES / "incus" / "tasks" / "desired.yml", variables)

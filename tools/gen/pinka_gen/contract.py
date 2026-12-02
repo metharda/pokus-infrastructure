@@ -32,6 +32,8 @@ from pinka_platform import contract as platform_contract
 from pinka_platform import layout as platform_layout
 from pinka_platform import render as platform_render
 
+# The run ACL: the run-network helper's fixed name (a test keeps them equal).
+RUN_ACL = "pinka-run-default"
 RESERVED = "contract/reserved-names.yml"
 SCHEMA = "contract/platform-manifest.schema.json"
 PROFILES = "contract/profiles.yml"
@@ -220,7 +222,7 @@ def _collected(root: Path) -> dict[str, set[str]]:
     found["incus"] |= {
         incus["incus_pool_name"],
         incus["incus_build_network"],
-        incus["incus_run_acl"],
+        RUN_ACL,
         group_vars["pinka_vm_otlp"]["interface"],
     }
     postgres = load_yaml(root / "ansible/roles/postgres/defaults/main.yml")
