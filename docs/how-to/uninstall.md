@@ -56,10 +56,10 @@ and nobody logs in as them. The lab root is also locked to root
 (root:root 0700 without ACL entries) as an extra defense; the files inside
 keep their owners, groups, modes and ACLs. When the lab root cannot be
 locked (it is a system directory, or a directory above it is open to other
-accounts), the plan and the report say why, and uninstall goes on. If the
-lab root's file system was not mounted when uninstall ran, the lock is on
-the empty mount point: lock the lab root yourself once it is mounted
-(`chown root:root`, `chmod 0700`, `setfacl -b`). A lab root whose lock
+accounts), the plan and the report say why, and uninstall goes on. A lab
+root that is not the one pinka recorded (its file system not mounted, for
+example) refuses the whole uninstall before anything changes; see
+[The lab root](#the-lab-root). A lab root whose lock
 failed while uninstall ran (a read-only file system, for example) counts as
 `1 to lock` in every later plan, until it is locked.
 
@@ -290,8 +290,8 @@ sudo pinka uninstall --purge-data
 
 After an uninstall without it, `pinka` is gone; run it from the checkout,
 with the machine name the host was installed as (the state file that
-recorded it is gone). Uninstall reads the kept accounts, the groups and the
-lab root from `/var/lib/pinka/kept-accounts.json`. Without the install
+recorded it is gone). Uninstall reads the kept accounts, the groups, the
+lab root and its identity from `/var/lib/pinka/kept-accounts.json`. Without the install
 record it cannot tell which components pinka installed: name each with
 `--remove-component` (`docker`, `incus`, `tailscale`, `nvidia`), or it
 stays, with its data, and so do Docker's and Incus's groups (`docker`,
@@ -304,6 +304,102 @@ sudo ./bootstrap/bootstrap.sh --uninstall --purge-data --machine <machine> --rem
 
 `<machine>` is the name this host was installed as; leave out the
 components pinka did not install.
+
+## The lab root {#the-lab-root}
+
+The first bootstrap run records which directory is the lab root
+(`pinka_root`) in the install record: its path, where its symbolic links
+lead, whether it is a mount point of its own, and the id of a marker it
+writes inside it (`.pinka-lab-root`, root's, mode 0600). From then on,
+preflight, every bootstrap run, uninstall and doctor (`lab.root`) check
+that the lab root is still that one, before anything changes. When it is
+not, they name the path and each difference, and change nothing: no lock,
+account, group, home or file. This catches:
+
+- a lab root on a disk of its own whose file system is not mounted (the
+  empty directory below the mount point has no marker, and is no mount
+  point);
+- another file system mounted there;
+- a symbolic link in the path that leads somewhere else now, or that
+  another account could change: every symbolic link on the way to the lab
+  root, and every directory that holds one, must be root's, and such a
+  directory writable by neither group nor others (the problem names the
+  link or the directory);
+- `pinka_root` in the host_vars file changed to another directory.
+
+Preflight reports it as `lab_root` ([exit code 30](troubleshoot.md#exit-code-30)),
+a bootstrap run stops before the first change with no override
+(`--refresh-profile` does not pass it), and uninstall refuses with
+[exit code 80](troubleshoot.md#exit-code-80). Make the recorded lab root
+the lab root again (mount its file system, check `/etc/fstab`, or put the
+link back), then run it again.
+
+A lab root without a marker but with an install record that names it
+stays refused until the marker is back. Write it again only when you know
+the directory is the lab's: the marker was deleted by hand, or you
+restored the lab onto a new disk at the same path. First print what the
+record names and what is mounted at the recorded path:
+
+<!-- qa:skip reason="needs an install record" -->
+```bash
+sudo python3 -c 'import json; print(json.load(open("/var/lib/pinka/install-record.json"))["lab_root"])'
+sudo findmnt --target "$(sudo python3 -c 'import json; print(json.load(open("/var/lib/pinka/install-record.json"))["lab_root"]["real"])')"
+```
+
+Go on only when `findmnt`'s TARGET is the recorded `real` path exactly when
+`mount_point` is true, and its FSTYPE and SOURCE are the recorded `mount`'s
+(for a new disk, the SOURCE differs: check that the restored data is there
+first). Then write the marker from the recorded id into the recorded path.
+The command stops when the path's symbolic links lead elsewhere than
+recorded or a file is at the marker's name already; it creates the marker
+as root's, mode 0600, never through a link:
+
+<!-- qa:skip reason="changes the lab root" -->
+```bash
+sudo python3 -c 'import json, os, sys; r = json.load(open("/var/lib/pinka/install-record.json"))["lab_root"]; os.path.realpath(r["path"]) == r["real"] or sys.exit("the links lead elsewhere than recorded"); m = os.path.join(r["real"], ".pinka-lab-root"); os.path.lexists(m) and sys.exit(m + " is there: check it, move it away, then run this again"); fd = os.open(m, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600); os.write(fd, (json.dumps({"schema_version": 1, "id": r["id"]}) + "\n").encode()); os.close(fd)'
+```
+
+A marker in the research space without an install record that names it
+belongs to a lab an uninstall kept there: preflight refuses it as
+`kept_lab`, as below.
+
+A host installed before this check has no identity recorded: the next
+bootstrap run records it, as the lab root is then, so make sure the lab
+root's file system is mounted for that run. Until then nothing is
+refused, and an uninstall locks the lab root as it finds it: if its file
+system was not mounted, the lock is on the empty mount point; lock the lab
+root yourself once it is mounted (`chown root:root`, `chmod 0700`,
+`setfacl -b`).
+
+An uninstall with `--purge-data` marks the lab root's identity as being
+purged (in the install record and in the kept-accounts note) right before
+it deletes it, and does the same for a lab root kept elsewhere. An
+uninstall interrupted after that finishes when run again with
+`--purge-data`; without it, it is refused. Until it has finished, preflight
+refuses an install and a bootstrap run and doctor refuse the lab root. If
+the recorded identity is marked so, never write a marker by hand: finish
+the uninstall. A lab root that is a file system of
+its own is not deleted (nothing across a mount point): its data and its
+marker stay, and a later install there is refused as `kept_lab` until you
+move or delete that data yourself and remove the marker on purpose.
+
+### Another lab root after a reinstall
+
+An install with another `pinka_root` than the lab an uninstall kept
+leaves the old lab root as kept data. Bootstrap names it when it starts,
+doctor's `lab.root` lists it, nothing writes into it, and new researchers
+get UIDs and GIDs above those of the accounts kept with it. Preflight
+refuses a research space at it, inside it or above it (`kept_lab`), also
+after later installs and uninstalls without `--purge-data`. Uninstall keeps it, and `--purge-data` deletes it,
+under the same rule as the other data (nothing across a mount point, no
+home of an account in `/etc/passwd`), and, when that install recorded an
+identity, only while it is still that lab root (its marker, its mount) or
+an interrupted `--purge-data` was deleting it; otherwise it stays, named in
+the plan. A lab root kept before this check
+existed has no identity and is deleted by its path. An uninstall with
+`--purge-data` of the later install also stops tracking a kept lab root it
+could not delete (a file system of its own): its data and marker stay,
+and an install there is refused as `kept_lab`.
 
 ## Install again on this host
 

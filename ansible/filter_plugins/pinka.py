@@ -1063,6 +1063,24 @@ def removed_record_problems(text: str | None) -> str:
     return ""
 
 
+def kept_root_ids(roots: Iterable[Any] | None) -> list[dict[str, str]]:
+    """The IDs of the accounts and groups kept with lab roots kept elsewhere, as ID entries.
+
+    Args:
+        roots: The install record's ``kept_lab_roots`` (``uids``, ``gids``).
+
+    Returns:
+        One ``{"uid": ...}`` or ``{"gid": ...}`` entry per decimal ID, for ``fresh_ids``.
+    """
+    entries = []
+    for root in roots or []:
+        if not isinstance(root, Mapping):
+            continue
+        for key, ids in (("uid", root.get("uids")), ("gid", root.get("gids"))):
+            entries += [{key: str(i)} for i in ids or [] if _decimal(i)]
+    return entries
+
+
 def fresh_ids(
     names: Iterable[str],
     removed: Iterable[Mapping[str, Any]] | None,
@@ -1644,6 +1662,7 @@ class FilterModule:
             "pinka_researcher_memberships": researcher_memberships,
             "pinka_account_ids": account_ids,
             "pinka_fresh_ids": fresh_ids,
+            "pinka_kept_root_ids": kept_root_ids,
             "pinka_removed_record_problems": removed_record_problems,
             "pinka_key_entries": key_entries,
             "pinka_new_memberships": new_memberships,

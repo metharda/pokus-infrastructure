@@ -1490,6 +1490,19 @@ def test_new_researchers_get_ids_above_the_removed_accounts() -> None:
     )
     assert evaluate("users_groups_fresh_ids", without) == {"groups": {}, "accounts": {}}
     assert evaluate("users_groups_new_with_group", without) == []
+    # The IDs kept with a lab root an uninstall kept elsewhere count as recorded ones.
+    kept_root = ansible_vars(
+        GROUP_VARS,
+        ROLES / "users_groups" / "vars" / "main.yml",
+        **base,
+        users_groups_removed_stat={"stat": {"exists": False}},
+        pinka_kept_lab_roots=[{"path": "/srv/old", "uids": [1500], "gids": [1600]}],
+    )
+    assert evaluate("users_groups_fresh_ids", kept_root)["accounts"]["researcher3"] == {
+        "uid": "1501",
+        "gid": "1603",
+    }
+    assert evaluate("users_groups_new_with_group", kept_root) == ["researcher4"]
     tasks = load_yaml(ROLES / "users_groups" / "tasks" / "main.yml")
     names = [t["name"] for t in tasks]
     # Read and checked before anything changes; chosen once.

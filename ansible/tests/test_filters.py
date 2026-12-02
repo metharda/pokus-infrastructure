@@ -393,6 +393,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_researcher_memberships",
         "pinka_account_ids",
         "pinka_fresh_ids",
+        "pinka_kept_root_ids",
         "pinka_removed_record_problems",
         "pinka_key_entries",
         "pinka_new_memberships",
@@ -1072,3 +1073,18 @@ def test_fresh_ids_skip_getent_fields_that_are_not_decimal() -> None:
     passwd = {"odd": ["x", "²", "٣"], "owner1": ["x", "1002", "1002"]}
     ids = pinka.fresh_ids(["r2"], removed, passwd, {"g": ["x", "²", ""]})
     assert ids["accounts"] == {"r2": {"uid": "1003", "gid": "1003"}}
+
+
+def test_the_ids_kept_with_a_lab_root_elsewhere_are_floors_too() -> None:
+    roots = [
+        {"path": "/srv/old", "uids": [1500, "1501", "x"], "gids": [1600]},
+        {"path": "/srv/older", "uids": [], "gids": None},
+        "not a root",
+    ]
+    entries = pinka.kept_root_ids(roots)
+    assert entries == [{"uid": "1500"}, {"uid": "1501"}, {"gid": "1600"}]
+    assert pinka.kept_root_ids(None) == []
+    passwd = {"root": ["x", "0", "0"], "owner1": ["x", "1000", "1000"]}
+    group = {"root": ["x", "0"], "owner1": ["x", "1000"]}
+    ids = pinka.fresh_ids(["r4"], entries, passwd, group, ["pinka"])
+    assert ids == {"groups": {"pinka": "1601"}, "accounts": {"r4": {"uid": "1502", "gid": "1602"}}}

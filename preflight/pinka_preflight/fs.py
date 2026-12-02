@@ -5,13 +5,14 @@ Detection code never touches the filesystem directly. It asks a
 (``/etc/os-release``, ``/proc/1/comm`` ...). With the default root ``/`` this
 is the real host. With ``--root <fixture>`` every path is resolved inside the
 fixture directory, and properties that a plain directory cannot carry
-(character devices, symlinks, read-write openability) come from the fixture's
-``fixture.json``::
+(character devices, symlinks, read-write openability, owners and modes) come
+from the fixture's ``fixture.json``::
 
     {
       "char_devices": ["/dev/kvm", "/dev/net/tun"],
       "rw_openable": ["/dev/kvm"],
-      "symlinks": {"/var/run/docker.sock": "/mnt/wsl/docker-desktop/docker.sock"}
+      "symlinks": {"/var/run/docker.sock": "/mnt/wsl/docker-desktop/docker.sock"},
+      "owner_modes": {"/srv": [1000, 509]}
     }
 
 Paths are normalized before use, so ``..`` can never leave the root.
@@ -176,6 +177,32 @@ class FileSystem:
             return stat.S_ISCHR(os.stat(self.host_path(path)).st_mode)
         except OSError:
             return False
+
+    def owner_mode(self, path: str) -> tuple[int, int] | None:
+        """The owner's UID and the permission bits of a path, not following a link.
+
+        A fixture names them in its metadata (``owner_modes``: path to ``[uid, mode]``); a
+        path it does not name is root's, 0755.
+
+        Args:
+            path: Absolute target path.
+
+        Returns:
+            ``(uid, mode)``, or None when the path does not exist.
+        """
+        if not self.exists(path):
+            return None
+        if self.is_fixture:
+            value = self._meta.get("owner_modes", {})
+            entry = value.get(self.normalize(path)) if isinstance(value, dict) else None
+            if isinstance(entry, list) and len(entry) == 2:  # noqa: PLR2004 - [uid, mode]
+                return int(entry[0]), int(entry[1])
+            return 0, 0o755
+        try:
+            info = os.lstat(self.host_path(path))
+        except OSError:
+            return None
+        return info.st_uid, stat.S_IMODE(info.st_mode)
 
     def can_open_rw(self, path: str) -> bool:
         """Tell whether a device can be opened read-write by this process.

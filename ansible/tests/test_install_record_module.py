@@ -516,6 +516,16 @@ class KeptAccountsTest(unittest.TestCase):
         self.assertFalse(again["changed"])
         self.assertEqual(self.record(), record)
 
+    def test_init_notes_a_lab_root_kept_under_another_path(self) -> None:
+        old = self.tmp / "srv/old"
+        old.mkdir(parents=True)
+        self.kept.write_text(json.dumps({**KEPT, "lab_root": str(old)}))
+        self.run_state("init", pinka_root=str(self.tmp / "srv/new"))
+        roots = self.record()["kept_lab_roots"]
+        self.assertEqual([r["path"] for r in roots], [str(old)])
+        self.assertEqual(roots[0]["uids"], sorted({int(a["uid"]) for a in KEPT["accounts"]}))
+        self.assertFalse(self.kept.exists())
+
     def test_unlock_undoes_the_lock_of_the_named_accounts_only(self) -> None:
         self.run_state("init")
         result, usermods = self.run_state("unlock", accounts=["researcher1", "pinka-build", "x"])
@@ -661,3 +671,287 @@ class KeptAccountsTest(unittest.TestCase):
         self.record_path.unlink()
         with self.assertRaisesRegex(ValueError, "not a JSON object"):
             self.run_state("init")
+
+
+class LabRootTest(unittest.TestCase):
+    """state=lab_root records the lab root's identity once, then only checks it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name).resolve()
+        self.root = self.tmp / "srv/pinka"
+        self.root.mkdir(parents=True)
+        self.record_path = self.tmp / "install-record.json"
+        self.record_path.write_text(json.dumps({"schema_version": 1, "added": {}}))
+        self.mountinfo = self.tmp / "mountinfo"
+        self.mounted(False)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def mounted(self, own: bool) -> None:
+        """The mount table: the root file system, and the lab root's own when ``own``."""
+        lines = ["27 1 254:0 / / rw,relatime - ext4 /dev/vda rw\n"]
+        if own:
+            point = str(self.root).replace(" ", "\\040")
+            lines.append(f"48 27 254:96 / {point} rw,relatime shared:30 - ext4 /dev/vdg rw\n")
+        self.mountinfo.write_text("".join(lines))
+
+    def run_state(self, *, check_mode: bool = False, root: Path | None = None) -> dict[str, Any]:
+        return mod.run_module(
+            {
+                "path": str(self.record_path),
+                "state": "lab_root",
+                "pinka_root": str(root or self.root),
+                "mountinfo": str(self.mountinfo),
+            },
+            check_mode=check_mode,
+            run=fake_run(),
+        )
+
+    def marker(self) -> Path:
+        return self.root / mod.LAB_ROOT_MARKER
+
+    def recorded(self) -> dict[str, Any]:
+        return dict(json.loads(self.record_path.read_text())["lab_root"])
+
+    def refused(self, *parts: str) -> None:
+        before = self.record_path.read_bytes()
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        message = str(caught.exception)
+        self.assertTrue(
+            message.startswith(f"The lab root {self.root} is not the one pinka recorded: "),
+            message,
+        )
+        for part in parts:
+            self.assertIn(part, message)
+        self.assertIn("Nothing was changed.", message)
+        self.assertEqual(self.record_path.read_bytes(), before)
+
+    def test_the_marker_first_then_the_record_then_only_checks(self) -> None:
+        self.mounted(True)
+        self.assertTrue(self.run_state()["changed"])
+        info = self.marker().lstat()
+        self.assertTrue(stat.S_ISREG(info.st_mode))
+        self.assertEqual(info.st_mode & 0o777, 0o600)
+        ident = mod.lab_root_marker_id(self.marker().read_text())
+        recorded = self.recorded()
+        self.assertEqual(recorded["id"], ident)
+        self.assertEqual(
+            {k: recorded[k] for k in ("path", "real", "mount_point")},
+            {"path": str(self.root), "real": str(self.root), "mount_point": True},
+        )
+        self.assertEqual(
+            recorded["mount"],
+            {
+                "point": str(self.root),
+                "source": "/dev/vdg",
+                "fstype": "ext4",
+                "major_minor": "254:96",
+            },
+        )
+        again = self.run_state()
+        self.assertFalse(again["changed"])
+        self.assertEqual(self.recorded(), recorded)
+
+    def test_an_unmounted_lab_root_is_refused_and_nothing_changes(self) -> None:
+        self.mounted(True)
+        self.run_state()
+        # The file system is unmounted: the empty directory underneath has no marker.
+        self.marker().unlink()
+        self.mounted(False)
+        self.refused("is no mount point now", "its marker .pinka-lab-root is missing")
+        self.assertFalse(self.marker().exists())
+
+    def test_another_file_system_mounted_there_is_refused(self) -> None:
+        self.mounted(True)
+        self.run_state()
+        # Another disk with another lab's marker, mounted at the same point.
+        self.marker().unlink()
+        mod.write_marker(str(self.root), "f" * 32)
+        self.mountinfo.write_text(
+            self.mountinfo.read_text().replace("254:96", "254:112").replace("vdg", "vdh")
+        )
+        self.refused("its marker .pinka-lab-root is another lab's")
+        # That disk without a marker: refused for the marker; the mount is the recorded kind.
+        self.marker().unlink()
+        self.refused("its marker .pinka-lab-root is missing")
+
+    def test_check_only_checks_a_recorded_identity_and_records_nothing(self) -> None:
+        params = {
+            "path": str(self.record_path),
+            "state": "lab_root",
+            "pinka_root": str(self.root),
+            "mountinfo": str(self.mountinfo),
+            "check_only": True,
+        }
+        # Nothing recorded yet, or no record at all: nothing to check, nothing written.
+        self.assertFalse(mod.run_module(params, check_mode=False, run=fake_run())["changed"])
+        self.assertFalse(self.marker().exists())
+        self.assertNotIn("lab_root", json.loads(self.record_path.read_text()))
+        missing = {**params, "path": str(self.tmp / "none.json")}
+        self.assertFalse(mod.run_module(missing, check_mode=False, run=fake_run())["changed"])
+        self.assertFalse(mod.run_module(missing, check_mode=True, run=fake_run())["changed"])
+        # Recorded: checked, with the module's own reading of the marker.
+        self.run_state()
+        self.assertFalse(mod.run_module(params, check_mode=False, run=fake_run())["changed"])
+        self.marker().chmod(0o644)
+        for check_mode in (False, True):
+            with self.assertRaises(ValueError) as caught:
+                mod.run_module(params, check_mode=check_mode, run=fake_run())
+            self.assertIn("no regular file of root's", str(caught.exception))
+
+    def test_a_link_that_leads_elsewhere_now_is_refused(self) -> None:
+        data = self.tmp / "data/lab"
+        data.parent.mkdir()
+        self.root.rename(data)
+        self.root.symlink_to(data)
+        self.run_state()
+        self.assertEqual(self.recorded()["real"], str(data))
+        other = self.tmp / "data/other"
+        other.mkdir()
+        mod.write_marker(str(other), self.recorded()["id"])
+        self.root.unlink()
+        self.root.symlink_to(other)
+        self.refused(f"its symbolic links lead to {other}, and to {data}")
+
+    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+        data = self.tmp / "data/lab"
+        data.parent.mkdir()
+        self.root.rename(data)
+        self.root.symlink_to(data)
+        holder = self.root.parent
+        holder.chmod(0o775)  # the directory holding the link is group-writable
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        self.assertIn(f"{holder}, which holds the symbolic link {self.root}", str(caught.exception))
+        self.assertFalse((data / mod.LAB_ROOT_MARKER).exists())  # nothing recorded
+        holder.chmod(0o755)
+        self.run_state()
+        # Later another account may write to the directory: refused, named.
+        holder.chmod(0o757)
+        self.refused(f"{holder}, which holds the symbolic link {self.root}, is not root's alone")
+        holder.chmod(0o755)
+        # A link another account owns (seen as another uid than this process's).
+        euid = os.geteuid()
+        real_lstat = os.lstat
+
+        def lstat(path: Any) -> Any:
+            info = real_lstat(path)
+            if str(path) != str(self.root):
+                return info
+            fields = list(info[:10])
+            fields[4] = euid + 1
+            return os.stat_result(fields)
+
+        with mock.patch("os.lstat", side_effect=lstat):
+            self.refused(f"the symbolic link {self.root} is not root's")
+
+    def test_a_changed_pinka_root_is_refused(self) -> None:
+        self.run_state()
+        other = self.tmp / "srv/other"
+        other.mkdir()
+        with self.assertRaises(ValueError) as caught:
+            self.run_state(root=other)
+        self.assertIn(f"the install record names the lab root {self.root}", str(caught.exception))
+        self.assertFalse((other / mod.LAB_ROOT_MARKER).exists())
+
+    def test_a_marker_there_is_adopted_and_a_foreign_one_refused(self) -> None:
+        mod.write_marker(str(self.root), "a" * 32)
+        before = self.marker().read_bytes()
+        self.run_state()
+        self.assertEqual(self.recorded()["id"], "a" * 32)
+        self.assertEqual(self.marker().read_bytes(), before)
+        # A marker another account could write is not pinka's: nothing is recorded.
+        self.record_path.write_text(json.dumps({"schema_version": 1, "added": {}}))
+        self.marker().chmod(0o644)
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        self.assertIn("no regular file of root's", str(caught.exception))
+        self.assertNotIn("lab_root", json.loads(self.record_path.read_text()))
+
+    def test_check_mode_writes_nothing_and_a_missing_record_is_refused(self) -> None:
+        result = self.run_state(check_mode=True)
+        self.assertTrue(result["changed"])
+        self.assertFalse(self.marker().exists())
+        self.assertNotIn("lab_root", json.loads(self.record_path.read_text()))
+        self.record_path.unlink()
+        with self.assertRaises(ValueError):
+            self.run_state()
+        self.assertFalse(self.marker().exists())
+
+    def test_a_mount_table_without_one_root_mount_records_nothing(self) -> None:
+        # A chroot into a directory that is no mount point: the host's / is not in the table.
+        point = str(self.root).replace(" ", "\\040")
+        self.mountinfo.write_text(f"48 27 254:96 / {point} rw - ext4 /dev/vdg rw\n")
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        self.assertIn("does not lead to it from one root mount", str(caught.exception))
+        self.assertIn("not in a chroot", str(caught.exception))
+        self.assertFalse(self.marker().exists())
+
+    def test_without_a_mount_table_nothing_is_recorded(self) -> None:
+        self.mountinfo.unlink()
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        self.assertIn("cannot be read", str(caught.exception))
+        self.assertFalse(self.marker().exists())
+
+
+class KeptLabRootsTest(unittest.TestCase):
+    """init notes the lab roots an uninstall kept under another path, with their IDs."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.old = self.tmp / "srv/old"
+        self.older = self.tmp / "srv/older"
+        self.old.mkdir(parents=True)
+        self.older.mkdir()
+        self.identity = {"path": str(self.old), "real": str(self.old), "id": "b" * 32}
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def kept(self, **changes: Any) -> dict[str, Any]:
+        return {
+            "lab_root": str(self.old),
+            "lab_root_identity": self.identity,
+            "accounts": [{"name": "researcher1", "uid": 1001, "gid": 1001}],
+            "groups": [{"name": "pinka", "gid": 1005}, {"name": "x", "gid": "bad"}],
+            "kept_lab_roots": [{"path": str(self.older), "uids": [900], "gids": ["901"]}],
+            **changes,
+        }
+
+    def test_the_kept_lab_roots_and_their_ids(self) -> None:
+        record: dict[str, Any] = {}
+        mod.keep_lab_roots(record, self.kept(), str(self.tmp / "srv/new"))
+        self.assertEqual(
+            record["kept_lab_roots"],
+            [
+                {"path": str(self.older), "identity": None, "uids": [900], "gids": [901]},
+                {
+                    "path": str(self.old),
+                    "identity": self.identity,
+                    "uids": [1001],
+                    "gids": [1001, 1005],
+                },
+            ],
+        )
+        # Again: nothing is noted twice.
+        mod.keep_lab_roots(record, self.kept(), str(self.tmp / "srv/new"))
+        self.assertEqual(len(record["kept_lab_roots"]), 2)
+
+    def test_the_lab_root_of_this_install_is_not_noted_one_moved_away_is(self) -> None:
+        record: dict[str, Any] = {}
+        mod.keep_lab_roots(record, self.kept(kept_lab_roots=[]), str(self.old) + "/")
+        self.assertNotIn("kept_lab_roots", record)
+        mod.keep_lab_roots(record, self.kept(kept_lab_roots=[]), "/" + str(self.old))  # //
+        self.assertNotIn("kept_lab_roots", record)
+        mod.keep_lab_roots(record, self.kept(lab_root="relative", kept_lab_roots=[]), None)
+        self.assertNotIn("kept_lab_roots", record)
+        # Moved away (its data may live on elsewhere): still noted, with its IDs.
+        self.old.rmdir()
+        mod.keep_lab_roots(record, self.kept(kept_lab_roots=[]), str(self.tmp / "srv/new"))
+        self.assertEqual([r["uids"] for r in record["kept_lab_roots"]], [[1001]])

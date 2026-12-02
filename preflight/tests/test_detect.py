@@ -903,3 +903,187 @@ class VmCollectorAddressTest(TempRootCase):
         self.assertIn("the tailnet range 100.64.0.0/10", message)
         (message,) = self.check("not-an-address")
         self.assertIn("is not an IPv4 address", message)
+
+
+class LabRootTest(TempRootCase):
+    """The research space must be the lab root the install record and its marker identify."""
+
+    ID = "0123456789abcdef0123456789abcdef"
+    OWN = "48 27 254:96 / /srv/pinka rw,relatime shared:30 - ext4 /dev/vdg rw\n"
+    ROOTFS = "27 1 254:0 / / rw,relatime - ext4 /dev/vda rw\n"
+
+    def record(self, **identity: object) -> None:
+        entry = {
+            "path": "/srv/pinka",
+            "real": "/srv/pinka",
+            "id": self.ID,
+            "mount_point": True,
+            **identity,
+        }
+        self.put(conflicts.INSTALL_RECORD, json.dumps({"schema_version": 1, "lab_root": entry}))
+
+    def marker(self, ident: str | None = None, root: str = "/srv/pinka") -> None:
+        text = json.dumps({"schema_version": 1, "id": ident or self.ID})
+        self.put(f"{root}/{conflicts.LAB_ROOT_MARKER}", text)
+
+    def mounts(self, *lines: str) -> None:
+        self.put(conflicts.LAB_ROOT_MOUNTINFO, self.ROOTFS + "".join(lines))
+
+    def found(self, srv: str = "/srv/pinka", kept: bool = False) -> list[conflicts.Conflict]:
+        return conflicts.lab_root(self.fs(), srv, kept)
+
+    def test_the_recorded_lab_root_passes(self) -> None:
+        self.record()
+        self.marker()
+        self.mounts(self.OWN)
+        self.assertEqual(self.found(), [])
+        self.assertEqual(self.found("/srv//pinka/"), [])
+
+    def test_an_unmounted_lab_root_needs_action_naming_each_difference(self) -> None:
+        self.record()
+        self.mkdir("/srv/pinka")  # the empty mount point
+        self.mounts()
+        (found,) = self.found()
+        self.assertEqual((found.id, found.severity), ("lab_root", "needs_action"))
+        self.assertEqual(
+            found.message,
+            "The lab root /srv/pinka is not the one pinka recorded: /srv/pinka is no mount point "
+            "now, and was one when pinka recorded it: is its file system mounted?; its marker "
+            ".pinka-lab-root is missing",
+        )
+        self.assertTrue(found.remediation.startswith("Nothing was changed. Make /srv/pinka"))
+        self.assertIn("docs/how-to/uninstall.md (the lab root)", found.remediation)
+
+    def test_another_file_system_a_link_and_another_path(self) -> None:
+        self.record()
+        self.marker("f" * 32)
+        self.mounts(self.OWN)
+        (other_fs,) = self.found()
+        self.assertIn("its marker .pinka-lab-root is another lab's", other_fs.message)
+        self.marker()
+        self.meta(symlinks={"/srv": "/data"})
+        self.mounts("49 27 254:96 / /data/pinka rw - ext4 /dev/vdg rw\n")
+        self.marker(root="/data/pinka")
+        (linked,) = self.found()
+        self.assertIn(
+            "its symbolic links lead to /data/pinka, and to /srv/pinka when pinka recorded it",
+            linked.message,
+        )
+        self.meta()
+        self.mounts(self.OWN)
+        (moved,) = self.found("/srv/new")
+        self.assertIn("the install record names the lab root /srv/pinka", moved.message)
+        self.assertIn("set it to /srv/pinka", moved.remediation)
+
+    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+        self.record(real="/data/pinka", mount_point=False)
+        self.mounts()
+        self.mkdir("/srv")
+        self.marker(root="/data/pinka")
+        self.meta(symlinks={"/srv/pinka": "/data/pinka"})
+        self.assertEqual(self.found(), [])
+        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv": [1000, 0o755]})
+        (found,) = self.found()
+        self.assertIn(
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", found.message
+        )
+        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv": [0, 0o775]})
+        (found,) = self.found()  # root's, but writable by its group
+        self.assertIn(
+            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", found.message
+        )
+        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv/pinka": [1000, 0o777]})
+        (found,) = self.found()
+        self.assertIn("the symbolic link /srv/pinka is not root's", found.message)
+
+    def test_a_record_without_an_identity_or_no_record_and_no_marker_checks_nothing(self) -> None:
+        self.put(conflicts.INSTALL_RECORD, json.dumps({"schema_version": 1}))
+        self.mkdir("/srv/pinka")
+        self.assertEqual(self.found(), [])
+        os.unlink(os.path.join(self.root, conflicts.INSTALL_RECORD.lstrip("/")))
+        self.assertEqual(self.found(), [])
+
+    def test_a_damaged_record_needs_action(self) -> None:
+        self.put(conflicts.INSTALL_RECORD, "{not json")
+        (found,) = self.found()
+        self.assertIn("the install record's lab_root entry is damaged", found.message)
+
+    def test_a_marker_without_a_record_is_a_kept_lab(self) -> None:
+        self.marker()
+        (found,) = self.found()
+        self.assertEqual((found.id, found.severity), ("kept_lab", "needs_action"))
+        self.assertIn(
+            "/srv/pinka holds the marker of a lab root pinka installed before", found.message
+        )
+        self.assertIn("move /srv/pinka out of the way", found.remediation)
+        # Once: kept_lab named it already from the kept-accounts note.
+        self.assertEqual(self.found(kept=True), [])
+        self.assertIn("remove the marker /srv/pinka/.pinka-lab-root on purpose", found.remediation)
+        self.assertIn("move /srv/pinka out of the way", found.remediation)
+        # Not a marker pinka writes: nothing.
+        self.put(f"/srv/pinka/{conflicts.LAB_ROOT_MARKER}", "{}")
+        self.assertEqual(self.found(), [])
+        # A link at the marker's name: nothing either (never followed).
+        self.marker(root="/data")
+        self.meta(
+            symlinks={
+                f"/srv/pinka/{conflicts.LAB_ROOT_MARKER}": f"/data/{conflicts.LAB_ROOT_MARKER}"
+            }
+        )
+        self.assertEqual(self.found(), [])
+
+    def test_a_marker_behind_a_link_in_a_parent_names_where_it_lies(self) -> None:
+        self.meta(symlinks={"/srv": "/data"})
+        self.marker(root="/data/pinka")
+        (found,) = self.found()
+        self.assertEqual(found.id, "kept_lab")
+        self.assertIn("move /data/pinka out of the way", found.remediation)
+        self.assertNotIn("where the link", found.remediation)  # /srv/pinka is no link itself
+
+    def test_an_unfinished_purge_refuses_any_install(self) -> None:
+        identity = {"path": "/srv/a", "real": "/srv/a", "id": self.ID, "purging": True}
+        self.put(
+            conflicts.KEPT_ACCOUNTS,
+            json.dumps({"lab_root": "/srv/a", "lab_root_identity": identity}),
+        )
+        (found,) = conflicts.unfinished_purge(self.fs())
+        self.assertEqual((found.id, found.severity), ("kept_lab", "needs_action"))
+        self.assertIn("was deleting the lab data in /srv/a and did not finish", found.message)
+        self.assertIn("--uninstall --purge-data", found.remediation)
+        carried = {
+            "lab_root": "/srv/b",
+            "kept_lab_roots": [{"path": "/srv/a", "identity": identity}],
+        }
+        self.put(conflicts.KEPT_ACCOUNTS, json.dumps(carried))
+        self.assertEqual(len(conflicts.unfinished_purge(self.fs())), 1)
+        self.put(conflicts.KEPT_ACCOUNTS, json.dumps({"lab_root": "/srv/a"}))
+        self.assertEqual(conflicts.unfinished_purge(self.fs()), [])
+        # An interrupted --purge-data writes no note: its marks are in the install record.
+        record = {"schema_version": 1, "kept_lab_roots": [{"path": "/srv/a", "identity": identity}]}
+        self.put(conflicts.INSTALL_RECORD, json.dumps(record))
+        (found,) = conflicts.unfinished_purge(self.fs())
+        self.assertIn("/srv/a", found.message)
+
+    def test_a_lab_root_kept_by_an_earlier_install_stays_guarded(self) -> None:
+        # Install 1 at /srv/a, kept; install 2 at /srv/b: its record carries /srv/a on; the
+        # note an uninstall of install 2 writes carries it on as well.
+        self.mkdir("/srv/a")
+        self.put(
+            conflicts.INSTALL_RECORD,
+            json.dumps({"schema_version": 1, "kept_lab_roots": [{"path": "/srv/a"}]}),
+        )
+        for srv in ("/srv/a", "/srv/a/sub", "/srv"):
+            (found,) = conflicts.kept_lab(self.fs(), srv)
+            self.assertEqual(found.id, "kept_lab", srv)
+            # Never a restore into it, nor a purge that would take the lab installed since.
+            self.assertIn("holds the data an install before the last one kept", found.remediation)
+            self.assertNotIn("--purge-data", found.remediation)
+            self.assertNotIn("--restore", found.remediation)
+        self.assertEqual(conflicts.kept_lab(self.fs(), "/srv/b"), [])
+        os.unlink(os.path.join(self.root, conflicts.INSTALL_RECORD.lstrip("/")))
+        self.put(
+            conflicts.KEPT_ACCOUNTS,
+            json.dumps({"lab_root": "/srv/b", "kept_lab_roots": [{"path": "/srv/a"}]}),
+        )
+        (found,) = conflicts.kept_lab(self.fs(), "/srv/a/sub")
+        self.assertIn("kept the lab's data in /srv/a", found.message)

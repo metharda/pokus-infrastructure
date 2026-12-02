@@ -705,6 +705,27 @@ The `bench` or `build` project or one of the lab's profiles is missing. Run
 bootstrap with `--tags incus`; it creates missing objects and never deletes
 any.
 
+## `lab.root`: the lab root is not the one pinka recorded {#check-lab-root}
+
+The install record names the lab root's identity: its path, where its
+symbolic links led, whether it was a mount point, and the id of the marker
+inside it. The detail names each difference: the file system is not
+mounted (no mount point, no marker), another one is mounted there, a link
+leads elsewhere or is not root's alone (the link, or a directory holding
+it, belongs to another account or is writable by group or others), or the
+marker is missing or another lab's. Doctor changes nothing.
+
+Make the recorded lab root the lab root again: mount its file system at
+its path (check `/etc/fstab`), or put the link back. If an uninstall with
+`--purge-data` did not finish, run it again with `--purge-data`. Until then, stop the
+lab's services: anything they wrote meanwhile went to the wrong place.
+Then run doctor again. See [The lab root](uninstall.md#the-lab-root),
+also for a marker deleted by hand.
+
+The detail also lists the lab roots an uninstall kept under another path
+before this install: kept data, which nothing writes into. The check needs
+root, and skips without an install record.
+
 ## `incus.networks`: a network no source of the lab accounts for {#check-incus-networks}
 
 Every network in the projects pinka manages (Incus's `default` project,

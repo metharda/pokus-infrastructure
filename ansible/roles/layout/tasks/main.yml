@@ -25,6 +25,15 @@
   loop_control:
     label: "{{ item.path or '.' }}"
 
+# The lab root's identity, recorded once (the marker inside it first); every
+# later run checks that the lab root is still that one. Preflight checked it
+# before anything changed (preflight_gate); this is the record's writer.
+- name: Record or check the lab root's identity
+  pinka_install_record:
+    path: "{{ install_record_path | default(omit) }}"
+    state: lab_root
+    pinka_root: "{{ pinka_root }}"
+
 - name: Find the directories with default ACLs that exist already (check mode)
   ansible.builtin.stat:
     path: "{{ pinka_root }}/{{ item.path }}"
