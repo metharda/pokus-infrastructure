@@ -402,14 +402,14 @@ packages:
     and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container
     toolkit repository (gh-pages branch of NVIDIA/libnvidia-container),
     archive.ubuntu.com; the newest version in each index. Tailscale on the
-    apt releases: make lock-pins at 2026-10-17T22:47:21Z, and Incus (Zabbly)
-    at 2026-11-12T09:45:13Z, each with the signed InRelease and the index
-    sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container
-    toolkit, the NVIDIA driver and Tailscale on the versions of the other
-    releases, Incus (Zabbly) on the newest build, each found in its signed
-    index with make lock-pins. Incus's aarch64 builds (Zabbly):
-    make lock-pins at 2026-11-13T12:58:32Z, each in its signed arm64 index.
-    verified_on is the oldest of these reads.
+    apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed
+    InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12):
+    Docker, the NVIDIA container toolkit, the NVIDIA driver and Tailscale on
+    the versions of the other releases, each found in its signed index with
+    make lock-pins. Incus (Zabbly), both architectures: make lock-pins at
+    2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index,
+    each with the signed InRelease and the index sha256 checked. verified_on
+    is the oldest of these reads.
   docker:
     ubuntu-24.04:
       docker-ce: "5:29.8.2-1~ubuntu.24.04~noble"
@@ -487,23 +487,23 @@ packages:
     # Incus 6.0 LTS. Ubuntu's own packages are 6.0.0
     # (24.04: 6.0.0-1ubuntu0.3) or missing (22.04), so Debian and Ubuntu use the
     # Zabbly LTS repository (lts-6.0). Its versions: make lock-pins, the newest
-    # in each release's index for each architecture (x86_64 on 2026-11-12;
-    # aarch64, experimental, on 2026-11-13, when x86_64 was the same), whose
-    # InRelease carries a valid signature of the pinned key and states the
-    # index's sha256.
+    # in each release's index for each architecture (aarch64 experimental;
+    # both read on 2026-12-02, when the builds pinned on 2026-11-12 and
+    # 2026-11-13 were no longer in the index), whose InRelease carries a valid
+    # signature of the pinned key and states the index's sha256.
     # Zabbly lists only the two newest builds of each release, so a pin stops
     # being installable once two newer builds are out; make lock-check fails
     # then. Zabbly builds each architecture separately and the version names
     # the build, so each release has a version per architecture.
     # Fedora, EPEL/COPR and openSUSE repositories are not verified yet.
     ubuntu-24.04:
-      incus: {x86_64: "1:6.0.7-ubuntu24.04-202610301755", aarch64: "1:6.0.7-ubuntu24.04-202610301834"}
+      incus: {x86_64: "1:6.0.7-ubuntu24.04-202611302340", aarch64: "1:6.0.7-ubuntu24.04-202612010440"}
     ubuntu-26.04:
-      incus: {x86_64: "1:6.0.7-ubuntu26.04-202610301755", aarch64: "1:6.0.7-ubuntu26.04-202610301838"}
+      incus: {x86_64: "1:6.0.7-ubuntu26.04-202611302339", aarch64: "1:6.0.7-ubuntu26.04-202612010450"}
     ubuntu-22.04:
-      incus: {x86_64: "1:6.0.7-ubuntu22.04-202610301755", aarch64: "1:6.0.7-ubuntu22.04-202610301828"}
+      incus: {x86_64: "1:6.0.7-ubuntu22.04-202611302339", aarch64: "1:6.0.7-ubuntu22.04-202612010435"}
     debian-13:
-      incus: {x86_64: "1:6.0.7-debian13-202610301800", aarch64: "1:6.0.7-debian13-202610302003"}
+      incus: {x86_64: "1:6.0.7-debian13-202611302336", aarch64: "1:6.0.7-debian13-202612010436"}
     fedora-43: "TODO(verify)"
     fedora-44: "TODO(verify)"
     el-9: "TODO(verify)"

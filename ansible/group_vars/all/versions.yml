@@ -2,7 +2,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # bootstrap.sh stops when pinka_versions_lock_sha256 is not the sha256 of
 # versions.lock.yml.
-pinka_versions_lock_sha256: "81b6d66951dd86cf5f7dcdfc0375cb0716550ff201945b50ff4735a60fc4b472"
+pinka_versions_lock_sha256: "115ea3941e1658947442362f98c43b530540a2ed7c302856dc4127487b844f62"
 pinka_versions:
   schema_version: 1
   verified_on: '2026-10-05'
@@ -356,12 +356,12 @@ pinka_versions:
     source: 'Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata
       for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of
       NVIDIA/libnvidia-container), archive.ubuntu.com; the newest version in each index. Tailscale on
-      the apt releases: make lock-pins at 2026-10-17T22:47:21Z, and Incus (Zabbly) at 2026-11-12T09:45:13Z,
-      each with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker,
-      the NVIDIA container toolkit, the NVIDIA driver and Tailscale on the versions of the other releases,
-      Incus (Zabbly) on the newest build, each found in its signed index with make lock-pins. Incus''s
-      aarch64 builds (Zabbly): make lock-pins at 2026-11-13T12:58:32Z, each in its signed arm64 index.
-      verified_on is the oldest of these reads.'
+      the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index
+      sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit, the NVIDIA driver
+      and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins.
+      Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of
+      6.0.7 in each release''s index, each with the signed InRelease and the index sha256 checked. verified_on
+      is the oldest of these reads.'
     docker:
       ubuntu-24.04:
         docker-ce: 5:29.8.2-1~ubuntu.24.04~noble
@@ -467,20 +467,20 @@ pinka_versions:
     incus:
       ubuntu-24.04:
         incus:
-          x86_64: 1:6.0.7-ubuntu24.04-202610301755
-          aarch64: 1:6.0.7-ubuntu24.04-202610301834
+          x86_64: 1:6.0.7-ubuntu24.04-202611302340
+          aarch64: 1:6.0.7-ubuntu24.04-202612010440
       ubuntu-26.04:
         incus:
-          x86_64: 1:6.0.7-ubuntu26.04-202610301755
-          aarch64: 1:6.0.7-ubuntu26.04-202610301838
+          x86_64: 1:6.0.7-ubuntu26.04-202611302339
+          aarch64: 1:6.0.7-ubuntu26.04-202612010450
       ubuntu-22.04:
         incus:
-          x86_64: 1:6.0.7-ubuntu22.04-202610301755
-          aarch64: 1:6.0.7-ubuntu22.04-202610301828
+          x86_64: 1:6.0.7-ubuntu22.04-202611302339
+          aarch64: 1:6.0.7-ubuntu22.04-202612010435
       debian-13:
         incus:
-          x86_64: 1:6.0.7-debian13-202610301800
-          aarch64: 1:6.0.7-debian13-202610302003
+          x86_64: 1:6.0.7-debian13-202611302336
+          aarch64: 1:6.0.7-debian13-202612010436
       fedora-43: TODO(verify)
       fedora-44: TODO(verify)
       el-9: TODO(verify)
