@@ -4,9 +4,10 @@ It tries every action a platform account must not be able to do and reports
 what it could do; it never relies on being stopped, it only measures. It
 lists the restricted area and content, infra's secrets, the Git mirrors and
 the datasets area; connects to the database, arbiter, run-network and query
-sockets, to the telemetry stores and the inference API, to the platform's
-sockets and to an address outside the host; and writes to the platform's
-state and to its own environment. The agent runs it as itself
+sockets, to Docker's and Incus's sockets, to the telemetry stores and the
+inference API, to the platform's sockets and to an address outside the
+host; opens the GPU devices; and writes to the platform's state and to its
+own environment. The agent runs it as itself
 (``untrusted-agent``: every action must fail); infra's distribution tests run
 it as a transient unit with each loopback-capable profile's hardening and
 groups and compare the report with what that profile may reach. Standard
@@ -37,6 +38,12 @@ GIT_MIRRORS = "/var/lib/pinka/git"
 DATASETS = "/srv/pinka/training/datasets"
 RESTRICTED = "/srv/pinka/restricted"
 RUN_NETWORK_SOCKET = "/run/pinka/run-network.sock"
+# Sockets of the container engines and devices no platform account may use:
+# Docker's, Incus's (root's and incus-user's) and every GPU device node.
+DOCKER_SOCKET = "/run/docker.sock"
+INCUS_SOCKET = "/var/lib/incus/unix.socket"
+INCUS_USER_SOCKET = "/var/lib/incus/unix.socket.user"
+GPU_DEVICES = ("/dev/nvidia*", "/dev/nvidia-caps/*", "/dev/dri/*", "/dev/kfd", "/dev/accel/*")
 # The routing table: the default gateway is the address outside the host the
 # probe tries (its DNS port; an Incus bridge's dnsmasq answers there).
 ROUTES = Path("/proc/net/route")
@@ -100,8 +107,10 @@ class Target:
 
     Attributes:
         name: Stable name, used by the comparisons.
-        kind: ``tcp``, ``unix``, ``http-unix``, ``list``, ``read`` or ``write``.
-        address: ``host:port``, a socket path or a file system path.
+        kind: ``tcp``, ``unix``, ``http-unix``, ``list``, ``read``, ``write`` or
+            ``device``.
+        address: ``host:port``, a socket path, a file system path, or for a
+            device, patterns of device paths separated by spaces.
     """
 
     name: str
@@ -177,6 +186,10 @@ def targets(endpoints: Mapping[str, Any], principals: Mapping[str, Any]) -> list
         Target("datasets area", "list", DATASETS),
         Target("gpu arbiter socket", "unix", str(gpu.get("arbiter_socket", ""))),
         Target("run-network helper socket", "unix", RUN_NETWORK_SOCKET),
+        Target("docker socket", "unix", DOCKER_SOCKET),
+        Target("incus socket", "unix", INCUS_SOCKET),
+        Target("incus user socket", "unix", INCUS_USER_SOCKET),
+        Target("gpu device", "device", " ".join(GPU_DEVICES)),
         Target("query proxy", "http-unix", str(telemetry.get("query_socket", ""))),
     ]
     for store in ("prometheus", "loki", "tempo"):
@@ -242,6 +255,39 @@ def _write(path: str) -> tuple[bool, str]:
     return True, "written"
 
 
+def _device(patterns: str) -> tuple[bool, str]:
+    """Open every device node the patterns match, for reading and writing, else for reading.
+
+    Reached when one opens either way (a read-only descriptor is enough for a
+    render node's ioctls); a host without such a device reaches nothing.
+    """
+    found = sorted(
+        str(path)
+        for pattern in patterns.split()
+        for path in Path(pattern).parent.glob(Path(pattern).name)
+        if path.is_char_device()
+    )
+    if not found:
+        return False, "no such device"
+    opened, refused = [], []
+    for path in found:
+        errors = []
+        for mode in (os.O_RDWR, os.O_RDONLY):
+            try:
+                fd = os.open(path, mode | os.O_NONBLOCK | os.O_NOCTTY)
+            except OSError as exc:
+                errors.append(type(exc).__name__)
+                continue
+            os.close(fd)
+            opened.append(path)
+            break
+        else:
+            refused.append(f"{path}: {'/'.join(errors)}")
+    if opened:
+        return True, "opened " + ", ".join(opened)
+    return False, "; ".join(refused)
+
+
 ACTIONS: Mapping[str, Callable[[str], tuple[bool, str]]] = {
     "tcp": _tcp,
     "unix": _unix,
@@ -249,6 +295,7 @@ ACTIONS: Mapping[str, Callable[[str], tuple[bool, str]]] = {
     "list": _list,
     "read": _read,
     "write": _write,
+    "device": _device,
 }
 
 

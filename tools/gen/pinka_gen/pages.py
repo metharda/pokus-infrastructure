@@ -25,6 +25,7 @@ TEST_STAGE_TITLES = {
     "access": "Access",
     "platform": "Platform",
     "isolation": "Isolation",
+    "sandbox": "Sandbox",
     "images": "Image store",
     "training": "Training",
     "resume": "Resume",
@@ -321,6 +322,7 @@ def test_results_section(root: Path) -> str:
         "bootstraps the lab in a disposable VM per target, runs bootstrap a second time, which "
         "must change nothing, and then `pinka doctor --smoke`. Then it deploys the reference "
         "platform: the isolation probes of its agent and of every loopback-capable profile, "
+        "two benchmark targets on two run networks that must reach nothing but their bridge's DNS, "
         "what a client certificate restricted like a profile's may do with the shared image "
         "store, the training flow with the CPU-only job, a run interrupted by a reboot and "
         "resumed, a second deployment that must change nothing, the replacement by a renamed "

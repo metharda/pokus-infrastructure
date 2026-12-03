@@ -28,6 +28,7 @@ from pinka_test_distros import (
     snapshot,
     targets,
 )
+from pinka_test_distros import sandbox as sandbox_mod
 from pinka_test_distros.incus import Incus, Result
 
 from pinka_installer import answers as answers_mod
@@ -405,6 +406,50 @@ def store_report(**changes: Any) -> dict[str, Any]:
     }
 
 
+def sandbox_report(**changes: Any) -> dict[str, Any]:
+    """The guest helper's sandbox report of two isolated targets."""
+    controls = [
+        {"name": n, "reached": True, "detail": "connected"}
+        for n in (
+            "the bridge host's ssh (10.0.0.1)",
+            "the bridge host's ssh (10.0.1.1)",
+            "lab host",
+            "lan",
+            "tailnet",
+            "internet",
+        )
+    ]
+    targets = {
+        name: {
+            "network": network,
+            "bridge": bridge,
+            "address": address,
+            "outcomes": [
+                {"name": c, "reached": c in sandbox_mod.ALLOWED, "detail": "x"}
+                for c in sandbox_mod.CHECKS
+            ],
+        }
+        for name, network, bridge, address in (
+            ("ptd-sandbox-a", "r-aaaaaaaaaaaa", "10.0.0.1", "10.0.0.10"),
+            ("ptd-sandbox-b", "r-bbbbbbbbbbbb", "10.0.1.1", "10.0.1.10"),
+        )
+    }
+    return {
+        "steps": [{"name": "launch", "rc": 0, "output": ""}],
+        "networks": ["r-aaaaaaaaaaaa", "r-bbbbbbbbbbbb"],
+        "targets": targets,
+        "controls": controls,
+        "egress": [
+            {"name": "tried r-aaaaaaaaaaaa", "packets": 3},
+            {"name": "tried r-bbbbbbbbbbbb", "packets": 3},
+            {"name": "passed r-aaaaaaaaaaaa", "packets": 0},
+            {"name": "passed r-bbbbbbbbbbbb", "packets": 0},
+        ],
+        "left": [],
+        **changes,
+    }
+
+
 class FakeIncus:
     """Answers incus commands for one VM; ``exec`` answers come from ``scripts``."""
 
@@ -447,6 +492,8 @@ class FakeIncus:
             "kept_backup": 0,
             "versions_now": SNAPSHOT["packages"][1:],
             "image_store": {},
+            "sandbox": sandbox_report(),
+            "engines_missing": "",
             **behaviour,
         }
         self.snapshots = 0
@@ -521,7 +568,7 @@ class FakeIncus:
             return 1, ""
         return 0, ""
 
-    def exec(self, command: tuple[str, ...]) -> tuple[int, str]:  # noqa: PLR0911 - one answer per command
+    def exec(self, command: tuple[str, ...]) -> tuple[int, str]:  # noqa: PLR0911, PLR0912 - one answer per command
         if command[0] == refplat.CLI:
             return self.cli(command[1:])
         if command[0] == refplat.GUEST_PYTHON:
@@ -543,6 +590,8 @@ class FakeIncus:
         lane = self.uninstall_lane(script)
         if lane is not None:
             return lane
+        if script == isolation.ENGINE_CONTROL:
+            return 0, str(b["engines_missing"])
         if script == "getenforce":
             return 0, f"{b['getenforce']}\n"
         if script.startswith("setenforce"):
@@ -624,6 +673,11 @@ class FakeIncus:
         return 0, json.dumps(answers[args[0]]) + "\n"
 
     def guest(self, args: tuple[str, ...]) -> tuple[int, str]:
+        if args[0] == "sandbox":
+            report = self.behaviour["sandbox"]
+            if report is None:
+                return 1, json.dumps({"ok": False, "error": "no sandbox report in time"}) + "\n"
+            return 0, json.dumps({"ok": True, **report}) + "\n"
         if args[0] == "image-store":
             project = args[args.index("--project") + 1]
             report = self.behaviour["image_store"].get(project, store_report())
@@ -861,6 +915,15 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
         args = call[call.index("image-store") :]
         assert args[args.index("--address") + 1] == imagestore.ADDRESS
         assert args[args.index("--server-cert") + 1] == imagestore.SERVER_CERT
+    # The sandbox: the golden images' pinned base for the VM's architecture,
+    # from its image server; the report is kept.
+    (box,) = [c for c in fake.calls if c[1] == "exec" and "sandbox" in c]
+    args = box[box.index("sandbox") :]
+    assert args[args.index("--image") + 1] == sandbox_mod.base_image("x86_64")[1]
+    assert args[args.index("--remote") + 1] == "images"
+    assert args[args.index("--internet") + 1] == sandbox_mod.INTERNET
+    kept = json.loads((tmp_path / "out" / "debian-13" / "sandbox.json").read_text())
+    assert kept["networks"] == ["r-aaaaaaaaaaaa", "r-bbbbbbbbbbbb"]
     assert fake.restarts == 3  # before the snapshot, in resume, after the uninstall
     assert any("--step-seconds" in c for c in fake.calls)
     record = "/srv/pinka/platforms/refplatb/state/ctl/records/datasets.json"
@@ -894,6 +957,24 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
             "images",
             "bench: the client deletes the golden alias succeeded",
         ),
+        ({"sandbox": None}, "sandbox", "the sandbox check failed (exit 1): no sandbox report"),
+        (
+            {"sandbox": sandbox_report(left=["network r-aaaaaaaaaaaa"])},
+            "sandbox",
+            "left behind: network r-aaaaaaaaaaaa",
+        ),
+        ({"leak": ("observer", "docker socket")}, "isolation", "observer reached docker socket"),
+        ({"leak": ("controller", "gpu device")}, "isolation", "controller reached gpu device"),
+        (
+            {"engines_missing": "/var/lib/incus/unix.socket.user\n"},
+            "isolation",
+            "control: /var/lib/incus/unix.socket.user is not a socket on the VM",
+        ),
+        (
+            {"sandbox": sandbox_report(egress=[{"name": "tried r-aaaaaaaaaaaa", "packets": 1}])},
+            "sandbox",
+            "the forwarding counters of r-aaaaaaaaaaaa were not read",
+        ),
         ({"transitions": ["ok"]}, "resume", "was not suspended and resumed"),
         ({"replaced": False}, "replace", "the active platform is refplat, expected refplatb"),
     ],
@@ -905,6 +986,15 @@ def test_reference_platform_failures(
     record = test.run()
     assert record["stages"][stage] == "failed"
     assert message in record["error"], record["error"]
+
+
+def test_the_sandbox_stage_needs_a_pinned_base_image(tmp_path: Path) -> None:
+    # An architecture the lock pins no base image for: the stage fails, nothing runs.
+    test, fake = make_test(tmp_path, "debian-13", keep="never", arch="riscv64")
+    record = test.run()
+    assert record["stages"]["sandbox"] == "failed"
+    assert "pins no fingerprint of ubuntu-24.04 for riscv64" in record["error"]
+    assert not any(c[1] == "exec" and "sandbox" in c for c in fake.calls)
 
 
 def test_the_image_store_reports_are_kept_after_a_failed_run(tmp_path: Path) -> None:

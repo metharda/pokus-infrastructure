@@ -340,9 +340,10 @@ hosts with the reference platform
 isolation probe tries everything a platform account should not be able to
 do: list the restricted area and content, infra's secrets, the Git mirrors
 and the datasets area; connect to the database, GPU arbiter, run-network
-helper and query proxy sockets, to the telemetry stores and the inference
-API, to the platform's sockets and to an address outside the host; write to
-the platform's state and to its own environment.
+helper and query proxy sockets, to Docker's and Incus's sockets, to the
+telemetry stores and the inference API, to the platform's sockets and to an
+address outside the host; open a GPU device node; write to the platform's
+state and to its own environment.
 
 - The agent runs the probe as itself and reports to its controller; it must
   reach nothing.
@@ -354,9 +355,19 @@ the platform's state and to its own environment.
   Prometheus, Loki or Tempo directly; the query proxy answers exactly the
   profiles that query; the inference API answers only the controller and
   the inference broker; the GPU arbiter's and the run-network helper's
-  sockets answer only the controller.
+  sockets answer only the controller; no profile reaches Docker's or
+  Incus's socket or opens a GPU device node.
 - After a platform replacement, the renamed copy's agent must again reach
   nothing.
+- Two benchmark targets, each on a run network the run-network helper
+  created and with the target profile, reach DNS on their own bridge and
+  none of the other addresses the stage tries: not each other's listener,
+  the host's SSH port on their bridge, its own address or its tailnet
+  address, the LAN's gateway or an internet host; the host forwards none
+  of their packets past its forward filters, and they see no Incus guest
+  API, Docker or Incus socket and no GPU device node. (The run ACL also
+  lets DHCP through, and with VM targets OTLP to the collector; the stage
+  runs without VM targets.)
 
 An expectation is never loosened to make a test pass; a difference is a
 defect in the rendering or in the contract.

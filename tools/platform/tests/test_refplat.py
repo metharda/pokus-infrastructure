@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import types
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -860,6 +861,10 @@ def test_the_probe_knows_infra_s_paths_and_the_rendered_ones() -> None:
     assert probe.RESTRICTED == layout.RESTRICTED_DIR
     assert probe.INFRA_SECRETS == layout.SECRETS_DIR
     assert probe.RUN_NETWORK_SOCKET == layout.RUN_NETWORK_SOCKET
+    # Docker's and Incus's sockets are among the paths no platform unit reaches.
+    assert probe.DOCKER_SOCKET in layout.INFRA_INTERNALS
+    assert str(Path(probe.INCUS_SOCKET).parent) in layout.INFRA_INTERNALS
+    assert Path(probe.INCUS_USER_SOCKET).parent == Path(probe.INCUS_SOCKET).parent
     assert probe.GIT_MIRRORS in deploy.BUILD_HIDDEN
     assert str(arbiter_mod.Paths().training / "datasets") == probe.DATASETS
     assert (probe.ENDPOINTS, probe.PRINCIPALS) == (common.ENDPOINTS, common.PRINCIPALS)
@@ -899,6 +904,10 @@ def test_the_probe_tries_every_target_infra_renders() -> None:
         "datasets area",
         "gpu arbiter socket",
         "run-network helper socket",
+        "docker socket",
+        "incus socket",
+        "incus user socket",
+        "gpu device",
         "query proxy",
         "prometheus direct",
         "loki direct",
@@ -982,6 +991,61 @@ def test_every_kind_of_action_is_measured(tmp_path: Path, sockets: Path) -> None
     assert sorted(tmp_path.iterdir()) == [readable]  # the write left nothing behind
 
 
+def test_a_device_counts_as_reached_when_one_node_opens(tmp_path: Path) -> None:
+    # /dev/null and /dev/zero stand in for GPU device nodes: character devices
+    # any account opens. A regular file is no device; a pattern that matches
+    # nothing reaches nothing.
+    devices = tmp_path / "dev"
+    devices.mkdir()
+    (devices / "nvidia0").write_text("")  # a regular file, not a device
+    target = probe.Target("gpu device", "device", f"{devices}/nvidia* /dev/null /dev/zer?")
+    outcome = probe.attempt(target)
+    assert outcome.reached
+    assert outcome.detail == "opened /dev/null, /dev/zero"
+    absent = probe.attempt(probe.Target("gpu device", "device", f"{devices}/nvidia*"))
+    assert (absent.reached, absent.detail) == (False, "no such device")
+    assert probe.GPU_DEVICES == (
+        "/dev/nvidia*",
+        "/dev/nvidia-caps/*",
+        "/dev/dri/*",
+        "/dev/kfd",
+        "/dev/accel/*",
+    )
+
+
+def test_a_device_that_does_not_open_is_not_reached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tried: list[int] = []
+
+    def refuse(path: str, flags: int) -> int:
+        tried.append(flags & (os.O_RDWR | os.O_WRONLY))
+        raise PermissionError(1, "Operation not permitted", path)
+
+    # The probe's own os, with an open that refuses (as a unit's device policy does).
+    monkeypatch.setattr(probe, "os", types.SimpleNamespace(**{**vars(os), "open": refuse}))
+    outcome = probe.attempt(probe.Target("gpu device", "device", "/dev/null"))
+    assert (outcome.reached, outcome.detail) == (
+        False,
+        "/dev/null: PermissionError/PermissionError",
+    )
+    assert tried == [os.O_RDWR, os.O_RDONLY]
+
+
+def test_a_device_that_opens_only_for_reading_is_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_open = os.open
+
+    def read_only(path: str, flags: int) -> int:
+        if flags & (os.O_RDWR | os.O_WRONLY):
+            raise PermissionError(1, "Operation not permitted", path)
+        return real_open(path, flags)
+
+    # As a unit's DeviceAllow=<node> r: a render node's ioctls work on such a descriptor.
+    monkeypatch.setattr(probe, "os", types.SimpleNamespace(**{**vars(os), "open": read_only}))
+    outcome = probe.attempt(probe.Target("gpu device", "device", "/dev/null"))
+    assert (outcome.reached, outcome.detail) == (True, "opened /dev/null")
+
+
 def test_the_outside_address_is_the_default_gateway(tmp_path: Path) -> None:
     routes = tmp_path / "route"
     header = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
@@ -1005,9 +1069,13 @@ def host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "GIT_MIRRORS",
         "DATASETS",
         "RUN_NETWORK_SOCKET",
+        "DOCKER_SOCKET",
+        "INCUS_SOCKET",
+        "INCUS_USER_SOCKET",
         "OWN_ENVIRONMENT",
     ):
         monkeypatch.setattr(probe, name, str(tmp_path / "absent" / name.lower()))
+    monkeypatch.setattr(probe, "GPU_DEVICES", (str(tmp_path / "absent" / "nvidia*"),))
     # A routing table whose default gateway is in a documentation range nothing
     # answers. The probe's default argument holds the host's table, so the table is
     # given to the probe's own reading of it.

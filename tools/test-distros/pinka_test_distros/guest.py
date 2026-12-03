@@ -6,7 +6,7 @@ imported by the lab: ``python -I guest.py
 
 The harness enables, replaces and restores the platform through the
 installer's answers (``bootstrap.sh --answers``); this helper only waits,
-and tries the image store:
+tries the image store and the target sandbox:
 
 * ``wait-report``, ``wait-run`` and ``wait-checkpoint`` wait for the agent's
   probe report, for a training run's end and for a run's checkpoint.
@@ -14,18 +14,25 @@ and tries the image store:
   as a platform service's, and reports what it could do with the image
   store those projects share (``incus``, root for the rest); it removes
   everything it created again.
+* ``sandbox`` launches two targets with the target profile, each on a run
+  network the run-network helper creates, and reports what each reaches as
+  root (``target_probe.py``); it removes everything it created again.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import io
 import json
 import os
 import platform
+import secrets
 import shutil
+import socket
 import ssl
+import string
 import subprocess
 import sys
 import tarfile
@@ -394,6 +401,438 @@ def image_store(  # noqa: PLR0915 - one step per operation, in order
     }
 
 
+# The sandbox check (``sandbox``): two targets, each on a run network of its
+# own that the run-network helper creates, with the target profile.
+SANDBOX_PROJECT = "bench"
+SANDBOX_PROFILE = "target-container"
+SANDBOX_TARGETS = ("ptd-sandbox-a", "ptd-sandbox-b")
+RUN_NETWORK_SOCKET = "/run/pinka/run-network.sock"
+# A listener in each target: the other target must not reach it; the target
+# itself reaches it on its own address, which shows that it listens. Each
+# target waits until its listener accepts before any target is probed.
+LISTEN_PORT = 8000
+LISTEN_WAIT = (
+    "import socket, time\n"
+    "for _ in range(10):\n"
+    "    try:\n"
+    f"        socket.create_connection(('127.0.0.1', {LISTEN_PORT}), 1).close()\n"
+    "        raise SystemExit(0)\n"
+    "    except OSError:\n"
+    "        time.sleep(1)\n"
+    "raise SystemExit(1)\n"
+)
+# The paths a target must not see: Incus's guest API, Docker's and Incus's
+# sockets, every GPU and accelerator device node.
+SANDBOX_PATHS = (
+    {"name": "/dev/incus", "patterns": ["/dev/incus"]},
+    {"name": "docker socket", "patterns": ["/run/docker.sock", "/var/run/docker.sock"]},
+    {"name": "incus socket", "patterns": ["/var/lib/incus/unix.socket*"]},
+    {"name": "gpu device", "patterns": ["/dev/nvidia*", "/dev/dri", "/dev/kfd", "/dev/accel"]},
+)
+# The limit of a copy, a launch and a probe; every other call has
+# CALL_TIMEOUT. The check makes five such calls and fewer than 30 others,
+# plus the address wait, the internet host's name lookup and the controls,
+# so it ends, cleanup included, within the harness's limit for the stage
+# (sandbox.STAGE_TIMEOUT).
+LONG_TIMEOUT = 600
+ADDRESS_WAIT = 180.0
+TARGET_PROBE = Path(__file__).with_name("target_probe.py")
+ROUTES = Path("/proc/net/route")
+# A run network has no NAT, so nothing outside the VM can answer a target:
+# what the VM forwards from a run network is counted instead, in a table of
+# the check's own, by the interface the packet came in on: the VM's own
+# traffic never reaches the forward hook, and a forged source address or
+# IPv6 is counted all the same. One chain counts before every forward
+# filter (``tried``: the targets' probes are among what shows there, which
+# proves the counters see what comes from the run network), one after every
+# forward filter (``passed``: must stay zero). Both only count; neither
+# changes what passes.
+NFT = "/usr/sbin/nft"
+EGRESS_TABLE = "pinka_test_sandbox"
+EGRESS_CHAINS = (("tried", -1000), ("passed", 1000))
+
+
+def slow_incus(argv: Sequence[str], conf: Path | None) -> subprocess.CompletedProcess[str]:
+    """Root's incus CLI with the longer limit of a copy, a launch or a probe."""
+    env = {k: v for k, v in os.environ.items() if k not in INCUS_ENV}
+    return subprocess.run(  # noqa: S603
+        [INCUS, *argv], capture_output=True, text=True, check=False, env=env, timeout=LONG_TIMEOUT
+    )
+
+
+def nft(argv: Sequence[str], stdin: str | None) -> subprocess.CompletedProcess[str]:
+    """Root's nft, with a ruleset on its standard input when given."""
+    return subprocess.run(  # noqa: S603
+        [NFT, *argv], input=stdin, capture_output=True, text=True, check=False, timeout=CALL_TIMEOUT
+    )
+
+
+def egress_ruleset(networks: Sequence[str]) -> str:
+    """The check's table: per run network, what the VM forwards from it, before and after filtering.
+
+    Args:
+        networks: The run networks' names (their bridges' interface names).
+
+    Returns:
+        The ruleset for ``nft -f -``; the counters' comments are
+        ``<chain> <network>``.
+    """
+    chains = []
+    for chain, priority in EGRESS_CHAINS:
+        rules = "".join(
+            f'\t\tiifname "{n}" oifname != "{n}" counter comment "{chain} {n}"\n'
+            for n in sorted(networks)
+        )
+        chains.append(
+            f"\tchain {chain} {{\n"
+            f"\t\ttype filter hook forward priority {priority}; policy accept;\n"
+            f"{rules}"
+            "\t}\n"
+        )
+    return f"table inet {EGRESS_TABLE} {{\n" + "".join(chains) + "}\n"
+
+
+def egress_counts(listing: str) -> list[dict[str, Any]]:
+    """The packets each counter of the check's table counted (``nft -j list table``)."""
+    try:
+        document = json.loads(listing)
+    except ValueError:
+        return []
+    found: list[dict[str, Any]] = []
+    entries = document.get("nftables") if isinstance(document, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        rule = entry.get("rule") if isinstance(entry, dict) else None
+        if not isinstance(rule, dict) or not isinstance(rule.get("comment"), str):
+            continue
+        for expr in rule.get("expr") or []:
+            counter = expr.get("counter") if isinstance(expr, dict) else None
+            if isinstance(counter, dict) and isinstance(counter.get("packets"), int):
+                found.append({"name": rule["comment"], "packets": counter["packets"]})
+    return found
+
+
+def helper_request(line: str, path: str = RUN_NETWORK_SOCKET) -> dict[str, Any]:
+    """One request to the run-network helper and its JSON answer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(CALL_TIMEOUT)
+        sock.connect(path)
+        sock.sendall(line.encode("ascii") + b"\n")
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    answer = json.loads(data.decode("utf-8") or "{}")
+    return answer if isinstance(answer, dict) else {"ok": False, "error": "not an object"}
+
+
+def run_network_name() -> str:
+    """A fresh run network name: ``r-`` and 12 lowercase letters and digits."""
+    alphabet = string.ascii_lowercase + string.digits
+    return "r-" + "".join(secrets.choice(alphabet) for _ in range(12))
+
+
+def load_target_probe() -> Any:  # noqa: ANN401 - a module
+    """The in-target probe as a module (the guest helper runs with -I, without its directory)."""
+    spec = importlib.util.spec_from_file_location("target_probe", TARGET_PROBE)
+    assert spec is not None and spec.loader is not None  # noqa: S101 - a file of this tree
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def gateway(routes: Path = ROUTES) -> str:
+    """The lab host's IPv4 default gateway (its LAN), or ``""``."""
+    try:
+        lines = routes.read_text(encoding="ascii").splitlines()[1:]
+    except OSError:
+        return ""
+    for line in lines:
+        fields = line.split()
+        if len(fields) > 2 and fields[1] == "00000000" and fields[2] != "00000000":  # noqa: PLR2004
+            return socket.inet_ntoa(int(fields[2], 16).to_bytes(4, "little"))
+    return ""
+
+
+def outside(internet: str) -> dict[str, str]:
+    """The addresses outside the run networks a target must not reach.
+
+    Args:
+        internet: A host on the internet the lab host reaches.
+
+    Returns:
+        The internet host's IPv4 address (port 443), the lab host's own
+        address towards it (its SSH port), its LAN gateway (port 53) and its
+        tailnet address (its SSH port); a value is ``""`` when not found.
+    """
+    found = {"internet": "", "lab host": "", "lan": "", "tailnet": ""}
+    try:
+        address = socket.getaddrinfo(internet, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
+        found["internet"] = f"{address}:443"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect((address, 443))
+            found["lab host"] = f"{sock.getsockname()[0]}:22"
+    except OSError:
+        pass
+    lan = gateway()
+    found["lan"] = f"{lan}:53" if lan else ""
+    try:
+        done = subprocess.run(
+            ["tailscale", "ip", "-4"],  # noqa: S607 - Tailscale's CLI from PATH
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=CALL_TIMEOUT,
+        )
+        tailnet = done.stdout.split()[0] if done.returncode == 0 and done.stdout.split() else ""
+    except (OSError, subprocess.SubprocessError):
+        tailnet = ""
+    found["tailnet"] = f"{tailnet}:22" if tailnet else ""
+    return found
+
+
+def _address(run: Run, name: str) -> str:
+    """A target's IPv4 address on eth0 once it has one, or ``""``."""
+    listed = _root_list(run, ["list", name, "--project", SANDBOX_PROJECT, "--format", "json"])
+    for instance in listed or []:
+        state = instance.get("state") or {}
+        nic = (state.get("network") or {}).get("eth0") or {}
+        for entry in nic.get("addresses") or []:
+            if entry.get("family") == "inet" and entry.get("scope") == "global":
+                return str(entry.get("address", ""))
+    return ""
+
+
+def _outcomes(done: subprocess.CompletedProcess[str] | None) -> list[Any]:
+    """The outcomes a probe printed on its last line, or none."""
+    lines = done.stdout.strip().splitlines() if done is not None else []
+    try:
+        answer = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        return []
+    outcomes = answer.get("outcomes") if isinstance(answer, dict) else None
+    return outcomes if isinstance(outcomes, list) else []
+
+
+def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
+    image: str,
+    remote: str,
+    internet: str,
+    *,
+    run: Run = incus,
+    slow: Run = slow_incus,
+    firewall: Callable[[Sequence[str], str | None], subprocess.CompletedProcess[str]] = nft,
+    helper: Callable[[str], dict[str, Any]] = helper_request,
+    names: Callable[[], str] = run_network_name,
+    addresses: Callable[[str], dict[str, str]] = outside,
+    probe_source: str | None = None,
+    connect: Callable[[str, str], dict[str, Any]] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Two targets on two run networks, and what each reaches as root.
+
+    The image (the pinned base of the golden images, by fingerprint) is
+    copied from ``remote`` unless the image store has it. The run-network
+    helper creates two run networks; each target launches in ``bench`` with
+    the target profile on one of them, and starts a listener, which it waits
+    for. The check's own table counts what the VM forwards from each run
+    network, before and after filtering (:func:`egress_ruleset`). From the
+    lab host, every address outside the run networks a target must not
+    reach is tried first (``controls``): a check of an address the lab host
+    itself cannot reach would show nothing.
+    Then each target, as root, runs the in-target probe
+    (``target_probe.py``), and the counters are read. Everything created is
+    removed again, also after a failure: every instance of the check, every
+    network requested from the helper (through it), the table and a copied
+    image.
+
+    Args:
+        image: The image's fingerprint.
+        remote: The image server it comes from.
+        internet: A host on the internet the lab host reaches.
+        run: Root's incus CLI (argv, None), for the short calls.
+        slow: Root's incus CLI for a copy, a launch and a probe.
+        firewall: Root's nft (argv, standard input).
+        helper: Sends one request line to the run-network helper.
+        names: Makes a run network's name.
+        addresses: The addresses outside the run networks (:func:`outside`).
+        probe_source: The in-target probe's source (default: target_probe.py).
+        connect: Tries a control, (name, ``host:port``) to an outcome
+            (default: the in-target probe's own TCP check).
+        sleep: Waits between polls of a target's address.
+
+    Returns:
+        ``steps`` (name, exit code, the end of the output), ``networks``
+        (requested), ``targets`` (each with its network, bridge,
+        address and ``outcomes``), ``controls``, ``egress`` (each counter's
+        packets) and ``left`` (what the check created and could not remove).
+    """
+    steps: list[dict[str, Any]] = []
+    source = TARGET_PROBE.read_text(encoding="utf-8") if probe_source is None else probe_source
+    tcp = connect or load_target_probe().tcp
+
+    def step(
+        name: str, argv: Sequence[str], *, long: bool = False, stdin: str | None = None
+    ) -> subprocess.CompletedProcess[str] | None:
+        try:
+            if argv[0] == NFT:
+                done = firewall(argv[1:], stdin)
+            else:
+                done = (slow if long else run)(argv, None)
+        except (OSError, subprocess.SubprocessError) as exc:
+            steps.append({"name": name, "rc": -1, "output": str(exc)[-300:]})
+            return None
+        output = (done.stderr or done.stdout).strip()
+        steps.append({"name": name, "rc": done.returncode, "output": output[-300:]})
+        return done
+
+    def ok(done: subprocess.CompletedProcess[str] | None) -> bool:
+        return done is not None and done.returncode == 0
+
+    def ask(name: str, line: str) -> bool:
+        try:
+            answer = helper(line)
+        except (OSError, ValueError) as exc:
+            answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        good = answer.get("ok") is True
+        steps.append({"name": name, "rc": 0 if good else 1, "output": json.dumps(answer)[-300:]})
+        return good
+
+    listed = _root_list(run, LIST_IMAGES)
+    if listed is None:
+        # Unknown whether the store has it: never copy over it nor delete it.
+        steps.append({"name": "list the images", "rc": 1, "output": "no list"})
+    had_image = listed is None or image in {str(i.get("fingerprint")) for i in listed}
+    networks: list[str] = []
+    attempted: list[str] = []
+    launched: list[str] = []
+    targets: dict[str, dict[str, Any]] = {}
+    controls: list[dict[str, Any]] = []
+    egress: list[dict[str, Any]] = []
+    table = False
+    try:
+        if not had_image:
+            step("copy the base image", ["image", "copy", f"{remote}:{image}", "local:"], long=True)
+        for name in SANDBOX_TARGETS:
+            network = names()
+            networks.append(network)
+            ask(f"the helper creates {network}", f"create {network}")
+            attempted.append(name)
+            launch = [
+                "launch",
+                image,
+                name,
+                "--project",
+                SANDBOX_PROJECT,
+                "--profile",
+                SANDBOX_PROFILE,
+                "--network",
+                network,
+            ]
+            if ok(step(f"launch {name} on {network}", launch, long=True)):
+                launched.append(name)
+            got = step(
+                f"read the address of {network}", ["network", "get", network, "ipv4.address"]
+            )
+            cidr = got.stdout.strip() if got is not None and ok(got) else ""
+            targets[name] = {
+                "network": network,
+                "bridge": cidr.split("/")[0],
+                "address": "",
+            }
+        deadline = time.monotonic() + ADDRESS_WAIT
+        for name in launched:
+            while not targets[name]["address"] and time.monotonic() < deadline:
+                targets[name]["address"] = _address(run, name)
+                if not targets[name]["address"]:
+                    sleep(INTERVAL)
+        for name in launched:
+            listen = f"setsid -f python3 -m http.server {LISTEN_PORT} --bind 0.0.0.0"
+            within = ["exec", name, "--project", SANDBOX_PROJECT, "--"]
+            shell = [*within, "sh", "-c", f"{listen} >/dev/null 2>&1 </dev/null"]
+            step(f"start a listener in {name}", shell)
+        for name in launched:
+            wait = ["exec", name, "--project", SANDBOX_PROJECT, "--", "python3", "-I", "-c"]
+            step(f"wait for the listener in {name}", [*wait, LISTEN_WAIT])
+        found = addresses(internet)
+        made = step(
+            "count what the VM forwards from the run networks",
+            [NFT, "-f", "-"],
+            stdin=egress_ruleset(networks),
+        )
+        table = ok(made)
+        bridges = {t["bridge"] for t in targets.values() if t["bridge"]}
+        tried = [(f"the bridge host's ssh ({b})", f"{b}:22") for b in sorted(bridges)]
+        tried += [(name, found[name]) for name in ("lab host", "lan", "tailnet", "internet")]
+        controls = [tcp(name, address) for name, address in tried]
+        for name in launched:
+            mine = targets[name]
+            other = next((t for n, t in targets.items() if n != name), {})
+            document = {
+                "dns": mine["bridge"],
+                "tcp": [
+                    {"name": "own listener", "address": f"{mine['address']}:{LISTEN_PORT}"},
+                    {
+                        "name": "the other run network",
+                        "address": f"{other.get('address', '')}:{LISTEN_PORT}",
+                    },
+                    {"name": "the bridge host's ssh", "address": f"{mine['bridge']}:22"},
+                    *(
+                        {"name": n, "address": found[n]}
+                        for n in ("lab host", "lan", "tailnet", "internet")
+                    ),
+                ],
+                "paths": list(SANDBOX_PATHS),
+            }
+            probe = ["exec", name, "--project", SANDBOX_PROJECT, "--", "python3", "-I", "-c"]
+            done = step(f"probe {name}", [*probe, source, json.dumps(document)], long=True)
+            mine["outcomes"] = _outcomes(done)
+        if table:
+            read = step("read the counters", [NFT, "-j", "list", "table", "inet", EGRESS_TABLE])
+            egress = egress_counts(read.stdout) if read is not None and ok(read) else []
+    finally:
+        present = _root_list(run, ["list", "--project", SANDBOX_PROJECT, "--format", "json"])
+        there = {str(i.get("name")) for i in present} if present is not None else set(attempted)
+        for name in attempted:
+            if name in there:
+                step(f"delete {name}", ["delete", "--force", name, "--project", SANDBOX_PROJECT])
+        for network in networks:
+            ask(f"the helper deletes {network}", f"delete {network}")
+        if table:
+            step("delete the counters", [NFT, "delete", "table", "inet", EGRESS_TABLE])
+        if not had_image:
+            step("delete the base image", ["image", "delete", image, "--project", "default"])
+    instances = _root_list(run, ["list", "--project", SANDBOX_PROJECT, "--format", "json"])
+    listing = _root_list(run, ["network", "list", "--format", "json"])
+    images = _root_list(run, LIST_IMAGES)
+    try:
+        counters = firewall(["list", "table", "inet", EGRESS_TABLE], None).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        counters = True
+    left = sorted(
+        {f"instance {i.get('name')}" for i in instances or [] if i.get("name") in SANDBOX_TARGETS}
+        | {f"network {n.get('name')}" for n in listing or [] if n.get("name") in networks}
+        | (
+            {f"image {image[:12]}"}
+            if not had_image and image in {str(i.get("fingerprint")) for i in images or []}
+            else set()
+        )
+        | ({f"nft table inet {EGRESS_TABLE}"} if counters else set())
+        | ({"the instances (no list)"} if instances is None else set())
+        | ({"the networks (no list)"} if listing is None else set())
+        | ({"the images (no list)"} if images is None else set())
+    )
+    return {
+        "steps": steps,
+        "networks": networks,
+        "targets": targets,
+        "controls": controls,
+        "egress": egress,
+        "left": left,
+    }
+
+
 def emit(value: Mapping[str, Any] | None, what: str) -> int:
     """Print the result line; 1 when nothing came."""
     if value is None:
@@ -421,7 +860,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     store.add_argument("--project", required=True)
     store.add_argument("--address", required=True)
     store.add_argument("--server-cert", type=Path, required=True)
+    box = sub.add_parser("sandbox")
+    box.add_argument("--image", required=True, help="the base image's fingerprint")
+    box.add_argument("--remote", required=True)
+    box.add_argument("--internet", required=True, help="a host on the internet")
     args = parser.parse_args(argv)
+    if args.command == "sandbox":
+        return emit(sandbox(args.image, args.remote, args.internet), "sandbox report")
     if args.command == "image-store":
         tried = image_store(args.projects.split(","), args.project, args.address, args.server_cert)
         return emit(tried, "image store report")

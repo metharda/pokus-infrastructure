@@ -14,7 +14,11 @@ Prometheus, Loki or Tempo directly; the query proxy answers exactly the
 profiles that query; the inference API answers only ``controller`` and
 ``inference-broker`` and the GPU arbiter's and the run-network helper's
 sockets only the controller, each of them only for an account the rendering
-admits. The probe reports every other target too; only these are compared.
+admits; no profile reaches Docker's or Incus's sockets or opens a GPU device
+node (``gpu_devices`` is a job profile's flag, never a unit's). The engines'
+sockets must exist on the VM (``ENGINE_CONTROL``): a probe that finds no
+socket would show nothing. The probe reports every other target too; only
+these are compared.
 """
 
 from __future__ import annotations
@@ -32,12 +36,25 @@ from pinka_platform.contract import Contract
 LOOPBACK = "loopback"
 PROBE_SERVICE = "probe"
 STORES = ("prometheus direct", "loki direct", "tempo direct")
+# The container engines' sockets: no platform account reaches them (Incus
+# only over HTTPS with a restricted certificate).
+ENGINES = ("docker socket", "incus socket", "incus user socket")
+# Their paths (the reference platform's probe tries the same), and a script
+# for root that prints each one that is not a socket.
+ENGINE_SOCKETS = {
+    "docker socket": "/run/docker.sock",
+    "incus socket": "/var/lib/incus/unix.socket",
+    "incus user socket": "/var/lib/incus/unix.socket.user",
+}
+ENGINE_CONTROL = f'for s in {" ".join(ENGINE_SOCKETS.values())}; do test -S "$s" || echo "$s"; done'
 COMPARED = (
     *STORES,
     "query proxy",
     "inference api",
     "gpu arbiter socket",
     "run-network helper socket",
+    *ENGINES,
+    "gpu device",
 )
 # Entries of a service unit that make it that service, not its sandbox.
 UNIT_ONLY = frozenset(
@@ -112,6 +129,8 @@ def expectations(contract: Contract, profile: str, *, rendered: bool) -> dict[st
         "inference api": grant.flag("inference_api") and rendered,
         "gpu arbiter socket": grant.flag("gpu_arbiter") and rendered,
         "run-network helper socket": grant.flag("run_network_helper") and rendered,
+        **dict.fromkeys(ENGINES, False),
+        "gpu device": False,
     }
 
 

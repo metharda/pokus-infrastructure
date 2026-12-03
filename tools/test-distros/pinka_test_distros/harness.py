@@ -5,7 +5,8 @@ checked with ``pinka doctor --smoke``, from a release package of the tested
 commit (its pinned collections bundled);
 on the ufw and firewalld lanes, what was closed with consent stays closed
 after the owner's firewall reloads, while SSH over the tailnet still works;
-then the reference platform is deployed in it: its isolation probes, the
+then the reference platform is deployed in it: its isolation probes, two
+benchmark targets on two run networks of the run-network helper, the
 training flow with the CPU-only job, a run interrupted by a reboot and
 resumed, a second deployment that changes nothing, the replacement by a
 renamed copy, and a backup and restore. Last, the uninstall lane: the host's
@@ -34,6 +35,7 @@ import yaml
 
 from pinka_platform import contract as contract_mod
 from pinka_test_distros import imagestore, isolation, preexisting, refplat, snapshot
+from pinka_test_distros import sandbox as sandbox_mod
 from pinka_test_distros.incus import Incus, IncusError, Result
 from pinka_test_distros.targets import Target
 
@@ -47,6 +49,7 @@ STAGES = (
     "access",
     "platform",
     "isolation",
+    "sandbox",
     "images",
     "training",
     "resume",
@@ -808,7 +811,15 @@ class Test:
         endpoints = tomllib.loads(endpoints_file.read_text(encoding="utf-8"))
         ports = {k: int(v) for k, v in endpoints["ports"].items()}
         self._standin("isolation")
-        problems: list[str] = []
+        control = self._sh("isolation", isolation.ENGINE_CONTROL)
+        problems = [
+            f"control: {path} is not a socket on the VM, so the probes' check of it shows nothing"
+            for path in control.stdout.split()
+        ]
+        if not control.ok:
+            problems.append(
+                f"control: the check of the engine sockets failed (exit {control.returncode})"
+            )
         reports = []
         for probe in isolation.plan(refplat.manifest(), self.contract, ports):
             create, remove = isolation.account_script(probe)
@@ -830,6 +841,33 @@ class Test:
             problems += isolation.compare(probe, report)
         text = json.dumps(reports, indent=2, sort_keys=True)
         (self.dir / "isolation.json").write_text(text + "\n", encoding="utf-8")
+        if problems:
+            shown = "; ".join(problems[:SHOWN_PROBLEMS])
+            extra = len(problems) - SHOWN_PROBLEMS
+            more = f" and {extra} more" if extra > 0 else ""
+            raise StageError(shown + more)
+
+    def sandbox(self) -> None:
+        """Two targets on two run networks reach only their bridge's DNS and their own listener."""
+        try:
+            remote, image = sandbox_mod.base_image(self.settings.arch)
+        except sandbox_mod.SandboxError as exc:
+            raise StageError(str(exc)) from exc
+        argv = refplat.guest(
+            "sandbox", "--image", image, "--remote", remote, "--internet", sandbox_mod.INTERNET
+        )
+        kept: dict[str, Any] = {}
+        try:
+            kept = self._answer(
+                "sandbox", argv, "the sandbox check", timeout=sandbox_mod.STAGE_TIMEOUT
+            )
+        except StageError as exc:
+            kept = {"error": str(exc)}
+            raise
+        finally:
+            text = json.dumps(kept, indent=2, sort_keys=True)
+            (self.dir / "sandbox.json").write_text(text + "\n", encoding="utf-8")
+        problems = sandbox_mod.compare(kept)
         if problems:
             shown = "; ".join(problems[:SHOWN_PROBLEMS])
             extra = len(problems) - SHOWN_PROBLEMS

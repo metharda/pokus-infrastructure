@@ -20,6 +20,7 @@ from pinka_test_distros import guest, isolation, refplat
 
 from pinka_platform import contract as contract_mod
 from pinka_platform import validate
+from refplat_agent import probe as agent_probe
 
 CONTRACT = contract_mod.load()
 INFRA = Path(__file__).resolve().parents[3]
@@ -61,6 +62,20 @@ def test_the_loopback_profiles_and_what_each_may_reach() -> None:
     # An account the rendering did not make never passes the account-based guards.
     unrendered = isolation.expectations(CONTRACT, "controller", rendered=False)
     assert {t for t, v in unrendered.items() if v} == {"query proxy"}
+    # No profile reaches Docker's or Incus's sockets or a GPU device, and every
+    # one of them is compared.
+    for profile in profiles:
+        expected = isolation.expectations(CONTRACT, profile, rendered=True)
+        assert list(expected) == list(isolation.COMPARED)
+        for target in ("docker socket", "incus socket", "incus user socket", "gpu device"):
+            assert expected[target] is False, (profile, target)
+    # The engines' sockets are the paths the reference platform's probe tries.
+    assert isolation.ENGINE_SOCKETS == {
+        "docker socket": agent_probe.DOCKER_SOCKET,
+        "incus socket": agent_probe.INCUS_SOCKET,
+        "incus user socket": agent_probe.INCUS_USER_SOCKET,
+    }
+    assert set(isolation.ENGINE_SOCKETS) == set(isolation.ENGINES)
 
 
 def test_the_plan_uses_rendered_hardening_and_groups() -> None:
