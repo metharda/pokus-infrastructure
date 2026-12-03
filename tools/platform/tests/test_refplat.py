@@ -995,7 +995,10 @@ def test_the_outside_address_is_the_default_gateway(tmp_path: Path) -> None:
 
 @pytest.fixture
 def host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Infra's fixed paths, moved where nothing exists (the test is independent of the host)."""
+    """Infra's fixed paths moved where nothing exists, and a routing table of the test's own.
+
+    The test reads none of the host's paths nor its routing table.
+    """
     for name in (
         "RESTRICTED",
         "INFRA_SECRETS",
@@ -1005,7 +1008,16 @@ def host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "OWN_ENVIRONMENT",
     ):
         monkeypatch.setattr(probe, name, str(tmp_path / "absent" / name.lower()))
-    monkeypatch.setattr(probe, "ROUTES", tmp_path / "absent" / "route")
+    # A routing table whose default gateway is in a documentation range nothing
+    # answers. The probe's default argument holds the host's table, so the table is
+    # given to the probe's own reading of it.
+    routes = tmp_path / "route"
+    header = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\n"
+    routes.write_text(
+        header + "eth0\t00000000\t010200C0\t0003\t0\t0\t0\t00000000\n", encoding="ascii"
+    )
+    read = probe.default_gateway
+    monkeypatch.setattr(probe, "default_gateway", lambda: read(routes))
 
 
 @pytest.mark.usefixtures("host_paths")
@@ -1037,6 +1049,8 @@ def test_the_probe_fails_on_a_reach_it_does_not_allow(
         assert report["reached"] == ["socket ctl/api", "write state ctl/records"]
         assert report["profile"] == "untrusted-agent"
         assert report["uid"] == os.getuid()
+        outside = next(o for o in report["outcomes"] if o["name"] == "outside tcp")
+        assert (outside["address"], outside["reached"]) == ("192.0.2.1:53", False)
         allowed = [
             "--allow",
             "socket ctl/api",
@@ -1079,6 +1093,8 @@ def test_the_agent_reports_its_probe_over_the_session(
     assert loaded == ["refplatb"]
     assert one_line(capsys) == document
     assert (document["profile"], document["reached"]) == ("untrusted-agent", [])
+    outside = next(o for o in document["outcomes"] if o["name"] == "outside tcp")
+    assert (outside["address"], outside["reached"]) == ("192.0.2.1:53", False)
     saved = controller.handle_api({"command": "probe-report"})["report"]
     assert saved["outcomes"] == document["outcomes"]
 

@@ -18,7 +18,9 @@ from typing import Any, cast
 import pytest
 from ruamel.yaml import YAML
 from textual.pilot import Pilot
+from textual.screen import Screen
 from textual.widgets import Checkbox, Collapsible, DataTable, Input, RadioButton, Select, Static
+from textual.worker import WorkerCancelled
 from tui_fakes import FIXTURES, FakeHost, app, context, preflight
 
 from pinka_installer import answers as answers_mod
@@ -53,8 +55,21 @@ def run(installer: InstallerApp, flow: Any) -> None:
 
 
 async def settle(pilot: Pilot[Any]) -> None:
+    """Let workers finish and their results reach the screen.
+
+    Textual cancels a screen's workers when the screen goes, and a worker whose
+    answer moves the flow to another screen can still be ending then. So a worker
+    of a screen no longer on the stack may end cancelled; any other cancelled
+    worker settle waits for fails the test.
+    """
     for _ in range(3):
-        await pilot.app.workers.wait_for_complete()
+        for worker in list(pilot.app.workers):
+            try:
+                await worker.wait()
+            except WorkerCancelled:
+                node = worker.node
+                if not isinstance(node, Screen) or node in pilot.app.screen_stack:
+                    raise
         await pilot.pause()
 
 
