@@ -39,11 +39,24 @@ Without `--purge-data` it also keeps the lab's data, wherever it lives:
 | Local backup staging (database dumps) | `/srv/pinka/backups/` |
 | The data of a Docker, Incus or Tailscale pinka installed | Docker's data root (what `docker info` names, `/var/lib/docker` by default) and `/var/lib/containerd`; `/var/lib/incus`; `/var/lib/tailscale` |
 | A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool; Incus itself stays installed for it |
-| The accounts and groups that own the data: pinka's, the platforms', the researchers' | kept, the accounts locked: the password locked, a login shell that lets nobody in, expired; noted in `/var/lib/pinka/kept-accounts.json` (root only) |
+| The accounts and groups that own the data: pinka's, the platforms', the researchers' | kept, the accounts locked: the password locked, a login shell that lets nobody in, expired; noted in `/var/lib/pinka/kept-accounts.json` (root only), which stays in `/var/lib/pinka` |
 | The researchers' homes, also with `--purge-data` | `/home/<name>`: uninstall never deletes a home or anything in it; it only takes the SSH keys pinka added out of `~/.ssh/authorized_keys` |
 | Records, attestations, verification results | copied to `/var/lib/pinka-kept/qa/` and `/var/lib/pinka-kept/records/` before `/etc/pinka` and `/var/lib/pinka` go |
 | The backups' key and settings, the restic binary, the vault password bootstrap stored | copied to `/var/lib/pinka-kept/backup/` and `/var/lib/pinka-kept/vault-pass`, also with `--purge-data` |
 | The logs; the backups | `/var/log/pinka-bootstrap`, `/var/log/pinka-uninstall`; the restic repository, wherever it is |
+| The configuration files of the packages pinka installed, on Debian and Ubuntu, also with `--purge-data` | where each package put them; `dpkg -l` lists the package as `rc`. Only a package whose purge uninstall checks (Tailscale's, Incus's `incus-base`) is purged, with `--purge-data` and when its purge deletes nothing that stays |
+
+Two more differences from the host before pinka stay, also with
+`--purge-data`:
+
+- A system account or group (an ID below 1000) that a package pinka
+  installed created: distributions keep those when they remove the
+  package, and so does uninstall. pinka's own accounts and groups and the
+  platforms' are kept only as the table says.
+- A package that was there before pinka, at another version now, as a
+  rule a newer one: uninstall never downgrades a package, so one that a
+  distribution update, or a package pinka installed, raised stays at its
+  new version.
 
 While packages are removed, the kept data directories are mounted read-only,
 so that no package's removal script can delete them, and a package whose

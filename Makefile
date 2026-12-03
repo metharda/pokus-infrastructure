@@ -293,6 +293,10 @@ test-isolated: setup ## Each pytest file in a process of its own (CI: on every p
 test-distros: setup ## Bootstrap in disposable Incus VMs per tested distribution; TEST_DISTROS_ARGS="--target ID ..."
 	PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros run $(TEST_DISTROS_ARGS)
 
+.PHONY: test-distros-images
+test-distros-images: setup ## Check each test target's arches (tests/distros/targets.yml) against the image remote's index
+	PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros images
+
 .PHONY: check-mode
 check-mode: setup ## Required CI fast lane: base, users_groups, ssh, layout in check mode in a systemd container, nothing skipped; CI_IMAGE=<containers.ci_images key>
 	$(ANSIBLE_ENV) PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros check-mode --image $(CI_IMAGE)

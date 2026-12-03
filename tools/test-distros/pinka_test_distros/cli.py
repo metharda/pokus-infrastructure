@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
+import platform
 import subprocess
 import sys
 import tarfile
@@ -12,7 +14,9 @@ import tempfile
 from pathlib import Path
 
 from pinka_lockcheck import bundle
-from pinka_test_distros import checkmode, harness, results, targets
+from pinka_preflight.detect.os_release import OsRelease
+from pinka_preflight.matrix import load_matrix, match_arch, match_os
+from pinka_test_distros import aliases, checkmode, harness, results, targets
 from pinka_test_distros.incus import Incus, IncusError, Runner, run_command
 
 INFRA = Path(__file__).resolve().parents[3]
@@ -62,7 +66,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="run although the image aliases are not verified yet",
     )
     run.add_argument(
+        "--accept-experimental",
+        action="store_true",
+        help="consent to the experimental tier for the targets on it on this VM host "
+        "(an aarch64 host): their bootstraps get --accept-experimental, and their results "
+        "record it",
+    )
+    run.add_argument(
         "--no-record", action="store_true", help="do not write tests/distros/results.yml"
+    )
+    images = sub.add_parser(
+        "images",
+        help="check each target's arches against the image remote's index",
+    )
+    images.add_argument(
+        "--index", type=Path, help="a saved copy of the index instead of fetching it"
     )
     check = sub.add_parser(
         "check-mode",
@@ -130,8 +148,68 @@ def repo_archive(directory: Path) -> Path:
     return archive
 
 
+def host_arch() -> str:
+    """The VM host's architecture, which its VMs have too."""
+    return platform.machine()
+
+
+def tier(target: targets.Target, arch: str) -> str:
+    """A target's tier on a VM host, as preflight decides it there.
+
+    The worse of its release's tier and the architecture's (a VM is a
+    supported environment).
+
+    Args:
+        target: The target.
+        arch: The VM host's architecture.
+
+    Returns:
+        The tier.
+    """
+    matrix = load_matrix()
+    found = [
+        str(match_os(matrix, OsRelease(id=target.os_id, version_id=target.version_id))["tier"]),
+        str(match_arch(matrix, arch)["tier"]),
+    ]
+    order = list(matrix["tiers"])
+    return max(found, key=order.index)
+
+
+def cmd_images(index_file: Path | None, file: targets.TargetFile) -> int:
+    """Check each target's ``arches`` against its remote's index.
+
+    Args:
+        index_file: A saved copy of the ``images`` index, or None to fetch it.
+        file: The targets.
+
+    Returns:
+        0 when every target is as recorded, 1 when one differs, 2 when the
+        index cannot be read.
+    """
+    try:
+        if index_file is not None:
+            index = json.loads(index_file.read_text(encoding="utf-8"))
+            indexes = {"images": aliases.check(index, str(index_file))}
+        else:
+            indexes = {name: aliases.fetch(url) for name, url in aliases.INDEX.items()}
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"the image index cannot be read: {exc}\n")
+        return 2
+    found = aliases.differences(file, indexes)
+    for line in found:
+        print(line)
+    if found:
+        print(
+            f"update arches in {TARGETS.relative_to(INFRA)}, and image_aliases"
+            " (verified_on, source), to what the index has now"
+        )
+        return 1
+    print(f"every target's arches match the index (recorded as verified on {file.verified_on})")
+    return 0
+
+
 def cmd_list(file: targets.TargetFile) -> int:
-    """Print the targets and their last results.
+    """Print the targets and their last results on this host's architecture.
 
     Args:
         file: The targets.
@@ -139,7 +217,7 @@ def cmd_list(file: targets.TargetFile) -> int:
     Returns:
         0.
     """
-    recorded = results.latest(results.load(RESULTS))
+    recorded = results.latest(results.load(RESULTS), arch=host_arch())
     for t in file.targets:
         record = recorded.get(t.id)
         when = f" ({record['tested_on']})" if record else ""
@@ -165,6 +243,19 @@ def cmd_run(  # noqa: PLR0911 - one exit per refusal
     if file.unverified and not args.accept_unverified_images:
         sys.stderr.write(f"refused: {file.unverified}; pass --accept-unverified-images\n")
         return 2
+    arch = host_arch()
+    imageless = [t for t in selected if arch not in t.arches]
+    selected = [t for t in selected if arch in t.arches]
+    tiers = {t.id: tier(t, arch) for t in selected}
+    experimental = [t.id for t in selected if tiers[t.id] == "experimental"]
+    if experimental and not args.accept_experimental:
+        sys.stderr.write(
+            f"refused: on this {arch} host, the experimental tier holds: {', '.join(experimental)};"
+            " pass --accept-experimental to consent for them\n"
+        )
+        return 2
+    if not selected:
+        return not_run(imageless, arch, file)
     authkey = os.environ.get(AUTHKEY_ENV, "")
     if not authkey:
         sys.stderr.write(
@@ -203,6 +294,7 @@ def cmd_run(  # noqa: PLR0911 - one exit per refusal
             profile=args.profile,
             keep=args.keep,
             keep_running=args.keep_running,
+            arch=arch,
         )
         try:
             incus.ensure_project()
@@ -211,7 +303,7 @@ def cmd_run(  # noqa: PLR0911 - one exit per refusal
             return 2
         for target in selected:
             print(f"== {target.id}: {target.image_ref}", flush=True)
-            test = harness.Test(target, incus, settings)
+            test = harness.Test(target, incus, settings, tiers[target.id])
             record = test.run()
             records.append(record)
             kept = f" (kept: {test.name})" if test.kept else ""
@@ -222,7 +314,30 @@ def cmd_run(  # noqa: PLR0911 - one exit per refusal
             f"recorded in {RESULTS.relative_to(INFRA)} (tested commit {commit[:12]});"
             " run make generate and commit both"
         )
+    if imageless:
+        return not_run(imageless, arch, file)
     return 0 if all(results.status(r) == "passed" for r in records) else 1
+
+
+def not_run(imageless: list[targets.Target], arch: str, file: targets.TargetFile) -> int:
+    """Name the targets not run for want of a VM image on this host's architecture.
+
+    Args:
+        imageless: Those targets.
+        arch: The VM host's architecture.
+        file: The targets.
+
+    Returns:
+        1 (they did not pass).
+    """
+    for t in imageless:
+        print(
+            f"== {t.id}: not run: the remote has no VM image of {t.image_ref} for {arch}"
+            " (arches, "
+            + (f"verified on {file.verified_on})" if file.verified_on else "not verified)"),
+            flush=True,
+        )
+    return 1
 
 
 def main(argv: list[str], run: Runner = run_command) -> int:
@@ -252,6 +367,8 @@ def main(argv: list[str], run: Runner = run_command) -> int:
         file = targets.load(TARGETS)
         if args.command == "list":
             return cmd_list(file)
+        if args.command == "images":
+            return cmd_images(args.index, file)
         return cmd_run(args, file, run)
     except targets.TargetError as exc:
         sys.stderr.write(f"pinka-test-distros: {exc}\n")

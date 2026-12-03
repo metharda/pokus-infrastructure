@@ -13,10 +13,14 @@ HEADER = (
     "#\n"
     "# Every run of every target of tests/distros/targets.yml, oldest first; commit\n"
     "# it after a run. docs/support-matrix.md and the support matrix's pending\n"
-    "# verification are generated from the latest run of each target (make generate).\n"
+    "# verification are generated from the latest x86_64 run of each target (make\n"
+    "# generate); aarch64 runs are kept but not counted.\n"
 )
 # A result counts for this many days.
 VALID_DAYS = 90
+# Only runs on this architecture count for the support matrix and the docs:
+# aarch64 is an experimental architecture, whose runs are kept but not counted.
+COUNTED_ARCH = "x86_64"
 
 
 def load(path: Path) -> list[dict[str, Any]]:
@@ -72,20 +76,24 @@ def update(path: Path, records: list[dict[str, Any]]) -> None:
     path.write_text(HEADER + body, encoding="utf-8")
 
 
-def latest(records: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The latest run of each target.
+def latest(records: list[dict[str, Any]], arch: str = COUNTED_ARCH) -> dict[str, dict[str, Any]]:
+    """The latest run of each target on one architecture.
 
     The latest is the one with the newest ``tested_on``; of runs on the same
-    day, the one written last (the file keeps them in the order they ran).
+    day, the one written last (the file keeps them in the order they ran). A
+    record without ``arch`` ran on x86_64.
 
     Args:
         records: Every run, oldest first (:func:`load`).
+        arch: The VM host's architecture whose runs count.
 
     Returns:
         Target id -> its latest record.
     """
     out: dict[str, dict[str, Any]] = {}
     for record in records:
+        if str(record.get("arch") or "x86_64") != arch:
+            continue
         target = str(record["target"])
         known = out.get(target)
         if known is None or str(record.get("tested_on", "")) >= str(known.get("tested_on", "")):

@@ -10,9 +10,11 @@
 # what the harness installs before pinka. Images come from the
 # `images` remote and are resolved when the test runs; the result records the
 # fingerprint that was used. A derivative distribution is added once an image
-# for one is verified.
+# for one is verified. `arches` names the VM hosts' architectures for which the
+# remote has a VM image under the alias, as `image_aliases` verified them (make
+# test-distros-images checks them again); on any other the target is not run.
 schema_version: 1
-verify: "TODO(verify): VM image aliases on images.linuxcontainers.org (not reachable from the build environment)"
+image_aliases: {verified_on: "2026-12-03", source: "https://images.linuxcontainers.org/streams/v1/images.json"}
 # Every VM is sized to the requirement preflight computes for what it installs
 # (tests/answers/ci.yml: no GPU, no golden images, one researcher, the Incus
 # pool's computed size, 119 GiB), never below preflight's minimums; a test
@@ -30,25 +32,27 @@ defaults:
   memory: 10GiB
   disk: 220GiB
 targets:
-  - {id: ubuntu-24.04, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: nftables}
-  - {id: ubuntu-24.04-ufw, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: ufw}
+  - {id: ubuntu-24.04, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: nftables, arches: [x86_64, aarch64]}
+  - {id: ubuntu-24.04-ufw, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: ufw, arches: [x86_64, aarch64]}
   # The uninstall lane's variant: Docker with a workload
   # and a logged-in Tailscale node exist before pinka; both stay as they were.
-  - {id: ubuntu-24.04-preexisting, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: nftables, preexisting: [docker, tailscale]}
+  - {id: ubuntu-24.04-preexisting, image: ubuntu/24.04/cloud, os: {id: ubuntu, version_id: "24.04"}, firewall: nftables,
+     preexisting: [docker, tailscale], arches: [x86_64, aarch64]}
   # Its latest run clears the support matrix's pending verification when it
   # passed every stage.
-  - {id: ubuntu-26.04, image: ubuntu/26.04/cloud, os: {id: ubuntu, version_id: "26.04"}, firewall: nftables}
-  - {id: debian-13, image: debian/13/cloud, os: {id: debian, version_id: "13"}, firewall: nftables}
-  - {id: ubuntu-22.04, image: ubuntu/22.04/cloud, os: {id: ubuntu, version_id: "22.04"}, firewall: nftables}
-  - {id: fedora-43, image: fedora/43/cloud, os: {id: fedora, version_id: "43"}, firewall: firewalld, selinux: enforcing}
-  - {id: fedora-44, image: fedora/44/cloud, os: {id: fedora, version_id: "44"}, firewall: firewalld}
-  - {id: almalinux-9, image: almalinux/9/cloud, os: {id: almalinux, version_id: "9"}, firewall: firewalld, selinux: enforcing}
-  - {id: almalinux-10, image: almalinux/10/cloud, os: {id: almalinux, version_id: "10"}, firewall: firewalld}
-  - {id: rockylinux-9, image: rockylinux/9/cloud, os: {id: rocky, version_id: "9"}, firewall: nftables}
-  - {id: rockylinux-10, image: rockylinux/10/cloud, os: {id: rocky, version_id: "10"}, firewall: nftables}
-  - {id: centos-stream-9, image: centos/9-Stream/cloud, os: {id: centos, version_id: "9"}, firewall: nftables}
-  - {id: centos-stream-10, image: centos/10-Stream/cloud, os: {id: centos, version_id: "10"}, firewall: nftables}
-  - {id: opensuse-leap-15.6, image: opensuse/15.6/cloud, os: {id: opensuse-leap, version_id: "15.6"}, firewall: firewalld}
-  - {id: opensuse-leap-16.0, image: opensuse/16.0/cloud, os: {id: opensuse-leap, version_id: "16.0"}, firewall: firewalld}
-  - {id: opensuse-tumbleweed, image: opensuse/tumbleweed/cloud, os: {id: opensuse-tumbleweed}, firewall: firewalld}
-  - {id: archlinux, image: archlinux/cloud, os: {id: arch}, firewall: nftables}
+  - {id: ubuntu-26.04, image: ubuntu/26.04/cloud, os: {id: ubuntu, version_id: "26.04"}, firewall: nftables, arches: [x86_64, aarch64]}
+  - {id: debian-13, image: debian/13/cloud, os: {id: debian, version_id: "13"}, firewall: nftables, arches: [x86_64, aarch64]}
+  - {id: ubuntu-22.04, image: ubuntu/22.04/cloud, os: {id: ubuntu, version_id: "22.04"}, firewall: nftables, arches: [x86_64, aarch64]}
+  - {id: fedora-43, image: fedora/43/cloud, os: {id: fedora, version_id: "43"}, firewall: firewalld, selinux: enforcing, arches: [x86_64, aarch64]}
+  - {id: fedora-44, image: fedora/44/cloud, os: {id: fedora, version_id: "44"}, firewall: firewalld, arches: [x86_64, aarch64]}
+  - {id: almalinux-9, image: almalinux/9/cloud, os: {id: almalinux, version_id: "9"}, firewall: firewalld, selinux: enforcing, arches: [x86_64]}
+  - {id: almalinux-10, image: almalinux/10/cloud, os: {id: almalinux, version_id: "10"}, firewall: firewalld, arches: [x86_64]}
+  - {id: rockylinux-9, image: rockylinux/9/cloud, os: {id: rocky, version_id: "9"}, firewall: nftables, arches: [x86_64]}
+  - {id: rockylinux-10, image: rockylinux/10/cloud, os: {id: rocky, version_id: "10"}, firewall: nftables, arches: [x86_64]}
+  - {id: centos-stream-9, image: centos/9-Stream/cloud, os: {id: centos, version_id: "9"}, firewall: nftables, arches: [x86_64]}
+  - {id: centos-stream-10, image: centos/10-Stream/cloud, os: {id: centos, version_id: "10"}, firewall: nftables, arches: [x86_64]}
+  # The remote has no VM image of Leap 15.6 any more (none on 2026-12-03).
+  - {id: opensuse-leap-15.6, image: opensuse/15.6/cloud, os: {id: opensuse-leap, version_id: "15.6"}, firewall: firewalld, arches: []}
+  - {id: opensuse-leap-16.0, image: opensuse/16.0/cloud, os: {id: opensuse-leap, version_id: "16.0"}, firewall: firewalld, arches: [x86_64, aarch64]}
+  - {id: opensuse-tumbleweed, image: opensuse/tumbleweed/cloud, os: {id: opensuse-tumbleweed}, firewall: firewalld, arches: [x86_64, aarch64]}
+  - {id: archlinux, image: archlinux/cloud, os: {id: arch}, firewall: nftables, arches: [x86_64]}

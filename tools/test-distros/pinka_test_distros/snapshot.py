@@ -219,11 +219,15 @@ class Kept:
         section: The section it is in.
         pattern: A regular expression the line (without its ``+`` or ``-``) matches.
         reason: Why uninstall leaves it.
+        listed: The text with which ``docs/how-to/uninstall.md`` lists it among
+            what uninstall keeps; for a file, a code span with a path the
+            pattern matches.
     """
 
     section: str
     pattern: str
     reason: str
+    listed: str
 
     def matches(self, section: str, line: str) -> bool:
         """Whether this explains a line of a section."""
@@ -234,24 +238,37 @@ class Kept:
 CONFIG_LEFT = "kept on purpose: a purge is not checked against the rule"
 # What uninstall leaves on purpose.
 KEPT = (
-    Kept("files", r"^/srv/pinka(/|$)", "the lab's data, kept without --purge-data"),
+    Kept(
+        "files",
+        r"^/srv/pinka(/|$)",
+        "the lab's data, kept without --purge-data",
+        "`/srv/pinka/state/<service>/`",
+    ),
     Kept(
         "files",
         r"^/var/log/pinka-(bootstrap|uninstall)(/|$)",
         "the logs of the install and of the uninstall",
+        "`/var/log/pinka-uninstall`",
     ),
     Kept(
         "files",
         r"^/var/lib/pinka-kept(/|$)",
         "what uninstall copies out of pinka's paths: the backups' key and settings, the records",
+        "`/var/lib/pinka-kept/backup/`",
     ),
     # Debian's family: a package not listed in purge_deletes is removed, not purged.
-    Kept("config_left", r".", CONFIG_LEFT),
+    Kept(
+        "config_left",
+        r".",
+        CONFIG_LEFT,
+        "The configuration files of the packages pinka installed",
+    ),
     Kept(
         "files",
         r"^/var/lib/pinka(/kept-accounts\.json)?$",
         "uninstall's note of the accounts and groups it keeps with the lab's data, which the "
         "next install takes over",
+        "`/var/lib/pinka/kept-accounts.json`",
     ),
 )
 KEPT_ACCOUNT = (
@@ -263,6 +280,14 @@ VERSION_CHANGE = (
     "a package that existed before pinka, at another version now: uninstall never "
     "downgrades (a distribution update, or a newer version a package pinka installed needed)"
 )
+# The texts with which docs/how-to/uninstall.md lists the differences
+# excused outside KEPT: system_account, kept_account (KEPT_ACCOUNT and
+# KEPT_GROUP) and VERSION_CHANGE. config_left() is KEPT's config_left entry.
+LISTED = {
+    "system_account": "A system account or group",
+    "kept_account": "The accounts and groups that own the data",
+    "version_change": "uninstall never downgrades a package",
+}
 # Accounts and groups whose names are pinka's are never excused as a
 # package's; only uninstall's note of what it kept excuses them (kept_account).
 PINKA_NAME = re.compile(r"^(pinka|researcher)")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 from pinka_test_distros import (
+    aliases,
     checkmode,
     cli,
     harness,
@@ -89,29 +91,223 @@ def test_variants() -> None:
 
 def test_targets_file_is_checked(tmp_path: Path) -> None:
     path = tmp_path / "targets.yml"
-    good = {"id": "x-1", "image": "a/b", "os": {"id": "ubuntu"}, "firewall": "ufw"}
+    good = {
+        "id": "x-1",
+        "image": "a/b",
+        "arches": ["x86_64"],
+        "os": {"id": "ubuntu"},
+        "firewall": "ufw",
+    }
     defaults = {"remote": "images", "cpus": 2, "memory": "4GiB", "disk": "20GiB"}
-    path.write_text(yaml.safe_dump({"schema_version": 1, "defaults": defaults, "targets": [good]}))
+    verified = {"verified_on": "2026-12-03", "source": "https://example.com/images.json"}
+    doc: dict[str, Any] = {
+        "schema_version": 1,
+        "image_aliases": verified,
+        "defaults": defaults,
+        "targets": [good],
+    }
+    path.write_text(yaml.safe_dump(doc))
     loaded = targets.load(path)
     assert loaded.unverified is None
+    assert (loaded.verified_on, loaded.source) == ("2026-12-03", "https://example.com/images.json")
     assert loaded.targets[0].image_ref == "images:a/b"
+    assert loaded.targets[0].arches == ("x86_64",)
     with pytest.raises(targets.TargetError, match="unknown"):
         loaded.select(["nope"])
+    # Unverified: no image_aliases, or a verify note.
+    path.write_text(yaml.safe_dump({k: v for k, v in doc.items() if k != "image_aliases"}))
+    assert "not verified" in str(targets.load(path).unverified)
+    path.write_text(yaml.safe_dump({**doc, "verify": "the aliases are not checked yet"}))
+    assert targets.load(path).unverified == "the aliases are not checked yet"
+    for aliases_bad in (
+        {"verified_on": "2026-12-03"},
+        {"source": "https://example.com/images.json"},
+        {**verified, "verified_on": None},
+        {**verified, "verified_on": "2026-W49-4"},  # a date, but not YYYY-MM-DD
+        {**verified, "verified_on": "20261203"},
+        "2026-12-03",
+    ):
+        path.write_text(yaml.safe_dump({**doc, "image_aliases": aliases_bad}))
+        with pytest.raises(targets.TargetError, match="image_aliases needs"):
+            targets.load(path)
+    # A date YAML reads as a date is refused too: it must be quoted.
+    path.write_text(
+        yaml.safe_dump({**doc, "image_aliases": {}}).replace(
+            "image_aliases: {}",
+            "image_aliases: {verified_on: 2026-12-03, source: https://example.com/i.json}",
+        )
+    )
+    with pytest.raises(targets.TargetError, match="image_aliases needs"):
+        targets.load(path)
+    # No arches is a target with no VM image anywhere.
+    path.write_text(yaml.safe_dump({**doc, "targets": [{**good, "arches": []}]}))
+    assert targets.load(path).targets[0].arches == ()
     for bad in (
         {**good, "firewall": "iptables"},
         {**good, "os": {"id": "gentoo"}},
         {**good, "preexisting": ["lxd"]},
         {**good, "os": {"id": "fedora"}, "preexisting": ["docker"]},
+        {k: v for k, v in good.items() if k != "arches"},
+        {**good, "arches": "x86_64"},
+        {**good, "arches": ["amd64"]},
+        {**good, "arches": ["x86_64", "x86_64"]},
     ):
-        doc = {"schema_version": 1, "defaults": defaults, "targets": [bad]}
-        path.write_text(yaml.safe_dump(doc))
+        path.write_text(yaml.safe_dump({**doc, "targets": [bad]}))
         with pytest.raises(targets.TargetError, match="invalid"):
             targets.load(path)
-    path.write_text(
-        yaml.safe_dump({"schema_version": 1, "defaults": defaults, "targets": [good, good]})
-    )
+    path.write_text(yaml.safe_dump({**doc, "targets": [good, good]}))
     with pytest.raises(targets.TargetError, match="duplicate"):
         targets.load(path)
+
+
+def image_index(products: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """A simplestreams index of the image remote with these products."""
+    return {"format": "products:1.0", "products": products}
+
+
+def product(alias: str, arch: str, *versions: tuple[str, list[str]]) -> dict[str, Any]:
+    """One product: its aliases, its architecture and each version's file types."""
+    return {
+        "aliases": alias,
+        "arch": arch,
+        "versions": {
+            name: {"items": {f"f{n}": {"ftype": f} for n, f in enumerate(ftypes)}}
+            for name, ftypes in versions
+        },
+    }
+
+
+def index_of(file: targets.TargetFile) -> dict[str, Any]:
+    """The index the targets file's arches describe."""
+    products = {}
+    for t in file.targets:
+        for arch in t.arches:
+            vm = ("20261203_00:00", ["incus.tar.xz", aliases.VM_IMAGE])
+            products[f"{t.image}:{arch}"] = product(f"{t.image},other", targets.ARCHES[arch], vm)
+    return image_index(products)
+
+
+def test_the_architectures_with_a_vm_image_under_an_alias() -> None:
+    index = image_index(
+        {
+            "a": product(
+                "debian/13/cloud, debian/trixie/cloud", "amd64", ("1", [aliases.VM_IMAGE])
+            ),
+            "b": product("debian/13/cloud", "arm64", ("1", ["incus.tar.xz", aliases.VM_IMAGE])),
+            # An architecture the harness does not run on.
+            "c": product("debian/13/cloud", "riscv64", ("1", [aliases.VM_IMAGE])),
+            # A container image only: no VM.
+            "d": product("alma/9/cloud", "amd64", ("1", ["squashfs"])),
+            # Only the latest version counts: a release whose VM images the
+            # remote no longer builds counts as having none.
+            "e": product(
+                "leap/15.6/cloud",
+                "amd64",
+                ("20261201_00:00", [aliases.VM_IMAGE]),
+                ("20261202_00:00", ["squashfs"]),
+            ),
+            "f": product("leap/15.6/cloud", "arm64"),
+        }
+    )
+    assert aliases.vm_arches(index, "debian/13/cloud") == {"x86_64", "aarch64"}
+    assert aliases.vm_arches(index, "debian/trixie/cloud") == {"x86_64"}
+    assert aliases.vm_arches(index, "debian/13") == set()  # an alias is matched whole
+    assert aliases.vm_arches(index, "alma/9/cloud") == set()
+    assert aliases.vm_arches(index, "leap/15.6/cloud") == set()
+    assert aliases.vm_arches({}, "debian/13/cloud") == set()
+
+
+def test_each_targets_arches_against_the_index(tmp_path: Path) -> None:
+    file = target_file()
+    index = index_of(file)
+    assert aliases.differences(file, {"images": index}) == []
+    del index["products"]["debian/13/cloud:aarch64"]
+    index["products"]["almalinux/9/cloud:aarch64"] = product(
+        "almalinux/9/cloud", "arm64", ("1", [aliases.VM_IMAGE])
+    )
+    assert aliases.differences(file, {"images": index}) == [
+        "debian-13: images:debian/13/cloud has VM images for x86_64; arches says x86_64, aarch64",
+        "almalinux-9: images:almalinux/9/cloud has VM images for aarch64, x86_64;"
+        " arches says x86_64",
+    ]
+    assert aliases.differences(file, {}) == [
+        f"{t.id}: no index for the remote images" for t in file.targets
+    ]
+
+
+def test_cli_images(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    index = index_of(target_file())
+    saved = tmp_path / "images.json"
+    saved.write_text(json.dumps(index), encoding="utf-8")
+    assert run_cli(["images", "--index", str(saved)]) == 0
+    out = capsys.readouterr().out
+    assert f"recorded as verified on {target_file().verified_on}" in out
+    del index["products"]["ubuntu/24.04/cloud:x86_64"]
+    saved.write_text(json.dumps(index), encoding="utf-8")
+    assert run_cli(["images", "--index", str(saved)]) == 1
+    out = capsys.readouterr().out
+    assert "ubuntu-24.04: images:ubuntu/24.04/cloud has VM images for aarch64;" in out
+    assert "update arches in tests/distros/targets.yml" in out
+    for bad in (
+        "[]",
+        "not json",
+        "{}",
+        '{"products": []}',
+        '{"products": {"p": []}}',
+        '{"products": {"p": {"versions": []}}}',
+        '{"products": {"p": {"versions": {"1": {"items": []}}}}}',
+        '{"products": {"p": {"versions": {"1": {"items": {"f": "disk-kvm.img"}}}}}}',
+    ):
+        saved.write_text(bad, encoding="utf-8")
+        assert run_cli(["images", "--index", str(saved)]) == 2, bad
+        assert "the image index cannot be read" in capsys.readouterr().err
+
+
+def kept_section() -> str:
+    """What docs/how-to/uninstall.md lists as kept, its whitespace folded."""
+    page = (INFRA / "docs" / "how-to" / "uninstall.md").read_text(encoding="utf-8")
+    start = page.index("Uninstall keeps everything the record lists as there before pinka")
+    end = page.index("While packages are removed", start)
+    return " ".join(page[start:end].split())
+
+
+def unlisted(kept: Sequence[snapshot.Kept], listed: dict[str, str], section: str) -> list[str]:
+    """What the kept section of the page does not list."""
+    spans = re.findall(r"`([^`]+)`", section)
+    out = [name for name, text in listed.items() if text not in section]
+    for entry in kept:
+        path = re.fullmatch(r"`([^`]+)`", entry.listed)
+        # A file's listed text is a code span with a path the pattern
+        # matches; the page's placeholders stand for a name.
+        shown = entry.section != "files" or bool(
+            path and path[1] in spans and re.search(entry.pattern, re.sub(r"<[^>]+>", "x", path[1]))
+        )
+        if entry.listed not in section or not shown:
+            out.append(entry.pattern)
+    return out
+
+
+def test_the_uninstall_page_lists_everything_the_snapshot_comparison_keeps() -> None:
+    # Every difference the uninstall lane excuses is one the page tells the
+    # operator about; a new entry in KEPT needs its row first.
+    section = kept_section()
+    assert unlisted(snapshot.KEPT, snapshot.LISTED, section) == []
+    assert set(snapshot.LISTED) == {"system_account", "kept_account", "version_change"}
+    # The check fails on an entry the page does not list, on a listed text
+    # that is not the entry's path, and on a missing exception.
+    new = snapshot.Kept("files", r"^/opt/pinka(/|$)", "a test", "`/opt/pinka`")
+    elsewhere = snapshot.Kept("files", r"^/opt/pinka(/|$)", "a test", "`/srv/pinka/backups/`")
+    words = snapshot.Kept("files", r"^/opt/pinka(/|$)", "a test", "The logs")
+    for entry in (new, elsewhere, words):
+        assert unlisted([*snapshot.KEPT, entry], snapshot.LISTED, section) == [entry.pattern]
+    missing = {**snapshot.LISTED, "other": "an exception the page does not name"}
+    assert unlisted(snapshot.KEPT, missing, section) == ["other"]
+    # Each entry has a text of its own, so no two share one row.
+    texts = [k.listed for k in snapshot.KEPT] + list(snapshot.LISTED.values())
+    assert len(set(texts)) == len(texts)
+    # No kept file pattern excuses what uninstall removes.
+    for gone in ("/etc/pinka", "/opt/pinka", "/var/lib/pinka/install-record.json", "/srv"):
+        assert not any(k.matches("files", gone) for k in snapshot.KEPT), gone
 
 
 def test_answers_template() -> None:
@@ -472,6 +668,9 @@ def make_test(
     keep: str = "failed",
     keep_running: bool = False,
     reachable: Any = owner_ports,
+    *,
+    tier: str = "supported",
+    arch: str = "x86_64",
     **behaviour: Any,
 ) -> tuple[harness.Test, FakeIncus]:
     fake = FakeIncus(tmp_path, **behaviour)
@@ -497,9 +696,10 @@ def make_test(
         now=lambda: next(times),
         token=lambda: "abcdef",
         reachable=reachable,
+        arch=arch,
     )
     target = next(t for t in target_file().targets if t.id == target_id)
-    return harness.Test(target, incus, settings), fake
+    return harness.Test(target, incus, settings, tier), fake
 
 
 def test_the_vm_bootstraps_from_the_release_package(tmp_path: Path) -> None:
@@ -530,6 +730,9 @@ def test_a_passing_test(tmp_path: Path) -> None:
         "target": "debian-13",
         "image": "images:debian/13/cloud",
         "image_fingerprint": "f" * 64,
+        "arch": "x86_64",
+        "tier": "supported",
+        "accept_experimental": False,
         "tested_on": "2026-01-01",
         "commit": "0" * 40,
         "stages": dict.fromkeys(harness.STAGES, "passed"),
@@ -573,6 +776,33 @@ def test_a_passing_test(tmp_path: Path) -> None:
     assert names == [("exec", "--project"), ("delete", "--project")]
     assert not test.kept
     assert (tmp_path / "out" / "debian-13" / "host-profile.json").exists()
+
+
+def test_an_experimental_target_consents_in_every_bootstrap(tmp_path: Path) -> None:
+    # On an aarch64 host the harness consents for the operator who passed
+    # --accept-experimental: every bootstrap gets it (uninstall takes none),
+    # and the record says so.
+    test, fake = make_test(tmp_path, "debian-13", tier="experimental", arch="aarch64")
+    record = test.run()
+    assert record["stages"] == dict.fromkeys(harness.STAGES, "passed")
+    assert (record["arch"], record["tier"], record["accept_experimental"]) == (
+        "aarch64",
+        "experimental",
+        True,
+    )
+    scripts = fake.scripts()
+    runs = [s for s in scripts if "bootstrap.sh" in s and "--uninstall" not in s]
+    assert len(runs) == 6
+    assert all(r.endswith(" --accept-experimental") for r in runs)
+    uninstalls = [s for s in scripts if "bootstrap.sh --uninstall" in s]
+    assert len(uninstalls) == 2
+    assert not any("--accept-experimental" in s for s in uninstalls)
+
+
+def test_a_supported_target_does_not_consent(tmp_path: Path) -> None:
+    test, fake = make_test(tmp_path, "debian-13")
+    test.run()
+    assert not any("--accept-experimental" in s for s in fake.scripts())
 
 
 def test_the_reference_platform_stages(tmp_path: Path) -> None:
@@ -1322,6 +1552,13 @@ def test_results_file(tmp_path: Path) -> None:
     # By date, also in a file whose order a merge changed; of runs on the same
     # day, the one written last.
     assert results.latest([loaded[2], loaded[0]])["b"] is loaded[2]
+    # Runs on aarch64 (experimental) are kept but do not count; a record
+    # without arch ran on x86_64.
+    arm = {**record("b", passed, "2026-03-01"), "arch": "aarch64"}
+    assert results.latest([*loaded, arm])["b"] is loaded[2]
+    assert results.latest([*loaded, arm], arch="aarch64") == {"b": arm}
+    x86 = {**record("b", passed, "2026-03-01"), "arch": "x86_64"}
+    assert results.latest([*loaded, arm, x86])["b"] is x86
     same_day = record("b", passed, "2026-02-01")
     assert results.latest([*loaded, same_day])["b"] is same_day
     assert results.latest([same_day, loaded[2]])["b"] is loaded[2]
@@ -1334,14 +1571,114 @@ def run_cli(argv: list[str], runner: Callable[..., Result] | None = None) -> int
     return cli.main(argv, run=runner or (lambda argv, timeout=None: Result(tuple(argv), 1, "", "")))
 
 
-def test_cli_refusals(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_refusals(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     monkeypatch.delenv(cli.AUTHKEY_ENV, raising=False)
+    monkeypatch.setattr(cli, "host_arch", lambda: "x86_64")
     assert run_cli(["run", "--target", "debian-13"]) == 2
-    assert "VM image aliases" in capsys.readouterr().err
-    assert run_cli(["run", "--target", "debian-13", "--accept-unverified-images"]) == 2
     assert cli.AUTHKEY_ENV in capsys.readouterr().err
     assert run_cli(["run", "--target", "nope"]) == 2
     assert "unknown target" in capsys.readouterr().err
+    # Without image_aliases (or with a verify note) the aliases are unverified.
+    doc = yaml.safe_load(cli.TARGETS.read_text(encoding="utf-8"))
+    del doc["image_aliases"]
+    unverified = tmp_path / "targets.yml"
+    unverified.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    monkeypatch.setattr(cli, "TARGETS", unverified)
+    assert run_cli(["run", "--target", "debian-13"]) == 2
+    assert "VM image aliases are not verified" in capsys.readouterr().err
+    assert run_cli(["run", "--target", "debian-13", "--accept-unverified-images"]) == 2
+    assert cli.AUTHKEY_ENV in capsys.readouterr().err
+
+
+def test_the_targets_file_has_verified_aliases_and_no_verify_note() -> None:
+    # The harness runs without --accept-unverified-images.
+    file = target_file()
+    assert file.unverified is None
+    assert file.verified_on and file.source == aliases.INDEX["images"]
+    doc = yaml.safe_load((INFRA / "tests" / "distros" / "targets.yml").read_text())
+    assert "verify" not in doc
+    assert "TODO" + "(verify)" not in (INFRA / "tests" / "distros" / "targets.yml").read_text()
+
+
+@pytest.mark.parametrize(("arch", "tier"), [("x86_64", "supported"), ("aarch64", "experimental")])
+def test_a_targets_tier_on_the_vm_host(arch: str, tier: str) -> None:
+    debian = next(t for t in target_file().targets if t.id == "debian-13")
+    assert cli.tier(debian, arch) == tier
+
+
+def test_cli_refuses_an_experimental_target_without_consent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(cli.AUTHKEY_ENV, raising=False)
+    monkeypatch.setattr(cli, "host_arch", lambda: "aarch64")
+    assert run_cli(["run", "--target", "debian-13"]) == 2
+    err = capsys.readouterr().err
+    assert "on this aarch64 host, the experimental tier holds: debian-13;" in err
+    assert "--accept-experimental" in err
+    # With the consent the run goes on to its next check.
+    assert run_cli(["run", "--target", "debian-13", "--accept-experimental"]) == 2
+    assert cli.AUTHKEY_ENV in capsys.readouterr().err
+
+
+def test_cli_runs_an_experimental_target_with_consent_and_records_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pinka_lockcheck import bundle  # noqa: PLC0415 - the package builder
+
+    seen: list[tuple[str, str, str]] = []
+
+    class Test:
+        def __init__(self, target: Any, incus: Any, settings: Any, tier: str) -> None:
+            self.target, self.settings, self.tier, self.kept = target, settings, tier, False
+
+        def run(self) -> dict[str, Any]:
+            seen.append((self.target.id, self.tier, self.settings.arch))
+            return {
+                "target": self.target.id,
+                "arch": self.settings.arch,
+                "tier": self.tier,
+                "accept_experimental": self.tier == "experimental",
+                "tested_on": "2026-12-03",
+                "stages": dict.fromkeys(harness.STAGES, "passed"),
+            }
+
+    monkeypatch.setenv(cli.AUTHKEY_ENV, AUTHKEY)
+    monkeypatch.setattr(cli, "host_arch", lambda: "aarch64")
+    monkeypatch.setattr(cli, "lab_running", lambda run: False)
+    monkeypatch.setattr(cli, "repo_archive", lambda directory: directory / "pinka.tar")
+    monkeypatch.setattr(bundle, "build", lambda *_a, **_k: tmp_path / "package.tar.gz")
+    monkeypatch.setattr(bundle, "check_package", lambda _package: [])
+    monkeypatch.setattr(harness, "Test", Test)
+    recorded: list[dict[str, Any]] = []
+    monkeypatch.setattr(results, "update", lambda _path, records: recorded.extend(records))
+    monkeypatch.setattr(Incus, "ensure_project", lambda self: None)
+    argv = ["run", "--target", "debian-13", "--target", "almalinux-9", "--accept-experimental"]
+    argv += ["--out", str(tmp_path / "out")]
+    # almalinux-9 has no VM image for aarch64: not run, so the run did not pass.
+    assert run_cli(argv) == 1
+    out = capsys.readouterr().out
+    assert seen == [("debian-13", "experimental", "aarch64")]
+    assert "== almalinux-9: not run: the remote has no VM image of" in out
+    assert "for aarch64 (arches, verified on " in out
+    assert [r["target"] for r in recorded] == ["debian-13"]
+    # On an x86_64 host the same consent leaves a supported target supported.
+    seen.clear()
+    monkeypatch.setattr(cli, "host_arch", lambda: "x86_64")
+    argv = ["run", "--target", "debian-13", "--accept-experimental", "--out", str(tmp_path / "o")]
+    assert run_cli(argv) == 0
+    assert seen == [("debian-13", "supported", "x86_64")]
+
+
+def test_cli_with_only_imageless_targets_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv(cli.AUTHKEY_ENV, raising=False)
+    monkeypatch.setattr(cli, "host_arch", lambda: "x86_64")
+    assert run_cli(["run", "--target", "opensuse-leap-15.6"]) == 1
+    out = capsys.readouterr().out
+    assert "opensuse-leap-15.6: not run: the remote has no VM image" in out
 
 
 def test_cli_list(capsys: pytest.CaptureFixture[str]) -> None:
@@ -1360,10 +1697,17 @@ def test_cli_list_shows_each_targets_latest_run(
     results.update(path, [record("debian-13", passed, "2026-11-01")])
     results.update(path, [record("debian-13", {**passed, "smoke": "failed"}, "2026-11-03")])
     results.update(path, [record("debian-13", passed, "2026-11-02")])
+    # A later aarch64 run shows only on an aarch64 host.
+    results.update(path, [{**record("debian-13", passed, "2026-11-04"), "arch": "aarch64"}])
     monkeypatch.setattr(cli, "RESULTS", path)
+    monkeypatch.setattr(cli, "host_arch", lambda: "x86_64")
     assert run_cli(["list"]) == 0
     (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("debian-13 ")]
     assert line.endswith("failed: smoke (2026-11-03)"), line
+    monkeypatch.setattr(cli, "host_arch", lambda: "aarch64")
+    assert run_cli(["list"]) == 0
+    (line,) = [x for x in capsys.readouterr().out.splitlines() if x.startswith("debian-13 ")]
+    assert line.endswith("passed (2026-11-04)"), line
 
 
 def test_lab_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -1668,13 +2012,16 @@ def test_cli_refuses_without_a_release_package(
 
     monkeypatch.setenv(cli.AUTHKEY_ENV, AUTHKEY)
     monkeypatch.setattr(cli, "lab_running", lambda run: False)
+    monkeypatch.setattr(cli, "host_arch", lambda: "x86_64")
     monkeypatch.setattr(bundle, "build", refused)
-    argv = ["run", "--target", "debian-13", "--accept-unverified-images"]
+    argv = ["run", "--target", "debian-13"]
     assert run_cli(argv) == 2
     assert "refused: the release package of HEAD: ansible.posix 2.2.2" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("target", ["test-distros", "check-mode", "check-mode-extended"])
+@pytest.mark.parametrize(
+    "target", ["test-distros", "test-distros-images", "check-mode", "check-mode-extended"]
+)
 def test_every_make_target_finds_the_packages_the_cli_imports(target: str) -> None:
     # The CI of e525a1e: check-mode's PYTHONPATH lacked tools/lockcheck, which
     # the CLI imports. Each target's own command line must import it.

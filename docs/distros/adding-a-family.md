@@ -65,8 +65,9 @@ step and, for a fixed release, version pins.
    run `make generate` again.
 
 8. **Distribution tests.** Add a target per release to
-   `tests/distros/targets.yml` (image alias, `os` fields, firewall backend)
-   and run it with `make test-distros`; when it passes, move the rows to
+   `tests/distros/targets.yml` (image alias, `arches`, `os` fields, firewall
+   backend), check its `arches` with `make test-distros-images` (update
+   `image_aliases` when they change), and run it with `make test-distros`; when it passes, move the rows to
    `tested` in the matrix and commit `tests/distros/results.yml`. Add a
    pinned base image of the family to `containers.ci_images` in
    `versions.lock.yml` and an `image:` entry to the `check-mode` job of

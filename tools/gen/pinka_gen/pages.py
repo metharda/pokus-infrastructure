@@ -326,7 +326,8 @@ def test_results_section(root: Path) -> str:
         "resumed, a second deployment that must change nothing, the replacement by a renamed "
         "copy, and a backup and restore. Last, it uninstalls the lab: after a reboot, the host "
         "must equal its snapshot from before the install, apart from what uninstall keeps on "
-        "purpose. A result counts for "
+        "purpose. Only runs on x86_64 VM hosts count here; runs on aarch64, an experimental "
+        "architecture, are kept but not counted. A result counts for "
         f"{test_results.VALID_DAYS} days after its test date (*Valid until*); a target whose "
         "last result failed or has expired counts as untested.\n\n",
     ]

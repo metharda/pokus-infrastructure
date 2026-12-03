@@ -61,13 +61,14 @@ provisioning play with the reference platform enabled.
     <!-- qa:skip reason="launches VMs and joins a tailnet" -->
     ```bash
     export PINKA_TEST_TAILSCALE_AUTHKEY=<auth-key>
-    make test-distros TEST_DISTROS_ARGS="--target debian-13 --accept-unverified-images"
+    make test-distros TEST_DISTROS_ARGS="--target debian-13"
     ```
 
-    `<auth-key>` is the ephemeral key of the test tailnet. While the image
-    aliases in `tests/distros/targets.yml` carry an unverified marker, the
-    harness runs only with `--accept-unverified-images`. A full run takes
-    two to three hours per target. Each VM is deleted when its test passes and
+    `<auth-key>` is the ephemeral key of the test tailnet. A full run takes
+    two to three hours per target. A target runs only on the VM host
+    architectures its `arches` names ([The image aliases](#the-image-aliases));
+    any other selected target is reported as not run, and the run does not
+    pass. Each VM is deleted when its test passes and
     kept for inspection when it fails (`--keep never|failed|always`); a kept
     VM is stopped, so that the next target's VM is the only one running
     (`incus start` it to inspect it, or pass `--keep-running`); logs,
@@ -80,6 +81,44 @@ provisioning play with the reference platform enabled.
     ```bash
     PYTHONPATH=tools/test-distros:tools/platform:tools/lockcheck:preflight .venv/bin/python -m pinka_test_distros list
     ```
+
+## The image aliases
+
+Each target names its image by an alias of the `images` remote
+(`images.linuxcontainers.org`), and its `arches` the VM host architectures
+for which the remote has a VM image under that alias. `image_aliases` at the
+top of `tests/distros/targets.yml` records when and where they were
+verified. Check them against the remote's index again before a run:
+
+<!-- qa:skip reason="reads the image remote's index over the network" -->
+```bash
+make test-distros-images
+```
+
+It lists every target whose `arches` differ from the index and fails; then
+update `arches` and `image_aliases` to what the index has now. A release the
+remote no longer publishes has `arches: []` and is never run. Without
+`image_aliases`, or with a `verify` note, the harness runs only with
+`--accept-unverified-images`.
+
+## Run on an aarch64 host
+
+aarch64 is an experimental architecture in the support matrix, so on an
+aarch64 VM host every target is on the experimental tier, and bootstrap
+stops without the operator's consent. The harness refuses such a run unless
+you consent for those targets:
+
+<!-- qa:skip reason="launches VMs and joins a tailnet" -->
+```bash
+make test-distros TEST_DISTROS_ARGS="--target debian-13 --accept-experimental"
+```
+
+Every bootstrap of those targets then runs with `--accept-experimental`
+(the uninstall takes none), and their results record the architecture, the tier and the consent
+(`arch`, `tier`, `accept_experimental`). Only x86_64 runs count for the
+support matrix and the *Last test results* table; aarch64 runs are kept in
+`tests/distros/results.yml` but not counted. The remote has aarch64 VM
+images only for some releases (`arches`); the others are not run.
 
 ## The access stage
 
@@ -128,8 +167,12 @@ Every target runs the uninstall lane around the rest of its test:
   and groups uninstall kept with the data and noted in
   `/var/lib/pinka/kept-accounts.json` (with the noted UID or GID, an account
   with the lock's shell), that note and `/var/lib/pinka`, which holds it,
-  system accounts and groups that packages created, and newer versions of
-  packages that were there before (uninstall never downgrades).
+  what uninstall copied to `/var/lib/pinka-kept`, on Debian's family the
+  configuration files of packages removed without purging, system accounts
+  and groups that packages created, and newer versions of packages that
+  were there before (uninstall never downgrades); each is listed in
+  [How to uninstall pinka](uninstall.md), and the harness's tests keep the
+  two in step.
   `uninstall-differences.txt` lists every difference, each kept one with
   its reason; any other fails the stage.
   Before the snapshot, every noted account must be locked (its password
@@ -180,8 +223,10 @@ expectations come from the profile flags in `contract/profiles.yml`
 
 1. The harness adds the result of every target it ran to
    `tests/distros/results.yml`, after the earlier runs (no run is replaced):
-   the date, the tested commit, the image fingerprint it used and the result
-   of every stage. The latest run of each target counts. Regenerate the
+   the date, the tested commit, the image fingerprint it used, the VM
+   host's architecture, the target's tier there and whether the harness
+   consented to it, and the result of every stage. The latest x86_64 run of
+   each target counts. Regenerate the
    support matrix:
 
     <!-- qa:run env=E0 -->

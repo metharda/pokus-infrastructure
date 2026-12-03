@@ -2,6 +2,7 @@
 #
 # Every run of every target of tests/distros/targets.yml, oldest first; commit
 # it after a run. docs/support-matrix.md and the support matrix's pending
-# verification are generated from the latest run of each target (make generate).
+# verification are generated from the latest x86_64 run of each target (make
+# generate); aarch64 runs are kept but not counted.
 schema_version: 1
 results: []

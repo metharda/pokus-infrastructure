@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,8 @@ import yaml
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,40}\Z")
 FIREWALLS = ("nftables", "firewalld", "ufw")
+# The VM hosts' architectures (``platform.machine()``) and Incus's names for them.
+ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 # What the uninstall lane's variant installs before pinka (Debian family only).
 PREEXISTING = ("docker", "tailscale")
 # Family of an os-release ID, for the harness's own package commands.
@@ -50,6 +53,8 @@ class Target:
         preexisting: Components the harness installs before bootstrap (the
             uninstall lane's variant): ``docker``,
             ``tailscale``.
+        arches: The VM hosts' architectures for which the remote has a VM image
+            under the alias, as last verified (``image_aliases``).
     """
 
     id: str
@@ -63,6 +68,7 @@ class Target:
     memory: str
     disk: str
     preexisting: tuple[str, ...] = ()
+    arches: tuple[str, ...] = ()
 
     @property
     def image_ref(self) -> str:
@@ -86,11 +92,16 @@ class TargetFile:
 
     Attributes:
         targets: Every target, in file order.
-        unverified: The ``verify`` note while the image aliases are unverified.
+        unverified: Why the image aliases count as unverified (a ``verify`` note,
+            or no ``image_aliases``), or None.
+        verified_on: The date the aliases and their architectures were verified.
+        source: Where they were verified.
     """
 
     targets: tuple[Target, ...]
     unverified: str | None
+    verified_on: str | None = None
+    source: str | None = None
 
     def select(self, ids: list[str]) -> list[Target]:
         """Targets by id, or all of them for an empty list.
@@ -126,6 +137,7 @@ def _target(entry: dict[str, Any], defaults: dict[str, Any]) -> Target:
         memory=str(merged.get("memory", "")),
         disk=str(merged.get("disk", "")),
         preexisting=tuple(str(c) for c in merged.get("preexisting") or ()),
+        arches=tuple(str(a) for a in merged.get("arches") or ()),
     )
     problems = []
     if not ID_RE.match(target.id):
@@ -144,9 +156,26 @@ def _target(entry: dict[str, Any], defaults: dict[str, Any]) -> Target:
         target.preexisting and target.family != "debian"
     ):
         problems.append("preexisting")
+    arches = merged.get("arches")
+    if (
+        not isinstance(arches, list)
+        or not set(target.arches) <= set(ARCHES)
+        or len(set(target.arches)) != len(target.arches)
+    ):
+        problems.append("arches")
     if problems:
         raise TargetError(f"target {target.id or '?'}: invalid {', '.join(problems)}")
     return target
+
+
+def _iso_date(value: object) -> bool:
+    """Whether a value is a date written as a string, ``YYYY-MM-DD``."""
+    if not isinstance(value, str):
+        return False
+    try:
+        return dt.date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 def load(path: Path) -> TargetFile:
@@ -169,5 +198,19 @@ def load(path: Path) -> TargetFile:
     ids = [t.id for t in targets]
     if len(ids) != len(set(ids)):
         raise TargetError(f"{path}: duplicate target ids")
+    present = "image_aliases" in data
+    verified = data.get("image_aliases")
+    on = source = None
+    if present:
+        if isinstance(verified, dict):
+            on, source = verified.get("verified_on"), verified.get("source")
+        if not _iso_date(on) or not isinstance(source, str) or not source:
+            raise TargetError(f"{path}: image_aliases needs verified_on (a quoted date) and source")
     verify = data.get("verify")
-    return TargetFile(targets, str(verify) if verify else None)
+    if verify:
+        unverified: str | None = str(verify)
+    elif not present:
+        unverified = "the VM image aliases are not verified (no image_aliases)"
+    else:
+        unverified = None
+    return TargetFile(targets, unverified, on, source)

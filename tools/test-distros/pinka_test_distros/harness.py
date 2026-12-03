@@ -292,6 +292,7 @@ class Settings:
         token: Short random suffix of VM names.
         reachable: Whether the harness host opens a TCP connection to an
             address and port of a VM.
+        arch: The VM host's architecture (``platform.machine()``), the VMs' too.
     """
 
     repo_tar: Path
@@ -306,6 +307,7 @@ class Settings:
     now: Callable[[], dt.datetime] = field(default=lambda: dt.datetime.now(dt.UTC))
     token: Callable[[], str] = field(default=lambda: secrets.token_hex(3))
     reachable: Callable[[str, int], bool] = field(default=tcp_reachable)
+    arch: str = "x86_64"
 
 
 def changed_tasks(log: str) -> int | None:
@@ -343,15 +345,20 @@ def render_answers(template: Path, machine: str, changes: Mapping[str, Any] | No
 class Test:
     """One target's test."""
 
-    def __init__(self, target: Target, incus: Incus, settings: Settings) -> None:
+    def __init__(
+        self, target: Target, incus: Incus, settings: Settings, tier: str = "supported"
+    ) -> None:
         """Prepare a test.
 
         Args:
             target: The target.
             incus: Incus client.
             settings: Shared settings.
+            tier: The target's tier on this VM host; on ``experimental`` every
+                bootstrap gets ``--accept-experimental`` (the operator consented).
         """
         self.target = target
+        self.tier = tier
         self.incus = incus
         self.settings = settings
         self.name = f"{target.vm_name_stem}-{settings.token()}"
@@ -599,6 +606,7 @@ class Test:
             f"set -a; . {GUEST_SECRETS}; set +a; cd {GUEST_INFRA} && "
             f"./bootstrap/bootstrap.sh --non-interactive --vault-password-file {GUEST_VAULT_PASS} "
             + options
+            + (" --accept-experimental" if self.consents else "")
         )
         result = self._sh(stage, script, timeout=BOOTSTRAP_TIMEOUT)
         state_file = self.dir / f"{stage}-state.json"
@@ -615,6 +623,11 @@ class Test:
                 f" in stage {state.get('stage')}"
             )
         return result.returncode
+
+    @property
+    def consents(self) -> bool:
+        """Whether this test consents to an experimental tier (only on one)."""
+        return self.tier == "experimental"
 
     def bootstrap(self) -> None:
         """First bootstrap from the answers; the host profile must show the variant."""
@@ -1073,6 +1086,9 @@ class Test:
             "target": self.target.id,
             "image": self.target.image_ref,
             "image_fingerprint": self.fingerprint or None,
+            "arch": self.settings.arch,
+            "tier": self.tier,
+            "accept_experimental": self.consents,
             "tested_on": started.strftime("%Y-%m-%d"),
             "commit": self.settings.commit,
             "stages": stages,
