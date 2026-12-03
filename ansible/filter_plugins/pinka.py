@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import posixpath
 import re
 import secrets
 import urllib.parse
@@ -1438,6 +1439,24 @@ def listener_rules(
     return rules
 
 
+def parents(path: str) -> list[str]:
+    """The directories above an absolute path, top down, ``/`` and the path itself left out.
+
+    Args:
+        path: An absolute path; it is normalized first (``//``, ``.``, ``..``, a trailing ``/``).
+
+    Returns:
+        For ``/srv/data/pinka``: ``["/srv", "/srv/data"]``.
+
+    Raises:
+        PinkaFilterError: The path is not absolute.
+    """
+    if not str(path).startswith("/"):
+        raise PinkaFilterError(f"not an absolute path: {path!r}")
+    parts = [p for p in posixpath.normpath(str(path)).split("/") if p]
+    return ["/" + "/".join(parts[:i]) for i in range(1, len(parts))]
+
+
 def install_path(access: Mapping[str, Any], closed: Sequence[str]) -> dict[str, Any] | None:
     """The access path of the install, while it is pinka's to keep.
 
@@ -1675,4 +1694,5 @@ class FilterModule:
             "pinka_install_path": install_path,
             "pinka_tailnet_logins": tailnet_logins,
             "pinka_tailnet_peers": tailnet_peers,
+            "pinka_parents": parents,
         }

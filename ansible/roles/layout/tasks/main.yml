@@ -14,6 +14,40 @@
   loop_control:
     label: "{{ item.path }}"
 
+# The lab root's parents that do not exist yet are created root's alone
+# (root:root 0755), from the top down; those that exist are left as they are.
+# They are the parents of the path the lab root's path leads to, its symbolic
+# links followed, the lab root's own included, which "Create the research
+# space" follows. Left to that task, they would take the lab root's group and
+# mode, and the lab root's check refuses a directory on the way that is not
+# root's alone.
+- name: Find where the lab root's path leads
+  ansible.builtin.command:
+    argv: [realpath, --canonicalize-missing, --, "{{ pinka_root }}"]
+  register: layout_root_real
+  changed_when: false
+  check_mode: false
+
+- name: Find the lab root's parents that do not exist
+  ansible.builtin.stat:
+    path: "{{ item }}"
+    follow: false
+    get_checksum: false
+  loop: "{{ layout_root_real.stdout | pinka_parents }}"
+  register: layout_root_parents
+
+- name: Create the lab root's missing parents
+  ansible.builtin.file:
+    path: "{{ item.item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ layout_root_parents.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when: not item.stat.exists
+
 - name: Create the research space
   ansible.builtin.file:
     path: "{{ (pinka_root ~ '/' ~ item.path) | regex_replace('/$', '') }}"

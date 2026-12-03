@@ -70,15 +70,17 @@
 
 # Before anything changes, and with no override (--refresh-profile included):
 # the lab root this run would use is the one the install record and the marker
-# inside it identify (preflight's lab_root), and no lab an uninstall kept
-# (kept_lab); otherwise the play stops naming the path and what differs.
+# inside it identify, and before one is recorded every directory on the way
+# that exists is root's alone and every link root's (preflight's lab_root); and
+# no lab an uninstall kept (kept_lab). Otherwise the play stops naming the path
+# and each problem.
 - name: Find the fresh profile's lab root conflicts
   ansible.builtin.set_fact:
     preflight_gate_lab_root: >-
       {{ (preflight_gate_fresh.content | b64decode | from_json).conflicts | default([])
          | selectattr('id', 'in', ['lab_root', 'kept_lab']) | list }}
 
-- name: Stop when the lab root is not the one pinka recorded
+- name: Stop when the lab root is refused
   ansible.builtin.include_role:
     name: bootstrap_signal
   vars:

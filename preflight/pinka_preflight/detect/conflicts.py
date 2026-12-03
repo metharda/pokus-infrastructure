@@ -240,6 +240,15 @@ def detect_conflicts(
 LAB_ROOT_MARKER = ".pinka-lab-root"
 LAB_ROOT_MARKER_MAX = 4096  # bytes: a longer file is no marker pinka wrote
 LAB_ROOT_MOUNTINFO = "/proc/self/mountinfo"
+# What to do about a directory or link on the way that is not root's alone (the remediations).
+LAB_ROOT_OWNERSHIP_ADVICE = (
+    "give each directory or link on the way that a problem names to root (chown -h root) and "
+    "take group's and others' write access from each such directory (chmod go-w), but only "
+    "where no other account needs to write (never /tmp or another account's home: a lab root "
+    "cannot stay below one), and only once you have checked what each such directory holds and "
+    "where each such link leads, since another account could have changed them (or remove such "
+    "a link and make it again as root)"
+)
 LAB_ROOT_ID = re.compile(r"[0-9a-f]{32}")
 LAB_ROOT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
@@ -325,30 +334,58 @@ def lab_root_holding_mount(mounts: Sequence[Mapping[str, str]], real: str) -> di
 
 
 def lab_root_link_problems(
-    path: str, look: Callable[[str], Mapping[str, object] | None], max_links: int = 40
+    path: str,
+    look: Callable[[str], Mapping[str, object] | None],
+    max_links: int = 40,
+    creating: bool = False,
 ) -> list[str]:
-    """Which symbolic links on the way to ``path`` are not safe (empty: none, or all safe).
+    """Which directories and symbolic links on the way to ``path`` are not safe (empty: none).
 
-    The path is followed as a lookup follows it, links in link targets included. Each link and
-    each directory that holds one must be root's, and the directory writable by neither group nor
-    others: otherwise another account could point the lab root elsewhere.
+    The path is followed as a lookup follows it, links in link targets included. Every directory
+    the lookup passes through, on the way to the lab root and to every link's target, must be
+    root's and writable by neither group nor others, and every link root's: otherwise another
+    account could put another directory or link in the lab root's place. A directory on the way
+    that does not exist or cannot be looked at is named too, and the walk ends there. The last
+    part is not judged: it is the lab root (the identity check names it when it is gone).
 
     Args:
         path: The configured lab root (``lab_root_path``).
         look: A path's ``link`` (its target, or None for no link), ``root`` (root's) and ``mode``
             (permission bits), not following a link; None when it does not exist.
         max_links: Links followed at most (a loop ends there).
+        creating: The lab root may still be created (preflight without a recorded identity, and
+            the install record module's check mode): a part on the way that ``look`` gives None
+            for (it does not exist, cannot be looked at, or is a link's missing target) ends the
+            walk without a problem, unless a ``..`` follows it: a lookup cannot pass a directory
+            that does not exist, while the layout role, which creates the missing ones, would
+            fold the ``..`` and create another one. The recording judges the rest once the
+            layout role has run.
 
     Returns:
-        Each unsafe link or directory, named.
+        Each unsafe directory or link, named.
     """
     problems: list[str] = []
     rest = [p for p in path.split("/") if p not in ("", ".")]
     done, links = "/", 0
     while rest:
+        holder = look(done)
+        mode = (holder or {}).get("mode")
+        if not (holder or {}).get("root") or not isinstance(mode, int) or mode & 0o022:
+            problems.append(
+                f"{done}, on the way to {path}, is not root's alone (root's and writable by "
+                "neither group nor others)"
+            )
         here = lab_root_path(posixpath.join(done, rest.pop(0)))
         info = look(here)
-        target = info.get("link") if info else None
+        if info is None:
+            # A directory on the way, not the last part; one still to be created only when no
+            # ".." follows it.
+            if rest and (not creating or ".." in rest):
+                problems.append(
+                    f"{here}, on the way to {path}, does not exist or cannot be looked at"
+                )
+            break
+        target = info.get("link")
         if not isinstance(target, str):
             done = here
             continue
@@ -356,15 +393,8 @@ def lab_root_link_problems(
         if links > max_links:
             problems.append(f"more than {max_links} symbolic links lead to {path}")
             break
-        if not (info or {}).get("root"):
+        if not info.get("root"):
             problems.append(f"the symbolic link {here} is not root's")
-        holder = look(done)
-        mode = (holder or {}).get("mode")
-        if not (holder or {}).get("root") or not isinstance(mode, int) or mode & 0o022:
-            problems.append(
-                f"{done}, which holds the symbolic link {here}, is not root's alone (root's and "
-                "writable by neither group nor others)"
-            )
         rest = [p for p in target.split("/") if p not in ("", ".")] + rest
         if target.startswith("/"):
             done = "/"
@@ -654,9 +684,13 @@ def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
 
     With an install record that names the lab root's identity (``lab_root``), the research
     space must be that lab root: the same path, its symbolic links leading where they led, a
-    mount point exactly when it was one, and the marker pinka wrote inside it. Without a record,
-    a marker at the research space is a lab an uninstall kept (``kept_lab``), unless the
-    kept-accounts note already named it. With neither, nothing is checked (a fresh install).
+    mount point exactly when it was one, and the marker pinka wrote inside it. Without a recorded
+    identity (a first install, or the first run of one made before lab roots were recorded), the
+    directories and links on the way that exist already must be root's alone, as on every later
+    run, so a lab root another account could change is refused before anything on the host
+    changes; a directory on the way that does not exist yet is no problem (the layout role creates
+    it root's alone). And without a record, a marker at the research space is a lab an uninstall
+    kept (``kept_lab``), unless the kept-accounts note already named it.
 
     Args:
         fs: Filesystem view.
@@ -664,7 +698,7 @@ def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
         kept_found: Whether ``kept_lab`` already reported a kept lab there.
 
     Returns:
-        A ``lab_root`` or ``kept_lab`` conflict (needs action), or nothing.
+        A ``lab_root`` conflict, a ``kept_lab`` one, both, or nothing (each needs action).
     """
     if not srv_path.startswith("/"):
         return []
@@ -680,9 +714,7 @@ def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
         if not isinstance(record, dict):
             record = {"lab_root": "damaged"}
     marker = _marker(fs, real)
-    if isinstance(record, dict):
-        if record.get("lab_root") is None:
-            return []
+    if isinstance(record, dict) and record.get("lab_root") is not None:
         mountinfo = fs.read_text(LAB_ROOT_MOUNTINFO)
         mounts = lab_root_mounts(mountinfo) if mountinfo is not None else None
         problems = lab_root_problems(record["lab_root"], path, real, mounts, marker)
@@ -698,17 +730,34 @@ def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
                 f"The lab root {path} is not the one pinka recorded: {'; '.join(problems)}",
                 f"Nothing was changed. Make {named} the lab root pinka recorded again: mount its "
                 "file system there (for a disk of its own, check /etc/fstab and run mount), or "
-                "put back the symbolic link as it was; if pinka_root in the machine's host_vars "
+                f"put back the symbolic link as it was; {LAB_ROOT_OWNERSHIP_ADVICE}; if "
+                "pinka_root in the machine's host_vars "
                 f"file is wrong, set it to {named}. Then run bootstrap again. If an uninstall "
                 "with --purge-data did not finish, run sudo ./bootstrap/bootstrap.sh --uninstall "
                 "--purge-data --machine <machine> again first. See docs/how-to/uninstall.md (the "
                 "lab root).",
             )
         ]
-    if marker[0] is None or kept_found:
-        return []
+    found: list[Conflict] = []
+    links = lab_root_link_problems(path, _look(fs), creating=True)
+    if links:
+        found.append(
+            Conflict(
+                "lab_root",
+                "needs_action",
+                f"The lab root {path} cannot be recorded safely: {'; '.join(links)}",
+                "Nothing was changed. Set pinka_root in the machine's host_vars file to a path "
+                "below directories only root can change, such as /srv/pinka (a directory on the "
+                "way that does not exist yet is created root's alone); or "
+                f"{LAB_ROOT_OWNERSHIP_ADVICE}. Then run bootstrap again. See "
+                "docs/how-to/uninstall.md (the lab root).",
+            )
+        )
+    if isinstance(record, dict) or marker[0] is None or kept_found:
+        return found
     where = f"{real}, where the link {path} leads," if fs.is_symlink(path) else real
     return [
+        *found,
         Conflict(
             "kept_lab",
             "needs_action",
@@ -721,7 +770,7 @@ def lab_root(fs: FileSystem, srv_path: str, kept_found: bool) -> list[Conflict]:
             f"data yourself and then remove the marker {real}/{LAB_ROOT_MARKER} on purpose "
             "(--purge-data cannot: no install record names this lab root, and it never deletes "
             "a file system of its own). Then re-run preflight. See docs/how-to/uninstall.md.",
-        )
+        ),
     ]
 
 

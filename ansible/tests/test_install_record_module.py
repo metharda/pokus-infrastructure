@@ -677,6 +677,8 @@ class LabRootTest(unittest.TestCase):
     """state=lab_root records the lab root's identity once, then only checks it."""
 
     def setUp(self) -> None:
+        # The directories the tests make are judged by their mode: never the umask's.
+        self.addCleanup(os.umask, os.umask(0o022))
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name).resolve()
         self.root = self.tmp / "srv/pinka"
@@ -685,6 +687,20 @@ class LabRootTest(unittest.TestCase):
         self.record_path.write_text(json.dumps({"schema_version": 1, "added": {}}))
         self.mountinfo = self.tmp / "mountinfo"
         self.mounted(False)
+        # The directories above the temporary directory are the test machine's, not this
+        # process's user's (and /tmp is writable by others): judged as a host's own, root's 0755.
+        # Everything in the temporary directory is judged as it is.
+        real_look = mod.look
+
+        def look(path: str) -> dict[str, object] | None:
+            found = real_look(path)
+            if found is None or Path(path) == self.tmp or self.tmp in Path(path).parents:
+                return found
+            return {**found, "root": True, "mode": 0o755}
+
+        patcher = mock.patch.object(mod, "look", side_effect=look)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -816,23 +832,28 @@ class LabRootTest(unittest.TestCase):
         self.root.symlink_to(other)
         self.refused(f"its symbolic links lead to {other}, and to {data}")
 
-    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+    def test_every_directory_on_the_way_and_every_link_count_only_while_roots_alone(
+        self,
+    ) -> None:
         data = self.tmp / "data/lab"
         data.parent.mkdir()
         self.root.rename(data)
         self.root.symlink_to(data)
         holder = self.root.parent
         holder.chmod(0o775)  # the directory holding the link is group-writable
+        loose = "is not root's alone (root's and writable by neither group nor others)"
         with self.assertRaises(ValueError) as caught:
             self.run_state()
-        self.assertIn(f"{holder}, which holds the symbolic link {self.root}", str(caught.exception))
+        self.assertIn(f"{holder}, on the way to {self.root}, {loose}", str(caught.exception))
         self.assertFalse((data / mod.LAB_ROOT_MARKER).exists())  # nothing recorded
         holder.chmod(0o755)
         self.run_state()
-        # Later another account may write to the directory: refused, named.
-        holder.chmod(0o757)
-        self.refused(f"{holder}, which holds the symbolic link {self.root}, is not root's alone")
-        holder.chmod(0o755)
+        # Later another account may write to a directory on the way: refused, named. The one
+        # holding the link, one above it, and one on the way to the link's target.
+        for where in (holder, self.tmp, data.parent):
+            where.chmod(0o757)
+            self.refused(f"{where}, on the way to {self.root}, {loose}")
+            where.chmod(0o755 if where != self.tmp else 0o700)
         # A link another account owns (seen as another uid than this process's).
         euid = os.geteuid()
         real_lstat = os.lstat
@@ -847,6 +868,47 @@ class LabRootTest(unittest.TestCase):
 
         with mock.patch("os.lstat", side_effect=lstat):
             self.refused(f"the symbolic link {self.root} is not root's")
+
+    def test_check_mode_records_a_lab_root_still_to_be_created(self) -> None:
+        # In check mode the layout role created nothing: a missing directory on the way to
+        # pinka_root is no refusal. In a real run the layout role has created it, root's
+        # alone, before this runs (test_layout_parents.py); here the real run finds it missing.
+        new = self.tmp / "data/pinka"
+        result = self.run_state(check_mode=True, root=new)
+        self.assertTrue(result["changed"])
+        self.assertFalse(new.parent.exists())
+        self.assertNotIn("lab_root", json.loads(self.record_path.read_text()))
+        # What exists on the way is judged in check mode too.
+        self.tmp.chmod(0o757)
+        with self.assertRaises(ValueError) as caught:
+            self.run_state(check_mode=True, root=new)
+        self.assertIn(
+            f"{self.tmp}, on the way to {new}, is not root's alone", str(caught.exception)
+        )
+        self.tmp.chmod(0o700)
+        # Outside check mode a missing directory on the way is named.
+        with self.assertRaises(ValueError) as caught:
+            self.run_state(root=new)
+        self.assertIn(
+            f"{new.parent}, on the way to {new}, does not exist or cannot be looked at",
+            str(caught.exception),
+        )
+
+    def test_a_directory_on_the_way_without_a_link_counts_too(self) -> None:
+        self.root.parent.chmod(0o775)
+        with self.assertRaises(ValueError) as caught:
+            self.run_state()
+        self.assertIn(
+            f"cannot record the lab root {self.root}: {self.root.parent}, on the way to "
+            f"{self.root}, is not root's alone",
+            str(caught.exception),
+        )
+        self.assertFalse(self.marker().exists())  # nothing recorded
+        self.root.parent.chmod(0o755)
+        self.run_state()
+        self.root.parent.chmod(0o775)
+        self.refused(f"{self.root.parent}, on the way to {self.root}, is not root's alone")
+        self.root.parent.chmod(0o755)
 
     def test_a_changed_pinka_root_is_refused(self) -> None:
         self.run_state()

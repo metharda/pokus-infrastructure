@@ -158,8 +158,9 @@ printed the exact remediation, for example:
   [move the lab's port or address](move-a-lab-port.md).
 - `lab_root`: the lab root is not the one pinka recorded (its file system
   is not mounted, another one is, a symbolic link in its path leads
-  elsewhere, or `pinka_root` changed); nothing was changed. See
-  [The lab root](uninstall.md#the-lab-root).
+  elsewhere, or `pinka_root` changed), or a directory or link on the way
+  to it is not root's alone, also on a first install; nothing was
+  changed. See [The lab root](uninstall.md#the-lab-root).
 - `kept_lab`: an uninstall without `--purge-data` kept a lab's data, and its
   accounts, in the research space this install would use, or in a
   directory inside it or above it; or the research space holds the marker

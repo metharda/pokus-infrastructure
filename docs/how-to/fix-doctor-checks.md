@@ -709,15 +709,26 @@ any.
 
 The install record names the lab root's identity: its path, where its
 symbolic links led, whether it was a mount point, and the id of the marker
-inside it. The detail names each difference: the file system is not
-mounted (no mount point, no marker), another one is mounted there, a link
-leads elsewhere or is not root's alone (the link, or a directory holding
-it, belongs to another account or is writable by group or others), or the
-marker is missing or another lab's. Doctor changes nothing.
+inside it. Doctor changes nothing. The detail names each difference:
+
+- the file system is not mounted (no mount point, no marker), or another
+  one is mounted there;
+- a link leads elsewhere;
+- a directory on the way to the lab root or to a link's target belongs
+  to another account, is writable by group or others, or does not exist
+  or cannot be looked at;
+- a link on the way belongs to another account;
+- the marker is missing or another lab's.
 
 Make the recorded lab root the lab root again: mount its file system at
-its path (check `/etc/fstab`), or put the link back. If an uninstall with
-`--purge-data` did not finish, run it again with `--purge-data`. Until then, stop the
+its path (check `/etc/fstab`), or put the link back. For each directory or
+link on the way that the detail names, first check what the directory
+holds and where the link leads: another account could have changed them.
+Then give it to root (`chown -h root`) and take group's and others' write
+access from a directory (`chmod go-w`), but only where no other account
+needs to write: never change `/tmp` or another account's home for this,
+because a lab root cannot stay below one. A link can instead be removed
+and made again by root. If an uninstall with `--purge-data` did not finish, run it again with `--purge-data`. Until then, stop the
 lab's services: anything they wrote meanwhile went to the wrong place.
 Then run doctor again. See [The lab root](uninstall.md#the-lab-root),
 also for a marker deleted by hand.

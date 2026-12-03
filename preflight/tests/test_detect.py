@@ -975,33 +975,93 @@ class LabRootTest(TempRootCase):
         self.assertIn("the install record names the lab root /srv/pinka", moved.message)
         self.assertIn("set it to /srv/pinka", moved.remediation)
 
-    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+    def test_every_directory_on_the_way_and_every_link_count_only_while_roots_alone(
+        self,
+    ) -> None:
         self.record(real="/data/pinka", mount_point=False)
         self.mounts()
         self.mkdir("/srv")
         self.marker(root="/data/pinka")
         self.meta(symlinks={"/srv/pinka": "/data/pinka"})
         self.assertEqual(self.found(), [])
-        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv": [1000, 0o755]})
+        loose = "is not root's alone (root's and writable by neither group nor others)"
+        for where, owner_mode in (("/srv", [1000, 0o755]), ("/srv", [0, 0o775]), ("/", [0, 0o757])):
+            self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={where: owner_mode})
+            (found,) = self.found()
+            self.assertIn(f"{where}, on the way to /srv/pinka, {loose}", found.message)
+        # On the way to the link's target.
+        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/data": [1000, 0o755]})
         (found,) = self.found()
-        self.assertIn(
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", found.message
-        )
-        self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv": [0, 0o775]})
-        (found,) = self.found()  # root's, but writable by its group
-        self.assertIn(
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", found.message
-        )
+        self.assertIn(f"/data, on the way to /srv/pinka, {loose}", found.message)
         self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv/pinka": [1000, 0o777]})
         (found,) = self.found()
         self.assertIn("the symbolic link /srv/pinka is not root's", found.message)
 
-    def test_a_record_without_an_identity_or_no_record_and_no_marker_checks_nothing(self) -> None:
+    def test_a_directory_on_the_way_without_a_link_counts_too(self) -> None:
+        self.record()
+        self.mounts(self.OWN)
+        self.marker()
+        self.assertEqual(self.found(), [])
+        self.meta(owner_modes={"/srv": [1000, 0o755]})
+        (found,) = self.found()
+        self.assertIn(
+            "/srv, on the way to /srv/pinka, is not root's alone (root's and writable by neither "
+            "group nor others)",
+            found.message,
+        )
+
+    def test_without_an_identity_only_the_directories_on_the_way_count(self) -> None:
+        # A record without an identity (the first run of an install made before lab
+        # roots were recorded), then no record at all (a first install).
         self.put(conflicts.INSTALL_RECORD, json.dumps({"schema_version": 1}))
         self.mkdir("/srv/pinka")
+        loose = "is not root's alone (root's and writable by neither group nor others)"
+        for first in (True, False):
+            if not first:
+                os.unlink(os.path.join(self.root, conflicts.INSTALL_RECORD.lstrip("/")))
+            self.meta()
+            self.assertEqual(self.found(), [])
+            # A directory on the way that does not exist yet: the layout role makes it.
+            self.assertEqual(self.found("/srv/new/deep/pinka"), [])
+            for where, owner_mode in (("/srv", [1000, 0o755]), ("/", [0, 0o775])):
+                self.meta(owner_modes={where: owner_mode})
+                (found,) = self.found()
+                self.assertEqual((found.id, found.severity), ("lab_root", "needs_action"))
+                self.assertIn(
+                    f"The lab root /srv/pinka cannot be recorded safely: "
+                    f"{where}, on the way to /srv/pinka, {loose}",
+                    found.message,
+                )
+                self.assertIn("Nothing was changed. Set pinka_root", found.remediation)
+                self.assertIn("chown -h root", found.remediation)
+                # Existing directories above a missing one count too.
+                (found,) = self.found("/srv/new/pinka")
+                self.assertIn(f"{where}, on the way to /srv/new/pinka, {loose}", found.message)
+            # A link on the way, and the directories on the way to its target.
+            self.mkdir("/data/pinka")
+            self.meta(symlinks={"/srv/pinka": "/data/pinka"})
+            self.assertEqual(self.found(), [])
+            self.meta(symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/data": [1000, 0o755]})
+            (found,) = self.found()
+            self.assertIn(f"/data, on the way to /srv/pinka, {loose}", found.message)
+            self.meta(
+                symlinks={"/srv/pinka": "/data/pinka"}, owner_modes={"/srv/pinka": [1000, 0o777]}
+            )
+            (found,) = self.found()
+            self.assertIn("the symbolic link /srv/pinka is not root's", found.message)
+            self.meta()
+
+    def test_a_record_without_an_identity_is_no_kept_lab(self) -> None:
+        # With an install record, a marker is no kept lab: kept_lab needs no record at all.
+        self.put(conflicts.INSTALL_RECORD, json.dumps({"schema_version": 1}))
+        self.marker()
         self.assertEqual(self.found(), [])
-        os.unlink(os.path.join(self.root, conflicts.INSTALL_RECORD.lstrip("/")))
-        self.assertEqual(self.found(), [])
+
+    def test_a_kept_lab_below_a_loose_directory_is_named_both_ways(self) -> None:
+        self.marker()
+        self.meta(owner_modes={"/srv": [1000, 0o755]})
+        self.assertEqual([c.id for c in self.found()], ["lab_root", "kept_lab"])
+        self.assertEqual([c.id for c in self.found(kept=True)], ["lab_root"])
 
     def test_a_damaged_record_needs_action(self) -> None:
         self.put(conflicts.INSTALL_RECORD, "{not json")

@@ -1817,6 +1817,15 @@ def check_incus_events(ctx: Context) -> Outcome:
 LAB_ROOT_MARKER = ".pinka-lab-root"
 LAB_ROOT_MARKER_MAX = 4096  # bytes: a longer file is no marker pinka wrote
 LAB_ROOT_MOUNTINFO = "/proc/self/mountinfo"
+# What to do about a directory or link on the way that is not root's alone (the remediations).
+LAB_ROOT_OWNERSHIP_ADVICE = (
+    "give each directory or link on the way that a problem names to root (chown -h root) and "
+    "take group's and others' write access from each such directory (chmod go-w), but only "
+    "where no other account needs to write (never /tmp or another account's home: a lab root "
+    "cannot stay below one), and only once you have checked what each such directory holds and "
+    "where each such link leads, since another account could have changed them (or remove such "
+    "a link and make it again as root)"
+)
 LAB_ROOT_ID = re.compile(r"[0-9a-f]{32}")
 LAB_ROOT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
@@ -1902,30 +1911,58 @@ def lab_root_holding_mount(mounts: Sequence[Mapping[str, str]], real: str) -> di
 
 
 def lab_root_link_problems(
-    path: str, look: Callable[[str], Mapping[str, object] | None], max_links: int = 40
+    path: str,
+    look: Callable[[str], Mapping[str, object] | None],
+    max_links: int = 40,
+    creating: bool = False,
 ) -> list[str]:
-    """Which symbolic links on the way to ``path`` are not safe (empty: none, or all safe).
+    """Which directories and symbolic links on the way to ``path`` are not safe (empty: none).
 
-    The path is followed as a lookup follows it, links in link targets included. Each link and
-    each directory that holds one must be root's, and the directory writable by neither group nor
-    others: otherwise another account could point the lab root elsewhere.
+    The path is followed as a lookup follows it, links in link targets included. Every directory
+    the lookup passes through, on the way to the lab root and to every link's target, must be
+    root's and writable by neither group nor others, and every link root's: otherwise another
+    account could put another directory or link in the lab root's place. A directory on the way
+    that does not exist or cannot be looked at is named too, and the walk ends there. The last
+    part is not judged: it is the lab root (the identity check names it when it is gone).
 
     Args:
         path: The configured lab root (``lab_root_path``).
         look: A path's ``link`` (its target, or None for no link), ``root`` (root's) and ``mode``
             (permission bits), not following a link; None when it does not exist.
         max_links: Links followed at most (a loop ends there).
+        creating: The lab root may still be created (preflight without a recorded identity, and
+            the install record module's check mode): a part on the way that ``look`` gives None
+            for (it does not exist, cannot be looked at, or is a link's missing target) ends the
+            walk without a problem, unless a ``..`` follows it: a lookup cannot pass a directory
+            that does not exist, while the layout role, which creates the missing ones, would
+            fold the ``..`` and create another one. The recording judges the rest once the
+            layout role has run.
 
     Returns:
-        Each unsafe link or directory, named.
+        Each unsafe directory or link, named.
     """
     problems: list[str] = []
     rest = [p for p in path.split("/") if p not in ("", ".")]
     done, links = "/", 0
     while rest:
+        holder = look(done)
+        mode = (holder or {}).get("mode")
+        if not (holder or {}).get("root") or not isinstance(mode, int) or mode & 0o022:
+            problems.append(
+                f"{done}, on the way to {path}, is not root's alone (root's and writable by "
+                "neither group nor others)"
+            )
         here = lab_root_path(posixpath.join(done, rest.pop(0)))
         info = look(here)
-        target = info.get("link") if info else None
+        if info is None:
+            # A directory on the way, not the last part; one still to be created only when no
+            # ".." follows it.
+            if rest and (not creating or ".." in rest):
+                problems.append(
+                    f"{here}, on the way to {path}, does not exist or cannot be looked at"
+                )
+            break
+        target = info.get("link")
         if not isinstance(target, str):
             done = here
             continue
@@ -1933,15 +1970,8 @@ def lab_root_link_problems(
         if links > max_links:
             problems.append(f"more than {max_links} symbolic links lead to {path}")
             break
-        if not (info or {}).get("root"):
+        if not info.get("root"):
             problems.append(f"the symbolic link {here} is not root's")
-        holder = look(done)
-        mode = (holder or {}).get("mode")
-        if not (holder or {}).get("root") or not isinstance(mode, int) or mode & 0o022:
-            problems.append(
-                f"{done}, which holds the symbolic link {here}, is not root's alone (root's and "
-                "writable by neither group nor others)"
-            )
         rest = [p for p in target.split("/") if p not in ("", ".")] + rest
         if target.startswith("/"):
             done = "/"
@@ -3661,7 +3691,8 @@ CHECKS: tuple[Check, ...] = (
         "error",
         "Doctor changes nothing. Mount the lab root's file system at its path (check /etc/fstab),"
         " or put back the symbolic link as it was, and stop the lab's services until it is the"
-        " recorded lab root again: anything they wrote meanwhile went to the wrong place. If an"
+        " recorded lab root again: anything they wrote meanwhile went to the wrong place;"
+        f" {LAB_ROOT_OWNERSHIP_ADVICE}. If an"
         " uninstall with --purge-data did not finish, run it again with --purge-data. See"
         " docs/how-to/uninstall.md (the lab root).",
         check_lab_root,

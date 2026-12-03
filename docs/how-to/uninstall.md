@@ -320,11 +320,16 @@ account, group, home or file. This catches:
   empty directory below the mount point has no marker, and is no mount
   point);
 - another file system mounted there;
-- a symbolic link in the path that leads somewhere else now, or that
-  another account could change: every symbolic link on the way to the lab
-  root, and every directory that holds one, must be root's, and such a
-  directory writable by neither group nor others (the problem names the
-  link or the directory);
+- a symbolic link in the path that leads somewhere else now;
+- a path another account could change, with a symbolic link in it or
+  without: every directory on the way to the lab root, and on the way to
+  every link's target, must be root's and writable by neither group nor
+  others, and every symbolic link on the way must be root's. The problem
+  names the directory or the link; a directory on the way that does not
+  exist or cannot be looked at is named too. So a lab root below `/tmp`,
+  below another account's home, or below any directory another account
+  owns or can write to is refused; put it below directories only root can
+  change, such as `/srv/pinka`;
 - `pinka_root` in the host_vars file changed to another directory.
 
 Preflight reports it as `lab_root` ([exit code 30](troubleshoot.md#exit-code-30)),
@@ -332,7 +337,35 @@ a bootstrap run stops before the first change with no override
 (`--refresh-profile` does not pass it), and uninstall refuses with
 [exit code 80](troubleshoot.md#exit-code-80). Make the recorded lab root
 the lab root again (mount its file system, check `/etc/fstab`, or put the
-link back), then run it again.
+link back). For each directory or link on the way that the problem names,
+first check what the directory holds and where the link leads: another
+account could have changed them. Then give it to root (`chown -h root`)
+and take group's and others' write access from a directory
+(`chmod go-w`), but only where no other account needs to write: never
+change `/tmp` or another account's home for this, because a lab root
+cannot stay below one. A link can instead be removed and made again by
+root. Then run it again. A lab root pinka already recorded below `/tmp` or
+another account's home stays refused, by bootstrap, doctor and uninstall
+alike.
+
+Before pinka has recorded the lab root (a first install, or the first run
+of an install made before pinka recorded lab roots), preflight checks the
+directories and links on the way that exist already, under the same rule,
+and reports `lab_root` before anything changes. A directory on the way
+that does not exist yet, also on the way to where a symbolic link leads,
+is no problem: the layout role creates it, root's and mode 0755, before
+it creates the research space. Only when a `..` follows it, in the path
+or in a link's target, is it refused: a lookup cannot pass a directory
+that does not exist. When preflight refuses, set `pinka_root` in the
+machine's host_vars file below directories only root can change, such as
+`/srv/pinka`, and run bootstrap again. A part on the way that preflight
+cannot look at stops the run later, in the layout role, after the roles
+before it have run: when the role looks for the missing parents or
+creates the research space, or at the latest when it records the lab
+root (`cannot record the lab root`). Nothing is recorded. A parent of
+the lab root that an earlier version of pinka created has the lab root's
+group and mode (group `pinka`, 2775) and is refused too; take the group's
+write access from it (`chmod go-w`).
 
 A lab root without a marker but with an install record that names it
 stays refused until the marker is back. Write it again only when you know

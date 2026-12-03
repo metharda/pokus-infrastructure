@@ -2581,7 +2581,8 @@ class LabRootTest(Base):
         entry = {"path": "/srv/pinka", "real": "/srv/pinka", "id": self.ID, "mount_point": True}
         data: dict[str, Any] = {"schema_version": 1, "lab_root": entry, **record}
         files = {RECORD: json.dumps(data), "/proc/self/mountinfo": mounts or self.MOUNTS}
-        infos = {}
+        # The directories on the way to the lab root: root's, writable by neither group nor others.
+        infos = {d: info("root", "root", 0o755, is_dir=True) for d in ("/", "/srv")}
         if marker != "":
             files[self.MARKER] = json.dumps({"schema_version": 1, "id": marker or self.ID})
             infos[self.MARKER] = info("root", "root", 0o600)
@@ -2620,29 +2621,47 @@ class LabRootTest(Base):
             run(checks.check_lab_root, linked), "fail", "its symbolic links lead to /data/pinka"
         )
 
-    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+    def test_every_directory_on_the_way_and_every_link_count_only_while_roots_alone(
+        self,
+    ) -> None:
         linked = self.system()
         entry = {"path": "/srv/pinka", "real": "/data/pinka", "id": self.ID, "mount_point": False}
         linked.files[RECORD] = json.dumps({"schema_version": 1, "lab_root": entry})
         linked.files["/proc/self/mountinfo"] = "27 1 254:0 / / rw - ext4 /dev/vda rw\n"
         linked.files["/data/pinka/.pinka-lab-root"] = linked.files.pop(self.MARKER)
         linked.infos["/data/pinka/.pinka-lab-root"] = info("root", "root", 0o600)
-        linked.infos["/"] = info("root", "root", 0o755, is_dir=True)
-        linked.infos["/srv"] = info("root", "root", 0o755, is_dir=True)
+        linked.infos["/data"] = info("root", "root", 0o755, is_dir=True)
         linked.infos["/srv/pinka"] = FileInfo("root", "root", 0o777, False, True, 0)
         linked.links["/srv/pinka"] = "/data/pinka"
         self.assertOutcome(run(checks.check_lab_root, linked), "pass", "is the lab root")
-        linked.infos["/srv"] = info("root", "root", 0o775, is_dir=True)  # root's, group-writable
+        loose = "is not root's alone (root's and writable by neither group nor others)"
+        for where, found in (
+            ("/srv", info("root", "root", 0o775, is_dir=True)),  # root's, group-writable
+            ("/srv", info("researcher1", "pinka", 0o755, is_dir=True)),
+            ("/", info("root", "root", 0o757, is_dir=True)),
+            ("/data", info("researcher1", "pinka", 0o755, is_dir=True)),  # to the link's target
+        ):
+            before = linked.infos[where]
+            linked.infos[where] = found
+            self.assertOutcome(
+                run(checks.check_lab_root, linked),
+                "fail",
+                f"{where}, on the way to /srv/pinka, {loose}",
+            )
+            linked.infos[where] = before
+        linked.infos["/srv/pinka"] = FileInfo("researcher1", "pinka", 0o777, False, True, 0)
         self.assertOutcome(
-            run(checks.check_lab_root, linked),
-            "fail",
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
+            run(checks.check_lab_root, linked), "fail", "the symbolic link /srv/pinka is not root's"
         )
-        linked.infos["/srv"] = info("researcher1", "pinka", 0o755, is_dir=True)
+
+    def test_a_directory_on_the_way_without_a_link_counts_too(self) -> None:
+        plain = self.system()
+        plain.infos["/srv"] = info("researcher1", "pinka", 0o755, is_dir=True)
         self.assertOutcome(
-            run(checks.check_lab_root, linked),
+            run(checks.check_lab_root, plain),
             "fail",
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
+            "/srv, on the way to /srv/pinka, is not root's alone (root's and writable by neither "
+            "group nor others)",
         )
 
     def test_without_root_a_record_or_an_identity(self) -> None:

@@ -3695,6 +3695,14 @@ class LabRootIdentityTest(unittest.TestCase):
         self.assertEqual(
             named(plan_of(self.fake, purge_data=True), "data")["/srv/old"]["action"], "remove"
         )
+        # A directory on the way to it that another account could change: kept.
+        (self.fake.root / "srv").chmod(0o775)
+        item = named(plan_of(self.fake, purge_data=True), "data")["/srv/old"]
+        self.assertEqual(item["action"], "keep")
+        self.assertIn(
+            "not deleted: /srv, on the way to /srv/old, is not root's alone", item["reason"]
+        )
+        (self.fake.root / "srv").chmod(0o755)
         # Its purge interrupted after the marker went: marked, so the run again removes it.
         self.purge_item("/srv/old")
         kept = json.loads(self.record_path.read_text())["kept_lab_roots"][0]
@@ -3722,7 +3730,9 @@ class LabRootIdentityTest(unittest.TestCase):
         self.mounted(False)
         self.assertIn("/srv/pinka is no mount point now", self.refusal())
 
-    def test_a_link_in_the_path_counts_only_while_it_is_roots_alone(self) -> None:
+    def test_every_directory_on_the_way_and_every_link_count_only_while_roots_alone(
+        self,
+    ) -> None:
         lab = self.fake.root / "data/lab"
         FakeHost.parents(lab)
         (self.fake.root / "srv/pinka").rename(lab)
@@ -3730,19 +3740,27 @@ class LabRootIdentityTest(unittest.TestCase):
         self.identity(real="/data/lab", mount_point=False)
         self.mounted(False)
         self.assertEqual(self.refusal(), "")
+        loose = "is not root's alone (root's and writable by neither group nor others)"
+        for where in ("srv", "data"):  # holding the link; on the way to its target
+            (self.fake.root / where).chmod(0o775)
+            self.assertIn(f"/{where}, on the way to /srv/pinka, {loose}", self.refusal())
+            (self.fake.root / where).chmod(0o755)
         (self.fake.root / "srv").chmod(0o775)
-        self.assertIn(
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone", self.refusal()
-        )
         # Also when a --purge-data run again finishes an interrupted one: the deletion would
         # follow the link.
         self.identity(real="/data/lab", mount_point=False, purging=True)
-        self.assertIn(
-            "/srv, which holds the symbolic link /srv/pinka, is not root's alone",
-            self.refusal(purge_data=True),
-        )
+        self.assertIn(f"/srv, on the way to /srv/pinka, {loose}", self.refusal(purge_data=True))
         (self.fake.root / "srv").chmod(0o755)
         self.assertEqual(self.refusal(purge_data=True), "")
+
+    def test_a_directory_on_the_way_without_a_link_counts_too(self) -> None:
+        self.assertEqual(self.refusal(), "")
+        (self.fake.root / "srv").chmod(0o757)
+        self.assertIn(
+            "/srv, on the way to /srv/pinka, is not root's alone (root's and writable by neither "
+            "group nor others)",
+            self.refusal(),
+        )
 
     def test_a_record_without_an_identity_checks_nothing(self) -> None:
         data = json.loads(self.record_path.read_text())

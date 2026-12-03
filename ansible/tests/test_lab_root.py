@@ -196,18 +196,29 @@ def test_a_lab_root_being_purged_is_refused_by_every_copy(name: str) -> None:
     ]
 
 
-def looker(table: Mapping[str, tuple[str | None, bool, int]]) -> Callable[[str], Any]:
-    """A ``look`` from path to (link target, root's, mode); a path not named is root's 0755."""
+def looker(table: Mapping[str, tuple[str | None, bool, int] | None]) -> Callable[[str], Any]:
+    """A ``look`` from path to (link target, root's, mode), or None for a path that does not
+    exist; a path not named is root's 0755."""
 
     def look(path: str) -> dict[str, object] | None:
-        link, root, mode = table.get(path, (None, True, 0o755))
+        found = table.get(path, (None, True, 0o755))
+        if found is None:
+            return None
+        link, root, mode = found
         return {"link": link, "root": root, "mode": mode}
 
     return look
 
 
+def loose(directory: str, path: str) -> str:
+    return (
+        f"{directory}, on the way to {path}, is not root's alone (root's and writable by neither "
+        "group nor others)"
+    )
+
+
 @pytest.mark.parametrize("name", sorted(MODULES))
-def test_a_link_counts_only_while_it_and_its_directory_are_roots_alone(name: str) -> None:
+def test_every_directory_on_the_way_and_every_link_are_roots_alone(name: str) -> None:
     mod = MODULES[name]
     safe = {"/srv": ("/data", True, 0o777), "/data": (None, True, 0o755)}
     assert mod.lab_root_link_problems("/srv/pinka", looker(safe)) == []
@@ -217,22 +228,40 @@ def test_a_link_counts_only_while_it_and_its_directory_are_roots_alone(name: str
     assert mod.lab_root_link_problems("/srv/pinka", looker(owned)) == [
         "the symbolic link /srv is not root's"
     ]
-    # The directory holding it writable by group or others, or not root's.
-    for holder in ((True, 0o775), (True, 0o757), (False, 0o755)):
-        loose = {**safe, "/": (None, *holder)}
-        assert mod.lab_root_link_problems("/srv/pinka", looker(loose)) == [
-            "/, which holds the symbolic link /srv, is not root's alone (root's and writable by "
-            "neither group nor others)"
+    # A directory on the way writable by group or others, or not root's: the one holding a link,
+    # one above it, one on the way to a link's target, and one on a path with no link at all.
+    for holder in ((True, 0o775), (True, 0o757), (False, 0o755), (True, 0o1777)):
+        assert mod.lab_root_link_problems("/srv/pinka", looker({**safe, "/": (None, *holder)})) == [
+            loose("/", "/srv/pinka")
         ], holder
-    # A link in a link's target is followed and judged the same: /data/pinka is another link.
+        above = {"/home": (None, *holder), "/home/op/lab": ("/data/lab", True, 0o777)}
+        assert mod.lab_root_link_problems("/home/op/lab/pinka", looker(above)) == [
+            loose("/home", "/home/op/lab/pinka")
+        ], holder
+        target = {**safe, "/data": (None, *holder)}
+        assert mod.lab_root_link_problems("/srv/pinka", looker(target)) == [
+            loose("/data", "/srv/pinka")
+        ], holder
+        plain = {"/home/op": (None, *holder)}
+        assert mod.lab_root_link_problems("/home/op/lab", looker(plain)) == [
+            loose("/home/op", "/home/op/lab")
+        ], holder
+    # The lab root itself is not on the way to it.
+    assert (
+        mod.lab_root_link_problems("/srv/pinka", looker({"/srv/pinka": (None, False, 0o777)})) == []
+    )
+    # A link in a link's target is followed and judged the same: /data/pinka is another link,
+    # and /mnt, on the way to its target, is judged too.
     chain = {
         "/srv": ("/data", True, 0o777),
-        "/data/pinka": ("/mnt/lab", True, 0o777),
+        "/data/pinka": ("/mnt/lab", False, 0o777),
         "/data": (None, True, 0o1777),
+        "/mnt": (None, False, 0o755),
     }
     assert mod.lab_root_link_problems("/srv/pinka", looker(chain)) == [
-        "/data, which holds the symbolic link /data/pinka, is not root's alone (root's and "
-        "writable by neither group nor others)"
+        loose("/data", "/srv/pinka"),
+        "the symbolic link /data/pinka is not root's",
+        loose("/mnt", "/srv/pinka"),
     ]
     # A relative target resolves against the link's own directory; ".." after a link against
     # the directory it led to: /srv/lab -> ../data/pinka, /data/pinka -> ./lab2 (in /data).
@@ -241,9 +270,41 @@ def test_a_link_counts_only_while_it_and_its_directory_are_roots_alone(name: str
         "/data/pinka": ("./lab2", True, 0o777),
         "/data": (None, True, 0o775),
     }
-    assert mod.lab_root_link_problems("/srv/lab", looker(relative)) == [
-        "/data, which holds the symbolic link /data/pinka, is not root's alone (root's and "
-        "writable by neither group nor others)"
+    assert mod.lab_root_link_problems("/srv/lab", looker(relative)) == [loose("/data", "/srv/lab")]
+    # A directory on the way that does not exist or cannot be looked at (look gives None for
+    # both) is named, and the walk ends there: nothing past it is judged.
+    gone = {"/srv": None, "/srv/pinka": (None, False, 0o777)}
+    assert mod.lab_root_link_problems("/srv/pinka/x", looker(gone)) == [
+        "/srv, on the way to /srv/pinka/x, does not exist or cannot be looked at"
+    ]
+    # Also on the way to a link's target; a gone lab root itself is the identity check's.
+    dangling = {"/srv/pinka": ("/data/lab", True, 0o777), "/data": None}
+    assert mod.lab_root_link_problems("/srv/pinka", looker(dangling)) == [
+        "/data, on the way to /srv/pinka, does not exist or cannot be looked at"
+    ]
+    assert mod.lab_root_link_problems("/srv/pinka", looker({"/srv/pinka": None})) == []
+    lost = {"/srv/pinka": ("/data/lab", True, 0o777), "/data/lab": None}
+    assert mod.lab_root_link_problems("/srv/pinka", looker(lost)) == []
+    # A lab root still to be created (the module's check mode): a missing directory on the way
+    # ends the walk unnamed; what exists before it is judged as always.
+    assert mod.lab_root_link_problems("/srv/pinka/x", looker(gone), creating=True) == []
+    early = {"/": (None, False, 0o755), "/srv": None}
+    assert mod.lab_root_link_problems("/srv/pinka", looker(early), creating=True) == [
+        loose("/", "/srv/pinka")
+    ]
+    assert mod.lab_root_link_problems("/srv/pinka", looker(dangling), creating=True) == []
+    # Unless a ".." follows the missing directory: a lookup cannot pass it.
+    folded = {"/srv/l": ("missing/../x", True, 0o777), "/srv/missing": None}
+    assert mod.lab_root_link_problems("/srv/l/pinka", looker(folded), creating=True) == [
+        "/srv/missing, on the way to /srv/l/pinka, does not exist or cannot be looked at"
+    ]
+    later = {"/srv/missing": None}
+    assert mod.lab_root_link_problems("/srv/missing/a/../b", looker(later), creating=True) == [
+        "/srv/missing, on the way to /srv/missing/a/../b, does not exist or cannot be looked at"
+    ]
+    # A directory that cannot be looked at as a holder is not root's alone.
+    assert mod.lab_root_link_problems("/srv/pinka", looker({"/": None})) == [
+        loose("/", "/srv/pinka")
     ]
     # A loop ends.
     loop = {"/a": ("/b", True, 0o777), "/b": ("/a", True, 0o777)}
@@ -377,7 +438,7 @@ def test_the_play_checks_the_lab_root_before_anything_changes() -> None:
     tasks = yaml.safe_load((ROOT / "ansible/roles/preflight_gate/tasks/main.yml").read_text())
     names = [t["name"] for t in tasks]
     found = names.index("Find the fresh profile's lab root conflicts")
-    stop = names.index("Stop when the lab root is not the one pinka recorded")
+    stop = names.index("Stop when the lab root is refused")
     check = names.index("Check that the lab root is the one pinka recorded")
     module_stop = names.index("Stop when the install record module finds another lab root")
     assert found < stop < check < module_stop < names.index("Stop because the host changed")

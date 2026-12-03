@@ -408,6 +408,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_install_path",
         "pinka_tailnet_logins",
         "pinka_tailnet_peers",
+        "pinka_parents",
     }
     profile = fixture_profile("debian13-baremetal")
     result = evaluate("p | pinka_release_identity(c)", {"p": profile, "c": debian_codenames()})
@@ -1088,3 +1089,12 @@ def test_the_ids_kept_with_a_lab_root_elsewhere_are_floors_too() -> None:
     group = {"root": ["x", "0"], "owner1": ["x", "1000"]}
     ids = pinka.fresh_ids(["r4"], entries, passwd, group, ["pinka"])
     assert ids == {"groups": {"pinka": "1601"}, "accounts": {"r4": {"uid": "1502", "gid": "1602"}}}
+
+
+def test_the_parents_of_a_path_top_down() -> None:
+    assert pinka.parents("/srv/data/pinka") == ["/srv", "/srv/data"]
+    assert pinka.parents("//srv/./x/../data/pinka/") == ["/srv", "/srv/data"]
+    assert pinka.parents("/srv") == []
+    assert pinka.parents("/") == []
+    with pytest.raises(pinka.PinkaFilterError, match="not an absolute path"):
+        pinka.parents("srv/pinka")
