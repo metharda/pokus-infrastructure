@@ -5,9 +5,9 @@
 # restore a chosen restic snapshot of this host, load the newest PostgreSQL
 # dump, re-import the golden images from their exports (aliases kept,
 # fingerprints checked), re-verify the model hashes (re-downloading what is
-# missing), redeploy the platform release and content refs that the
-# snapshot's active.json records, start the lab, wait for the platform's
-# health hook and run doctor.
+# missing), verify the registered adapters (their form and hashes), redeploy
+# the platform release and content refs that the snapshot's active.json
+# records, start the lab, wait for the platform's health hook and run doctor.
 #
 # The snapshot comes from restore_snapshot (host_vars: an ID or "latest") or,
 # in an interactive run, from a prompt. Files of /etc/pinka that bootstrap
@@ -303,6 +303,17 @@
           when:
             - pinka_features.gpu_inference | default(false)
             - node_role in ['full', 'inference']
+
+        # A registered adapter is its read-only directory below
+        # models/adapters/; the restore brings it back, and the arbiter checks
+        # that every one (the snapshot's and any newer one the restore kept) is
+        # still the adapter it registered: its form and its hash. A damaged
+        # one fails here, before the lab starts; the check changes no file.
+        - name: Verify the restored adapters
+          ansible.builtin.command:
+            argv: [/usr/local/libexec/pinka/gpu-arbiter, verify-adapters]
+          changed_when: false
+          when: node_role in ['full', 'inference']
 
         - name: Find the restored vLLM deployment
           ansible.builtin.stat:

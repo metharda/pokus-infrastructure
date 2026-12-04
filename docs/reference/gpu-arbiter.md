@@ -62,7 +62,7 @@ directory in it must belong to the controller. `provenance` has exactly
 | `/var/lib/pinka/gpu/runs/<run>.json` | a run's record: job, submission, hash, status, attempts, times, adapter (root only) |
 | `/srv/pinka/training/datasets/<sha256>/` | a published dataset with `PROVENANCE.json` (root:`pinka-datasets` 0750, files 0640) |
 | `/srv/pinka/training/jobs/<run>/` | the run's `output/` and `checkpoints/` (the job's account, 0750) |
-| `/srv/pinka/models/adapters/<name>/<sha256>/` | a registered adapter with `MANIFEST.json` and `LINEAGE.json` (root, 0555, files 0444) |
+| `/srv/pinka/models/adapters/<name>/<sha256>/` | a registered adapter with `MANIFEST.json` and `LINEAGE.json` (root, 0555, files 0444); a restore checks it against its form and hash |
 
 The record formats are in [Platform records](platform-records.md).
 

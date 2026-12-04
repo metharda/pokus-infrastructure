@@ -101,15 +101,37 @@ research space directories of the snapshot and the parts of `/etc/pinka`
 that bootstrap cannot recreate (vLLM deployments, QA keys and attestations),
 loads the newest database dump, re-imports the golden images from their
 exports and checks the model files by hash (downloading what is missing).
-Then it deploys exactly the commit and tree of the platform release and of
-each content package that the snapshot's `active.json` records, from the
-repositories in the host_vars file (with `require_signed_tags`, through the
-recorded tag, which must still point to that commit), starts the lab and
-waits for the platform's `health` hook. If a repository no longer has the
-recorded commit, or the release's directory has another tree there, the
-restore stops before anything on the host changes: `source-ref`,
-`source-commit` or `source-tree` name the package. Files newer than the
-snapshot are kept.
+The GPU arbiter then checks that every adapter on disk, the snapshot's and
+any newer one the restore kept, is still the one it registered: below
+`/srv/pinka/models/adapters/<name>/<sha256>/`, root's and read-only (0555,
+files 0444 with one link each), its files matching the hash in its
+directory's name, with a `MANIFEST.json` that names that hash and a
+`LINEAGE.json`. `models/`, `adapters/` and each `<name>` directory must be
+root's and writable only by root, a `<name>` directory must carry a valid
+adapter name, and from `models/` down nothing is read through a link. The
+check changes no file. A damaged adapter stops the restore before the lab
+starts, and the error names each path; the lab stays stopped, and
+PostgreSQL, started to load the dump, keeps running. An error that names
+`models/`, `adapters/` or an entry of `adapters/` is about that directory:
+it is missing, cannot be read, is not a directory or is a link, is
+another account's or writable by one (the layout and the arbiter make
+each root's with mode 0755), or is not named as an adapter. One that
+names `<name>@<sha256>` or a path from `<sha256>` down is about that
+adapter. An adapter newer than the snapshot can be removed and the
+restore run again (see
+[`training.adapters`](fix-doctor-checks.md#check-training-adapters)); one
+that the snapshot holds damaged comes back with every restore of that
+snapshot. To restore another snapshot, remove the damaged adapter's
+directory first: a restore does not remove what is already on disk.
+Then the restore deploys exactly the commit and tree of the platform
+release and of each content package that the snapshot's `active.json`
+records, from the repositories in the host_vars file (with
+`require_signed_tags`, through the recorded tag, which must still point to
+that commit), starts the lab and waits for the platform's `health` hook. If
+a repository no longer has the recorded commit, or the release's directory
+has another tree there, the restore stops before anything on the host
+changes: `source-ref`, `source-commit` or `source-tree` name the package.
+Files newer than the snapshot are kept.
 
 1. On a new machine, prepare it as for a first installation with the same
    host_vars file and vault (the vault holds the repository and its

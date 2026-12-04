@@ -27,6 +27,8 @@ deploy helper. Exactly one mode holds at a time: ``idle``, ``serving
 * ``prepare <id>@<version>``: render a deployment's files and point
   ``current.yml`` at it without starting anything (Ansible, restore), only
   while the GPU does not train.
+* ``verify-adapters``: after a restore (``restore.yml``), check that every
+  adapter is still the one the arbiter registered: its form and its hash.
 
 Every transition goes to ``/var/lib/pinka/gpu/transitions.jsonl`` and to the
 journal; the current mode is in ``/var/lib/pinka/gpu/state.json``. Datasets
@@ -43,6 +45,7 @@ import argparse
 import contextlib
 import dataclasses
 import datetime as dt
+import errno
 import fcntl
 import grp
 import hashlib
@@ -164,7 +167,7 @@ class Paths:
         rendered: The active platform's ``rendered.json``.
         active: The active platform's ``active.json``.
         bootstrap_state: Infra's provenance (its commit).
-        owner_uid: Required owner of deployment files (root).
+        owner_uid: Required owner of deployment files and registered adapters (root).
     """
 
     config: Path = Path("/etc/pinka/gpu/arbiter.json")
@@ -1619,6 +1622,39 @@ class Arbiter:
         self.system.log(f"adapter {name}@{digest} registered from run {run}")
         return {"name": name, "sha256": digest}
 
+    def verify_adapters(self) -> dict[str, Any]:
+        """Check the registered adapters after a restore (``restore.yml``).
+
+        A registered adapter is its directory ``adapters/<name>/<sha256>/``
+        as :meth:`register_adapter` leaves it; the restore brings the
+        directory back, and this finds whether it is still that adapter.
+        Every adapter on disk after the restore (the snapshot's and any newer
+        one the restore kept) is read through directory descriptors, never
+        through a link: ``models/``, ``adapters/`` and each name's directory
+        must be root's and writable by neither group nor others; the
+        adapter's directory and everything in it root's, directories 0555
+        and regular files 0444 with one link each; its files must match the
+        hash in its name, its ``MANIFEST.json`` must name that hash and its
+        ``LINEAGE.json`` must be there. Names starting with ``.`` (a
+        registration that never finished) are left out, as doctor leaves
+        them out. ``models/`` and ``adapters/`` must be there (the layout
+        makes both); a name's directory must carry a valid adapter name.
+
+        It changes no file and takes no lock, so no other account can make
+        it wait; from ``models/`` down nothing it reads can change under it,
+        since each directory there is root's alone when it is read.
+
+        Returns:
+            ``ok`` and the adapters found (``adapters``, ``<name>@<sha256>``).
+
+        Raises:
+            ArbiterError: Naming every adapter, directory or file that does not
+                match or cannot be read.
+        """
+        adapters = _registered_adapters(self.paths.models, self.paths.owner_uid)
+        self.system.log(f"{len(adapters)} registered adapter(s) verified")
+        return {"ok": True, "adapters": adapters}
+
     def _infra_commit(self) -> str | None:
         with contextlib.suppress(OSError, ValueError):
             data = json.loads(self.paths.bootstrap_state.read_text(encoding="utf-8"))
@@ -2014,6 +2050,245 @@ def tree_files(directory: Path, exclude: Sequence[str] = ()) -> list[dict[str, A
     return sorted(out, key=_path_order)
 
 
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# The form register_adapter gives an adapter's directories and files.
+REGISTERED_DIR_MODE = 0o555
+REGISTERED_FILE_MODE = 0o444
+
+
+def _unreadable(shown: Path, exc: OSError) -> ArbiterError:
+    """An error reading ``shown``, naming the path."""
+    return ArbiterError(f"{shown} cannot be read: {exc.strerror or exc}")
+
+
+def _open_directory(name: str | Path, shown: Path, what: str, dir_fd: int | None = None) -> int:
+    """Open a directory without following a link; ``what`` names it in the error."""
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        raise ArbiterError(f"{shown} is missing") from None
+    except OSError as exc:
+        if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
+            raise ArbiterError(f"{shown} is not {what}") from None
+        raise _unreadable(shown, exc) from None
+
+
+def _fstat(fd: int, shown: Path) -> os.stat_result:
+    """``os.fstat``, an error naming the path."""
+    try:
+        return os.fstat(fd)
+    except OSError as exc:
+        raise _unreadable(shown, exc) from None
+
+
+def _held_by_root(fd: int, shown: Path, owner: int) -> None:
+    """Refuse a directory that is not the owner's or that group or others can write."""
+    info = _fstat(fd, shown)
+    if info.st_uid != owner or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
+        raise ArbiterError(f"{shown} must be owned by root and writable only by root")
+
+
+def _visible(fd: int, shown: Path) -> list[str]:
+    """A directory's entries, sorted, without those starting with ``.``."""
+    try:
+        return sorted(n for n in os.listdir(fd) if not n.startswith("."))
+    except OSError as exc:
+        raise _unreadable(shown, exc) from None
+
+
+def _registered_adapters(models: Path, owner: int) -> list[str]:
+    """Every adapter below ``models/adapters/``, checked as registered.
+
+    Args:
+        models: The models directory.
+        owner: The UID everything must belong to (root).
+
+    Returns:
+        ``<name>@<sha256>`` of each adapter, sorted.
+
+    Raises:
+        ArbiterError: Naming every adapter, directory or file that does not
+            match or cannot be read; ``models/`` or ``adapters/`` missing.
+    """
+    top = _open_directory(models, models, "a directory")
+    try:
+        _held_by_root(top, models, owner)
+        root = models / "adapters"
+        fd = _open_directory("adapters", root, "a directory", top)
+        found: list[str] = []
+        problems: list[str] = []
+        try:
+            _held_by_root(fd, root, owner)
+            for name in _visible(fd, root):
+                found += _registered_name(fd, name, root / name, owner, problems)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(top)
+    if problems:
+        raise ArbiterError(
+            "the restored adapters do not match their registration: " + "; ".join(problems)
+        )
+    return sorted(found)
+
+
+def _registered_name(
+    parent: int, name: str, shown: Path, owner: int, problems: list[str]
+) -> list[str]:
+    """The adapters of one name's directory; what does not match goes to ``problems``."""
+    if ADAPTER_RE.fullmatch(f"{name}@{'0' * 64}") is None:
+        problems.append(
+            f"{shown} is not named as an adapter (a lowercase letter, then at most"
+            " 62 lowercase letters, digits and -)"
+        )
+        return []
+    try:
+        fd = _open_directory(name, shown, "a directory of adapters", parent)
+    except ArbiterError as exc:
+        problems.append(str(exc))
+        return []
+    found = []
+    try:
+        _held_by_root(fd, shown, owner)
+        for digest in _visible(fd, shown):
+            reference = f"{name}@{digest}"
+            try:
+                _registered_adapter(fd, reference, shown / digest, owner)
+                found.append(reference)
+            except ArbiterError as exc:
+                problems.append(str(exc))
+    except ArbiterError as exc:
+        problems.append(str(exc))
+    finally:
+        os.close(fd)
+    return found
+
+
+def _registered_adapter(parent: int, reference: str, shown: Path, owner: int) -> None:
+    """Check one adapter's directory: its form, its hash and its records.
+
+    Args:
+        parent: The name's directory.
+        reference: ``<name>@<sha256>``.
+        shown: The directory's path, for messages.
+        owner: The UID everything must belong to.
+
+    Raises:
+        ArbiterError: If it is not the adapter its name registers.
+    """
+    match = ADAPTER_RE.fullmatch(reference)
+    if match is None:
+        raise ArbiterError(f"invalid adapter reference {reference!r} (<name>@<sha256>)")
+    fd = _open_directory(match["sha256"], shown, "a registered adapter", parent)
+    try:
+        files: list[dict[str, Any]] = []
+        _registered_tree(fd, shown, "", owner=owner, out=files)
+        records = {f["path"] for f in files} & {MANIFEST, LINEAGE}
+        if tree_hash([f for f in files if f["path"] not in records]) != match["sha256"]:
+            raise ArbiterError(f"adapter {reference}: its files do not match its hash")
+        manifest = _read_json(fd, MANIFEST) if MANIFEST in records else None
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("sha256") != match["sha256"]
+            or LINEAGE not in records
+        ):
+            raise ArbiterError(
+                f"adapter {reference} has no matching MANIFEST.json and LINEAGE.json"
+            )
+    finally:
+        os.close(fd)
+
+
+def _registered_tree(
+    fd: int,
+    shown: Path,
+    relative: str,
+    *,
+    owner: int,
+    out: list[dict[str, Any]],
+    depth: int = 0,
+) -> None:
+    """Hash a registered tree through descriptors, refusing anything not in its form."""
+    info = _fstat(fd, shown / relative)
+    if info.st_uid != owner or stat.S_IMODE(info.st_mode) != REGISTERED_DIR_MODE:
+        raise ArbiterError(f"{shown / relative} is not root's with mode 0555")
+    if depth > MAX_DEPTH:
+        raise ArbiterError(f"{shown}: directories nested deeper than {MAX_DEPTH}")
+    for name in _all_entries(fd, shown / relative):
+        try:
+            rel = hash_path(f"{relative}/{name}" if relative else name)
+        except ArbiterError as exc:
+            raise ArbiterError(f"{shown}: {exc}") from None
+        try:
+            entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except OSError as exc:
+            raise _unreadable(shown / rel, exc) from None
+        if stat.S_ISDIR(entry.st_mode):
+            child = _open_directory(name, shown / rel, "a directory", fd)
+            try:
+                _registered_tree(child, shown, rel, owner=owner, out=out, depth=depth + 1)
+            finally:
+                os.close(child)
+        elif stat.S_ISREG(entry.st_mode):
+            out.append(_registered_file(fd, name, shown / rel, rel, owner))
+        else:
+            raise ArbiterError(f"{shown / rel} is not a regular file or directory")
+
+
+def _all_entries(fd: int, shown: Path) -> list[str]:
+    """Every entry of a directory, sorted."""
+    try:
+        return sorted(os.listdir(fd))
+    except OSError as exc:
+        raise _unreadable(shown, exc) from None
+
+
+def _registered_file(
+    directory: int, name: str, shown: Path, rel: str, owner: int
+) -> dict[str, Any]:
+    """Hash one registered file opened relative to its directory."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError as exc:
+        raise _unreadable(shown, exc) from None
+    try:
+        info = _fstat(fd, shown)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != owner
+            or stat.S_IMODE(info.st_mode) != REGISTERED_FILE_MODE
+            or info.st_nlink != 1
+        ):
+            raise ArbiterError(f"{shown} is not a root's file with mode 0444 and one link")
+        digest, size = hashlib.sha256(), 0
+        try:
+            for chunk in iter(lambda: os.read(fd, 1 << 20), b""):
+                digest.update(chunk)
+                size += len(chunk)
+        except OSError as exc:
+            raise _unreadable(shown, exc) from None
+    finally:
+        os.close(fd)
+    return {"path": rel, "sha256": digest.hexdigest(), "size": size}
+
+
+def _read_json(directory: int, name: str) -> Any:  # noqa: ANN401 - any JSON value
+    """A JSON file opened relative to its directory, or None if it cannot be read.
+
+    A file nested too deep for the parser (``RecursionError``) is one that
+    cannot be read too.
+    """
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            return json.loads(handle.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
 def tree_hash(files: Sequence[Mapping[str, Any]]) -> str:
     """The hash of a dataset or adapter, the same on every machine.
 
@@ -2315,6 +2590,10 @@ def main(argv: Sequence[str], make: Callable[[], Arbiter] | None = None) -> int:
         help="leave a training run alone and change nothing",
     )
     sub.add_parser("status", help="print the mode and the last transitions")
+    sub.add_parser(
+        "verify-adapters",
+        help="after a restore: check every adapter's form and hash; change nothing",
+    )
     args = parser.parse_args(list(argv))
     try:
         arbiter = make() if make else Arbiter(Paths(), load_config(Paths().config), System())
@@ -2326,7 +2605,10 @@ def main(argv: Sequence[str], make: Callable[[], Arbiter] | None = None) -> int:
             config_text, env_text = arbiter.render(args.deployment)
             sys.stdout.write(config_text + "---\n" + env_text)
             return 0
-        answer = _admin(arbiter, args)
+        if args.command == "verify-adapters":
+            answer = arbiter.verify_adapters()
+        else:
+            answer = _admin(arbiter, args)
     except (ArbiterError, subprocess.CalledProcessError, OSError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1

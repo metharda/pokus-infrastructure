@@ -1,9 +1,13 @@
-"""restore.yml runs without site.yml's preflight gate.
+"""restore.yml runs without site.yml's preflight gate, and verifies the adapters.
 
 A real ansible-playbook run of restore.yml on its own, in check mode against
 localhost and limited to its always-tagged tasks, which change nothing: the
 feature flags and the training settings must come from the host profile
 bootstrap passes, as the gate's do, before any task reads them.
+
+The restore itself does not run in check mode; its adapter task is checked
+against the arbiter it runs, on a fake host: every registered adapter
+verified with its hash, and a damaged one failing the restore.
 """
 
 from __future__ import annotations
@@ -15,9 +19,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pinka_gpu_arbiter as arb
 import pytest
+from test_gpu_arbiter import adapter, make, registered
 
-from ansible_testlib import ANSIBLE, INFRA, evaluate, fixture_profile, load_yaml
+from ansible_testlib import ANSIBLE, INFRA, ROLES, evaluate, fixture_profile, load_yaml
 
 GPU = "ubuntu2404-baremetal-nvidia-driver-loaded"
 SWITCHED_OFF = "ubuntu2404-gpu-switched-off"
@@ -118,3 +124,99 @@ def test_the_gate_and_restore_share_the_facts() -> None:
     text = [json.dumps(t) for t in tasks]
     first = min(i for i, t in enumerate(text) if any(f in t for f in FLAGS[1:]) and i != position)
     assert position < first
+
+
+TASK = "Verify the restored adapters"
+
+
+def restore_block() -> dict[str, Any]:
+    """restore.yml's "Restore the snapshot" block."""
+    return next(
+        t
+        for t in load_yaml(ANSIBLE / "restore.yml")[0]["tasks"]
+        if t["name"] == "Restore the snapshot"
+    )
+
+
+def adapter_task() -> dict[str, Any]:
+    return next(t for t in restore_block()["block"] if t["name"] == TASK)
+
+
+def test_the_adapters_are_verified_before_the_lab_starts() -> None:
+    block = restore_block()
+    names = [t["name"] for t in block["block"]]
+    position = names.index(TASK)
+    # After the files and the model hashes, before the deployment that may
+    # name an adapter is rendered and before anything starts.
+    for earlier in ("Restore the files", "Re-verify the model files"):
+        assert names.index(earlier) < position, earlier
+    for later in (
+        "Render the restored vLLM deployment",
+        "Redeploy the platform the snapshot recorded",
+        "Start the lab",
+    ):
+        assert position < names.index(later), later
+    task = adapter_task()
+    program = load_yaml(ROLES / "gpu_arbiter" / "vars" / "main.yml")["gpu_arbiter_program"]
+    assert task["ansible.builtin.command"]["argv"] == [program, "verify-adapters"]
+    assert task["changed_when"] is False
+    # A failure of the arbiter fails the task and the restore: nothing
+    # overrides it, neither on the task nor on its block.
+    assert not {"failed_when", "ignore_errors"} & set(task)
+    assert not {"rescue", "always", "ignore_errors"} & set(block)
+    # Wherever the arbiter is installed (site.yml: full and inference nodes),
+    # whatever the GPU and the switches leave on.
+    for role, applies in (("full", True), ("inference", True), ("lab", False)):
+        assert evaluate(task["when"], {"node_role": role}) is applies, role
+    site = next(
+        t for t in load_yaml(ANSIBLE / "site.yml")[0]["tasks"] if t.get("name") == "GPU arbiter"
+    )
+    assert site["when"] == task["when"]
+
+
+def run_task(arbiter: arb.Arbiter, capsys: pytest.CaptureFixture[str]) -> tuple[int, Any]:
+    """The task's command against the arbiter: its exit status and its answer."""
+    argv = adapter_task()["ansible.builtin.command"]["argv"]
+    rc = arb.main(argv[1:], lambda: arbiter)
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_the_restore_verifies_every_adapter_with_its_hash(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter, _ = make(tmp_path)
+    references = [
+        adapter(arbiter.paths, "refplat-tune", {"adapter_model.safetensors": b"lora"}),
+        adapter(arbiter.paths, "other", {"a.safetensors": b"x"}),
+    ]
+    try:
+        for reference in references:
+            registered(arbiter, reference)
+        assert run_task(arbiter, capsys) == (0, {"ok": True, "adapters": sorted(references)})
+    finally:
+        for path in [arbiter.paths.models, *arbiter.paths.models.rglob("*")]:
+            if path.is_dir():
+                path.chmod(0o755)
+
+
+def test_a_damaged_adapter_fails_the_restore(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter, _ = make(tmp_path)
+    reference = adapter(arbiter.paths, "refplat-tune", {"adapter_model.safetensors": b"lora"})
+    directory = registered(arbiter, reference)
+    try:
+        weights = directory / "adapter_model.safetensors"
+        weights.chmod(0o644)
+        weights.write_bytes(b"LORA")
+        weights.chmod(0o444)
+        # The command module fails the task on a non-zero status, and the
+        # failure shows the answer, which names the adapter.
+        rc, answer = run_task(arbiter, capsys)
+        assert rc == 1
+        assert answer["ok"] is False
+        assert f"adapter {reference}: its files do not match its hash" in answer["error"]
+    finally:
+        for path in [arbiter.paths.models, *arbiter.paths.models.rglob("*")]:
+            if path.is_dir():
+                path.chmod(0o755)

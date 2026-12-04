@@ -22,6 +22,13 @@ deploy helper and decides whether the GPU serves, trains or idles:
 - `pinka-gpu-job@<run>.service`: one training run in the container
   `pinka-job-<run>` with infra's fixed options, then the adapter's
   registration under `/srv/pinka/models/adapters/<name>/<sha256>/`;
+- `gpu-arbiter verify-adapters`, run by `restore.yml` after the files are
+  restored: every adapter must still be the one registered (root's,
+  directories 0555 and files 0444 with one link each, its files matching
+  its hash, a `MANIFEST.json` naming the hash and a `LINEAGE.json`), read
+  without following a link, with `models/`, `adapters/` and each name's
+  directory root's alone; a damaged one fails the restore, and the check
+  changes no file and takes no lock;
 - `/etc/pinka/gpu/arbiter.json`: node role, peer, whether it serves and
   trains, `gpu_arbiter`, the training caps (`memory_max: auto` replaced by
   the cap preflight computed), how a container reaches the GPU (as for

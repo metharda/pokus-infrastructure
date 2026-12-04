@@ -10,10 +10,12 @@ from __future__ import annotations
 import configparser
 import dataclasses
 import datetime as dt
+import errno
 import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -21,7 +23,7 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -432,6 +434,374 @@ def test_adapters_must_be_registered_for_the_model(lab: tuple[arb.Arbiter, FakeS
     (directory / "LINEAGE.json").unlink()
     with pytest.raises(arb.ArbiterError, match=r"LINEAGE\.json"):
         arbiter.render("dep-bad@2")
+
+
+def registered(arbiter: arb.Arbiter, reference: str) -> Path:
+    """Give an adapter the form the arbiter registers it in; its directory."""
+    name, _, digest = reference.partition("@")
+    directory = arbiter.paths.models / "adapters" / name / digest
+    for path in sorted(directory.rglob("*"), reverse=True):
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    directory.chmod(0o555)
+    for parent in (directory.parent, directory.parent.parent, arbiter.paths.models):
+        parent.chmod(0o755)
+    return directory
+
+
+def tree_state(top: Path) -> dict[str, tuple[int, int]]:
+    """Mode and modification time of everything below a directory, links not followed."""
+    return {
+        p.relative_to(top).as_posix(): (p.lstat().st_mode, p.lstat().st_mtime_ns)
+        for p in [top, *top.rglob("*")]
+    }
+
+
+@pytest.fixture
+def restored(lab: tuple[arb.Arbiter, FakeSystem]) -> Iterator[tuple[arb.Arbiter, FakeSystem]]:
+    """The lab after a restore; afterwards its directories are writable again for pytest."""
+    yield lab
+    for path in [lab[0].paths.models, *lab[0].paths.models.rglob("*")]:
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o755)
+
+
+def test_a_restore_verifies_every_registered_adapter(
+    restored: tuple[arb.Arbiter, FakeSystem],
+) -> None:
+    arbiter, system = restored
+    tune = adapter(
+        arbiter.paths, "refplat-tune", {"adapter_model.safetensors": b"lora", "sub/x.bin": b"x"}
+    )
+    other = adapter(arbiter.paths, "other", {"a.safetensors": b"y"})
+    for reference in (tune, other):
+        registered(arbiter, reference)
+    # A registration that never finished is left out, at both levels.
+    write(arbiter.paths.models / "adapters" / "other" / ".run-x" / "partial.bin", "", 0o600)
+    write(arbiter.paths.models / "adapters" / ".half" / "x", "", 0o600)
+    before = tree_state(arbiter.paths.models)
+    assert arbiter.verify_adapters() == {"ok": True, "adapters": [other, tune]}
+    assert tree_state(arbiter.paths.models) == before
+    assert any("2 registered adapter(s) verified" in line for line in system.logs)
+    # They are the adapters a deployment may name.
+    spec(arbiter.paths, "dep-test@3", adapter_ids=[tune])
+    assert "lora-modules" in yaml.safe_load(arbiter.render("dep-test@3")[0])
+
+
+def test_an_adapter_the_arbiter_registered_passes(
+    restored: tuple[arb.Arbiter, FakeSystem],
+) -> None:
+    # Registered by a real run, not by the test's helper: a good restore of
+    # it is never refused.
+    arbiter, _ = restored
+    dataset = build_dataset(arbiter)
+    run = arbiter.train("tune", submission(dataset), CTL)["run"]
+    assert arbiter.run_job(run) == 0
+    record = arbiter.run_record(run)["adapter"]
+    for directory in (arbiter.paths.models, arbiter.paths.models / "adapters"):
+        directory.chmod(0o755)  # as the layout makes them, whatever the umask
+    reference = f"{record['name']}@{record['sha256']}"
+    assert arbiter.verify_adapters() == {"ok": True, "adapters": [reference]}
+
+
+def test_no_adapter_after_a_restore(
+    restored: tuple[arb.Arbiter, FakeSystem], tmp_path: Path
+) -> None:
+    arbiter, _ = restored
+    models = arbiter.paths.models
+    adapters = models / "adapters"
+    assert not adapters.exists()
+    adapters.mkdir()
+    for directory in (models, adapters):
+        directory.chmod(0o755)
+    assert arbiter.verify_adapters() == {"ok": True, "adapters": []}
+    # The layout makes both directories; a restore that lost one fails.
+    adapters.rmdir()
+    with pytest.raises(arb.ArbiterError, match=f"^{re.escape(str(adapters))} is missing$"):
+        arbiter.verify_adapters()
+    lost = dataclasses.replace(arbiter.paths, models=tmp_path / "lost")
+    with pytest.raises(arb.ArbiterError, match=f"^{re.escape(str(tmp_path))}/lost is missing$"):
+        arb.Arbiter(lost, arbiter.config, arbiter.system).verify_adapters()
+
+
+def _rewrite(directory: Path, outside: Path) -> None:
+    (directory / "a.safetensors").chmod(0o644)
+    (directory / "a.safetensors").write_bytes(b"z")
+    (directory / "a.safetensors").chmod(0o444)
+
+
+def _extra(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    write(directory / "b.safetensors", "", 0o444)
+    directory.chmod(0o555)
+
+
+def _no_lineage(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    (directory / "LINEAGE.json").unlink()
+    directory.chmod(0o555)
+
+
+def _other_manifest(directory: Path, outside: Path) -> None:
+    data = json.loads((directory / "MANIFEST.json").read_text())
+    (directory / "MANIFEST.json").chmod(0o644)
+    (directory / "MANIFEST.json").write_text(json.dumps({**data, "sha256": "f" * 64}))
+    (directory / "MANIFEST.json").chmod(0o444)
+
+
+def _linked_file(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    (directory / "a.safetensors").unlink()
+    (directory / "a.safetensors").symlink_to(outside)
+    directory.chmod(0o555)
+
+
+def _linked_manifest(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    (directory / "MANIFEST.json").rename(outside.with_name("MANIFEST.json"))
+    (directory / "MANIFEST.json").symlink_to(outside.with_name("MANIFEST.json"))
+    directory.chmod(0o555)
+
+
+def _hard_link(directory: Path, outside: Path) -> None:
+    os.link(directory / "a.safetensors", outside.with_name("hard"))
+
+
+def _writable_file(directory: Path, outside: Path) -> None:
+    (directory / "a.safetensors").chmod(0o644)
+
+
+def _setuid_file(directory: Path, outside: Path) -> None:
+    (directory / "a.safetensors").chmod(0o4444)
+
+
+def _writable_directory(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+
+
+def _fifo(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    os.mkfifo(directory / "pipe", 0o444)
+    directory.chmod(0o555)
+
+
+def _not_a_digest(directory: Path, outside: Path) -> None:
+    directory.rename(directory.with_name("abc"))
+
+
+def _linked_adapter(directory: Path, outside: Path) -> None:
+    moved = outside.with_name("elsewhere")
+    directory.chmod(0o755)  # a directory moved elsewhere needs its own write access
+    directory.rename(moved)
+    moved.chmod(0o555)
+    directory.symlink_to(moved, target_is_directory=True)
+
+
+def _linked_name(directory: Path, outside: Path) -> None:
+    moved = outside.with_name("names")
+    directory.parent.rename(moved)
+    directory.parent.symlink_to(moved, target_is_directory=True)
+
+
+def _open_name(directory: Path, outside: Path) -> None:
+    directory.parent.chmod(0o775)
+
+
+def _stray_file(directory: Path, outside: Path) -> None:
+    (directory.parent.parent / "stray").write_bytes(b"")
+
+
+def _missing_file(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    (directory / "a.safetensors").unlink()
+    directory.chmod(0o555)
+
+
+def _manifest_not_json(directory: Path, outside: Path) -> None:
+    (directory / "MANIFEST.json").chmod(0o644)
+    (directory / "MANIFEST.json").write_text("{not json")
+    (directory / "MANIFEST.json").chmod(0o444)
+
+
+def _manifest_too_deep(directory: Path, outside: Path) -> None:
+    (directory / "MANIFEST.json").chmod(0o644)
+    (directory / "MANIFEST.json").write_text("[" * 100_000)
+    (directory / "MANIFEST.json").chmod(0o444)
+
+
+def _backslash_name(directory: Path, outside: Path) -> None:
+    directory.chmod(0o755)
+    write(directory / "a\\b", "", 0o444)
+    directory.chmod(0o555)
+
+
+def _invalid_name(directory: Path, outside: Path) -> None:
+    directory.parent.rename(directory.parent.with_name("Bad_Name"))
+
+
+def _empty_invalid_name(directory: Path, outside: Path) -> None:
+    (directory.parent.parent / "1-empty").mkdir()
+    (directory.parent.parent / "1-empty").chmod(0o755)
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        (_rewrite, "adapter damaged@[0-9a-f]{64}: its files do not match its hash"),
+        (_extra, "its files do not match its hash"),
+        (_no_lineage, r"no matching MANIFEST\.json and LINEAGE\.json"),
+        (_other_manifest, r"no matching MANIFEST\.json and LINEAGE\.json"),
+        (_linked_file, "a.safetensors is not a regular file or directory"),
+        (_linked_manifest, "MANIFEST.json is not a regular file or directory"),
+        (_hard_link, "a.safetensors is not a root's file with mode 0444 and one link"),
+        (_writable_file, "a.safetensors is not a root's file with mode 0444 and one link"),
+        (_setuid_file, "a.safetensors is not a root's file with mode 0444 and one link"),
+        (_writable_directory, "[0-9a-f]{64} is not root's with mode 0555"),
+        (_fifo, "pipe is not a regular file or directory"),
+        (_not_a_digest, "invalid adapter reference 'damaged@abc'"),
+        (_linked_adapter, "[0-9a-f]{64} is not a registered adapter"),
+        (_linked_name, "damaged is not a directory of adapters"),
+        (_open_name, "damaged must be owned by root and writable only by root"),
+        (_stray_file, "stray is not a directory of adapters"),
+        (_missing_file, "its files do not match its hash"),
+        (_manifest_not_json, r"no matching MANIFEST\.json and LINEAGE\.json"),
+        (_manifest_too_deep, r"no matching MANIFEST\.json and LINEAGE\.json"),
+        (
+            _backslash_name,
+            r"damaged/[0-9a-f]{64}: 'a\\\\b': a file name with a control character or a backslash",
+        ),
+        (_invalid_name, r"Bad_Name is not named as an adapter"),
+        (_empty_invalid_name, r"1-empty is not named as an adapter"),
+    ],
+)
+def test_a_damaged_adapter_fails_the_restore(
+    restored: tuple[arb.Arbiter, FakeSystem],
+    tmp_path: Path,
+    damage: Callable[[Path, Path], None],
+    message: str,
+) -> None:
+    arbiter, _ = restored
+    damaged = registered(arbiter, adapter(arbiter.paths, "damaged", {"a.safetensors": b"y"}))
+    registered(arbiter, adapter(arbiter.paths, "healthy", {"a.safetensors": b"x"}))
+    outside = write(tmp_path / "outside" / "file", "not the adapter's", 0o600)
+    damage(damaged, outside)
+    before = tree_state(arbiter.paths.models), tree_state(outside.parent)
+    with pytest.raises(arb.ArbiterError, match=message) as raised:
+        arbiter.verify_adapters()
+    text = str(raised.value)
+    assert text.startswith("the restored adapters do not match their registration: ")
+    # The healthy adapter is not named, and nothing is written, outside included.
+    assert "healthy" not in text
+    assert (tree_state(arbiter.paths.models), tree_state(outside.parent)) == before
+
+
+def test_every_damaged_adapter_is_named(restored: tuple[arb.Arbiter, FakeSystem]) -> None:
+    arbiter, _ = restored
+    first = registered(arbiter, adapter(arbiter.paths, "first", {"a.safetensors": b"x"}))
+    second = registered(arbiter, adapter(arbiter.paths, "second", {"a.safetensors": b"y"}))
+    third = registered(arbiter, adapter(arbiter.paths, "second", {"a.safetensors": b"w"}))
+    _writable_file(first, first)
+    _writable_directory(second, second)
+    _rewrite(third, third)  # a second problem under the same name
+    with pytest.raises(arb.ArbiterError) as raised:
+        arbiter.verify_adapters()
+    assert f"{first}/a.safetensors is not" in str(raised.value)
+    assert f"{second} is not root's" in str(raised.value)
+    assert f"adapter second@{third.name}: its files do not match its hash" in str(raised.value)
+    assert str(raised.value).count("; ") == 2
+
+
+def test_a_nested_record_is_part_of_the_hash(restored: tuple[arb.Arbiter, FakeSystem]) -> None:
+    # Only the top-level MANIFEST.json and LINEAGE.json are left out of the
+    # hash, as tree_files leaves them out; one in a sub-directory counts.
+    arbiter, _ = restored
+    files = {"a.safetensors": b"x", "sub/MANIFEST.json": b"{}", "sub/LINEAGE.json": b"{}"}
+    tune = registered(arbiter, adapter(arbiter.paths, "tune", files))
+    assert arbiter.verify_adapters()["adapters"] == [f"tune@{tune.name}"]
+    nested = tune / "sub" / "MANIFEST.json"
+    nested.chmod(0o644)
+    nested.write_bytes(b"[]")
+    nested.chmod(0o444)
+    with pytest.raises(arb.ArbiterError, match="its files do not match its hash"):
+        arbiter.verify_adapters()
+
+
+def test_a_file_that_cannot_be_read_is_named(
+    restored: tuple[arb.Arbiter, FakeSystem], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arbiter, _ = restored
+    tune = registered(arbiter, adapter(arbiter.paths, "tune", {"a.safetensors": b"x"}))
+
+    def failing(fd: int, size: int) -> bytes:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "read", failing)
+        with pytest.raises(arb.ArbiterError) as raised:
+            arbiter.verify_adapters()
+    # The files are read in sorted order; the first one fails.
+    assert f"{tune}/LINEAGE.json cannot be read: {os.strerror(errno.EIO)}" in str(raised.value)
+
+    def unlistable(fd: int) -> list[str]:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "listdir", unlistable)
+        with pytest.raises(arb.ArbiterError) as raised:
+            arbiter.verify_adapters()
+    assert str(raised.value) == (f"{tune.parent.parent} cannot be read: {os.strerror(errno.EIO)}")
+
+
+@pytest.mark.parametrize("level", ["models", "adapters"])
+def test_the_directories_above_the_adapters_are_roots_alone(
+    restored: tuple[arb.Arbiter, FakeSystem], tmp_path: Path, level: str
+) -> None:
+    arbiter, _ = restored
+    registered(arbiter, adapter(arbiter.paths, "tune", {"a.safetensors": b"x"}))
+    directory = arbiter.paths.models if level == "models" else arbiter.paths.models / level
+    directory.chmod(0o775)
+    with pytest.raises(arb.ArbiterError, match=f"{level} must be owned by root"):
+        arbiter.verify_adapters()
+    directory.chmod(0o755)
+    # Not the owner's: another UID stands for root.
+    other = dataclasses.replace(arbiter.paths, owner_uid=os.getuid() + 1)
+    with pytest.raises(arb.ArbiterError, match="models must be owned by root"):
+        arb.Arbiter(other, arbiter.config, arbiter.system).verify_adapters()
+    # A link in their place is not followed.
+    moved = tmp_path / "moved"
+    directory.rename(moved)
+    directory.symlink_to(moved, target_is_directory=True)
+    with pytest.raises(arb.ArbiterError, match=f"{level} is not a directory"):
+        arbiter.verify_adapters()
+
+
+def test_adapters_of_another_owner_fail(restored: tuple[arb.Arbiter, FakeSystem]) -> None:
+    # The tests run as a user, so another UID stands for "not root". The
+    # command stops at models/ with it; each level below is checked through
+    # the helper the command calls there, given that UID (adapters/ through
+    # the same check as models/).
+    arbiter, _ = restored
+    tune = registered(arbiter, adapter(arbiter.paths, "tune", {"a.safetensors": b"x"}))
+    reference, owner, other = f"tune@{tune.name}", os.getuid(), os.getuid() + 1
+    assert arb._registered_adapters(arbiter.paths.models, owner) == [reference]
+    paths = dataclasses.replace(arbiter.paths, owner_uid=other)
+    with pytest.raises(arb.ArbiterError, match="models must be owned by root"):
+        arb.Arbiter(paths, arbiter.config, arbiter.system).verify_adapters()
+    adapters = os.open(tune.parent.parent, os.O_RDONLY | os.O_DIRECTORY)
+    name = os.open(tune.parent, os.O_RDONLY | os.O_DIRECTORY)
+    files = os.open(tune, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(arb.ArbiterError, match="adapters must be owned by root"):
+            arb._held_by_root(adapters, tune.parent.parent, other)
+        problems: list[str] = []
+        assert arb._registered_name(adapters, "tune", tune.parent, other, problems) == []
+        assert problems == [f"{tune.parent} must be owned by root and writable only by root"]
+        with pytest.raises(arb.ArbiterError, match=f"{tune} is not root's with mode 0555"):
+            arb._registered_adapter(name, reference, tune, other)
+        with pytest.raises(arb.ArbiterError, match="is not a root's file with mode 0444"):
+            arb._registered_file(files, "a.safetensors", tune, "a", other)
+    finally:
+        for fd in (adapters, name, files):
+            os.close(fd)
 
 
 def test_changed_weights_are_refused(lab: tuple[arb.Arbiter, FakeSystem]) -> None:
@@ -1240,6 +1610,21 @@ def test_main(lab: tuple[arb.Arbiter, FakeSystem], capsys: pytest.CaptureFixture
     assert json.loads(capsys.readouterr().out)["mode"] == "serving"
     assert arb.main(["render", "dep-none@1"], lambda: arbiter) == 1
     assert "no deployment" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_verify_adapters_on_the_command_line(
+    restored: tuple[arb.Arbiter, FakeSystem], capsys: pytest.CaptureFixture[str]
+) -> None:
+    arbiter, _ = restored
+    reference = adapter(arbiter.paths, "refplat-tune", {"a.safetensors": b"x"})
+    directory = registered(arbiter, reference)
+    assert arb.main(["verify-adapters"], lambda: arbiter) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "adapters": [reference]}
+    _rewrite(directory, directory)
+    assert arb.main(["verify-adapters"], lambda: arbiter) == 1
+    error = json.loads(capsys.readouterr().out)
+    assert error["ok"] is False
+    assert f"adapter {reference}: its files do not match its hash" in error["error"]
 
 
 def test_load_config(tmp_path: Path) -> None:
