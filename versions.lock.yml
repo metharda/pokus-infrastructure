@@ -400,16 +400,19 @@ packages:
   source: >-
     Repository indexes read on 2026-10-05: download.docker.com (apt Packages
     and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container
-    toolkit repository (gh-pages branch of NVIDIA/libnvidia-container),
-    archive.ubuntu.com; the newest version in each index. Tailscale on the
-    apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed
-    InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12):
-    Docker, the NVIDIA container toolkit, the NVIDIA driver and Tailscale on
-    the versions of the other releases, each found in its signed index with
-    make lock-pins. Incus (Zabbly), both architectures: make lock-pins at
+    toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the
+    newest version in each index. Tailscale on the apt releases: make
+    lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index
+    sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container
+    toolkit and Tailscale on the versions of the other releases, each found in
+    its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at
     2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index,
-    each with the signed InRelease and the index sha256 checked. verified_on
-    is the oldest of these reads.
+    each with the signed InRelease and the index sha256 checked. The NVIDIA
+    driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z,
+    the newest version both archive.ubuntu.com (amd64) and
+    ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted
+    pocket, each with the signed InRelease and the index sha256 checked.
+    verified_on is the oldest of these reads.
   docker:
     ubuntu-24.04:
       docker-ce: "5:29.8.2-1~ubuntu.24.04~noble"
@@ -513,13 +516,15 @@ packages:
   nvidia_driver:
     # Bare-metal and VM hosts with install_nvidia_driver: auto.
     # Branch 580 is the one that provides CUDA 13.0, which the pinned
-    # vLLM image needs; Ubuntu's restricted pocket (-updates) read on
-    # 2026-10-05 (26.04 on 2026-11-12: the same upstream release, so the same
-    # GPU list). The other families are not reachable from the build environment.
-    ubuntu-24.04: {nvidia-driver-580-open: "580.178.04-0ubuntu0.24.04.1"}
-    ubuntu-22.04: {nvidia-driver-580-open: "580.178.04-0ubuntu0.22.04.1"}
+    # vLLM image needs; Ubuntu's restricted pocket (-updates and -security,
+    # amd64 and arm64) read on 2026-12-04, when the versions pinned on
+    # 2026-10-05 and 2026-11-12 were no longer in the index; one upstream
+    # release on every Ubuntu release, so one GPU list. The other families are
+    # not reachable from the build environment.
+    ubuntu-24.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.24.04.1"}
+    ubuntu-22.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.22.04.1"}
     # After the others: lock-pins reads the GPU list from the first release.
-    ubuntu-26.04: {nvidia-driver-580-open: "580.178.04-0ubuntu0.26.04.1"}
+    ubuntu-26.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.26.04.1"}
     debian-13: "TODO(verify)"
     fedora-43: "TODO(verify)"
     fedora-44: "TODO(verify)"
@@ -555,25 +560,25 @@ nvidia_driver_gpus:
   # NVIDIA's supported-gpus.json of the release; make lock-pins pins and
   # cross-checks them, make lock-check reads the package again and recomputes
   # them. A driver release without a list installs no driver automatically.
-  verified_on: 2026-11-12
+  verified_on: 2026-12-04
   source: >-
-    make lock-pins at 2026-11-12T18:13:00Z (the signed index, the package's and the
+    make lock-pins at 2026-12-04T17:55:23Z (the signed index, the package's and the
     list's sha256 and the cross-checks of each entry's comment)
   releases:
-    "580.178.04":
-      # supported-gpus.json of NVIDIA driver 580.178.04, from Ubuntu's
-      # nvidia-kernel-common-580 580.178.04-0ubuntu0.24.04.1 (noble-updates restricted:
+    "580.196.07":
+      # supported-gpus.json of NVIDIA driver 580.196.07, from Ubuntu's
+      # nvidia-kernel-common-580 580.196.07-0ubuntu0.24.04.1 (noble-updates restricted:
       # InRelease signed by the Ubuntu archive keyring; Packages.xz sha256
-      # e06025d4b51b22e39e1f575e94bb592426a581cd5d20d97465d8497346d1b6a9)
-      # cross-checked: the 289 open-module IDs equal NVIDIA's open-gpu-kernel-modules
-      # README at tag 580.178.04 and the Modaliases of nvidia-driver-580-open; the 449
+      # ca344fb68fe35b59b8cf0003e8502832a06fa9d6b108e5d054d12d89758394aa)
+      # cross-checked: the 290 open-module IDs equal NVIDIA's open-gpu-kernel-modules
+      # README at tag 580.196.07 and the Modaliases of nvidia-driver-580-open; the 450
       # current IDs equal the Modaliases of nvidia-driver-580
-      # the same file in ubuntu-22.04 (580.178.04-0ubuntu0.22.04.1)
-      # the same file in ubuntu-26.04 (580.178.04-0ubuntu0.26.04.1)
-      source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.178.04-0ubuntu0.24.04.1_amd64.deb
-      package_sha256: f15c8327d015b0f4e0718831e2a114983d33d961d89b4e13350b476a6ea302d6
+      # the same file in ubuntu-22.04 (580.196.07-0ubuntu0.22.04.1)
+      # the same file in ubuntu-26.04 (580.196.07-0ubuntu0.26.04.1)
+      source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.196.07-0ubuntu0.24.04.1_amd64.deb
+      package_sha256: 25e7c36011b383804bdecf3f0f939b8fa75b77e9ad692213c75956b9d4b3aab4
       path: usr/share/doc/nvidia-kernel-common-580/supported-gpus.json
-      sha256: 2fd600dd713ad843006aec6d3c2abf6787d45a2cbf55053b0c07b26e693d1c05
+      sha256: f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e
       open_module: [
         "1E02", "1E04", "1E07", "1E09", "1E30", "1E36", "1E78", "1E81", "1E82", "1E84", "1E87", "1E89",
         "1E90", "1E91", "1E93", "1EB0", "1EB1", "1EB5", "1EB6", "1EB8", "1EC2", "1EC7", "1ED0", "1ED1",
@@ -599,7 +604,7 @@ nvidia_driver_gpus:
         "2BB5", "2BB9", "2C02", "2C05", "2C18", "2C19", "2C31", "2C33", "2C34", "2C38", "2C39", "2C58",
         "2C59", "2C77", "2C79", "2D04", "2D05", "2D18", "2D19", "2D30", "2D39", "2D58", "2D59", "2D79",
         "2D83", "2D98", "2DB8", "2DB9", "2DD8", "2DF9", "2E12", "2F04", "2F18", "2F38", "2F58", "3182",
-        "31C2"
+        "31C2", "31C3"
       ]
       proprietary_only: [
         "1340", "1341", "1344", "1346", "1347", "1348", "1349", "134B", "134D", "134E", "134F", "137A",

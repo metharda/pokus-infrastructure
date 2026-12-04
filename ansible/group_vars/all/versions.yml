@@ -2,7 +2,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # bootstrap.sh stops when pinka_versions_lock_sha256 is not the sha256 of
 # versions.lock.yml.
-pinka_versions_lock_sha256: "115ea3941e1658947442362f98c43b530540a2ed7c302856dc4127487b844f62"
+pinka_versions_lock_sha256: "a3914c5ac616d5c88aeb32b87b781c67c59fe285a6d60e213e4df0bf7dbc9d09"
 pinka_versions:
   schema_version: 1
   verified_on: '2026-10-05'
@@ -355,13 +355,15 @@ pinka_versions:
     verified_on: '2026-10-05'
     source: 'Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata
       for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of
-      NVIDIA/libnvidia-container), archive.ubuntu.com; the newest version in each index. Tailscale on
-      the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index
-      sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit, the NVIDIA driver
-      and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins.
-      Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of
-      6.0.7 in each release''s index, each with the signed InRelease and the index sha256 checked. verified_on
-      is the oldest of these reads.'
+      NVIDIA/libnvidia-container); the newest version in each index. Tailscale on the apt releases: make
+      lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu
+      26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other
+      releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures:
+      make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release''s index, each
+      with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases:
+      make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports
+      (arm64) list in each release''s restricted pocket, each with the signed InRelease and the index
+      sha256 checked. verified_on is the oldest of these reads.'
     docker:
       ubuntu-24.04:
         docker-ce: 5:29.8.2-1~ubuntu.24.04~noble
@@ -489,11 +491,11 @@ pinka_versions:
       opensuse-leap-16.0: TODO(verify)
     nvidia_driver:
       ubuntu-24.04:
-        nvidia-driver-580-open: 580.178.04-0ubuntu0.24.04.1
+        nvidia-driver-580-open: 580.196.07-0ubuntu0.24.04.1
       ubuntu-22.04:
-        nvidia-driver-580-open: 580.178.04-0ubuntu0.22.04.1
+        nvidia-driver-580-open: 580.196.07-0ubuntu0.22.04.1
       ubuntu-26.04:
-        nvidia-driver-580-open: 580.178.04-0ubuntu0.26.04.1
+        nvidia-driver-580-open: 580.196.07-0ubuntu0.26.04.1
       debian-13: TODO(verify)
       fedora-43: TODO(verify)
       fedora-44: TODO(verify)
@@ -517,15 +519,15 @@ pinka_versions:
       opensuse-leap-15.6: TODO(verify)
       opensuse-leap-16.0: TODO(verify)
   nvidia_driver_gpus:
-    verified_on: '2026-11-12'
-    source: make lock-pins at 2026-11-12T18:13:00Z (the signed index, the package's and the list's sha256
+    verified_on: '2026-12-04'
+    source: make lock-pins at 2026-12-04T17:55:23Z (the signed index, the package's and the list's sha256
       and the cross-checks of each entry's comment)
     releases:
-      580.178.04:
-        source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.178.04-0ubuntu0.24.04.1_amd64.deb
-        package_sha256: f15c8327d015b0f4e0718831e2a114983d33d961d89b4e13350b476a6ea302d6
+      580.196.07:
+        source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.196.07-0ubuntu0.24.04.1_amd64.deb
+        package_sha256: 25e7c36011b383804bdecf3f0f939b8fa75b77e9ad692213c75956b9d4b3aab4
         path: usr/share/doc/nvidia-kernel-common-580/supported-gpus.json
-        sha256: 2fd600dd713ad843006aec6d3c2abf6787d45a2cbf55053b0c07b26e693d1c05
+        sha256: f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e
         open_module:
           - 1E02
           - 1E04
@@ -816,6 +818,7 @@ pinka_versions:
           - 2F58
           - '3182'
           - 31C2
+          - 31C3
         proprietary_only:
           - '1340'
           - '1341'

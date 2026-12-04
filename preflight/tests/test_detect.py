@@ -395,7 +395,7 @@ class GpuTest(TempRootCase):
         self.assertEqual((info.pci_device, info.open_module_drivers), (None, []))
         # The generated lists: the owner's Kepler and Pascal cards get no driver, Turing does;
         # the release supports Pascal only with its proprietary module, Kepler not at all.
-        pinned = gpu.load_gpu_lists()["580.178.04"]
+        pinned = gpu.load_gpu_lists()["580.196.07"]
         self.assertIn("1E04", pinned.open_module)
         self.assertNotIn("1287", pinned.open_module | pinned.proprietary_only)
         self.assertNotIn("1D01", pinned.open_module)

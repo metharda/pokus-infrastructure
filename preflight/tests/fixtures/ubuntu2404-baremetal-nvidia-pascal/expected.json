@@ -9,7 +9,7 @@
   "outcome": "degraded",
   "pci_device": "10de:1d01",
   "proprietary_only_drivers": [
-    "580.178.04"
+    "580.196.07"
   ],
   "provider": "baremetal",
   "warnings_contain": [

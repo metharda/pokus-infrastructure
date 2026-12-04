@@ -14,7 +14,7 @@ Hardware
   disk var_lib: /var/lib ext4, 400.0 GiB free of 1000.0 GiB
 GPU
   -, - GiB, driver - (CUDA -), compute -, path native, usable no
-  PCI 10de:1d01, supported by the open kernel module of the pinned driver: none (only by the proprietary module of 580.178.04)
+  PCI 10de:1d01, supported by the open kernel module of the pinned driver: none (only by the proprietary module of 580.196.07)
 Capabilities
   cgroup2 yes, tun yes, KVM usable yes, dm_thin_pool yes, Secure Boot disabled
   MAC apparmor (enabled), firewall backend nftables, storage lvm

@@ -107,7 +107,7 @@ Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerp
 
 ## Packages
 
-Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container), archive.ubuntu.com; the newest version in each index. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit, the NVIDIA driver and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. verified_on is the oldest of these reads.
+Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. verified_on is the oldest of these reads.
 
 ### docker
 
@@ -220,9 +220,9 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 
 | Release | Package | Version |
 | --- | --- | --- |
-| ubuntu-24.04 | nvidia-driver-580-open | `580.178.04-0ubuntu0.24.04.1` |
-| ubuntu-22.04 | nvidia-driver-580-open | `580.178.04-0ubuntu0.22.04.1` |
-| ubuntu-26.04 | nvidia-driver-580-open | `580.178.04-0ubuntu0.26.04.1` |
+| ubuntu-24.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.24.04.1` |
+| ubuntu-22.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.22.04.1` |
+| ubuntu-26.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.26.04.1` |
 | debian-13 | — | TODO(verify) |
 | fedora-43 | — | TODO(verify) |
 | fedora-44 | — | TODO(verify) |
@@ -269,13 +269,13 @@ Verified on 2026-10-17. Source: make lock-pins at 2026-10-17T22:47:21Z: build 20
 
 ## NVIDIA driver GPU lists
 
-Verified on 2026-11-12. Source: make lock-pins at 2026-11-12T18:13:00Z (the signed index, the package's and the list's sha256 and the cross-checks of each entry's comment)
+Verified on 2026-12-04. Source: make lock-pins at 2026-12-04T17:55:23Z (the signed index, the package's and the list's sha256 and the cross-checks of each entry's comment)
 
 A driver is installed automatically only for a GPU whose PCI device ID is in the open-module list of the pinned release ([Bare-metal hosts](../providers/baremetal.md#which-gpus-get-a-driver)).
 
 | Driver release | File | sha256 | Open-module IDs | Proprietary-only IDs |
 | --- | --- | --- | --- | --- |
-| `580.178.04` | `usr/share/doc/nvidia-kernel-common-580/supported-gpus.json` | `2fd600dd713ad843006aec6d3c2abf6787d45a2cbf55053b0c07b26e693d1c05` | 289 | 160 |
+| `580.196.07` | `usr/share/doc/nvidia-kernel-common-580/supported-gpus.json` | `f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e` | 290 | 160 |
 
 ## GitHub SSH host keys
 

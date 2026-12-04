@@ -65,7 +65,7 @@ and shows it on the GPU line with the pinned releases that support it:
 ```text
 GPU
   -, - GiB, driver - (CUDA -), compute -, path native, usable no
-  PCI 10de:1d01, supported by the open kernel module of the pinned driver: none (only by the proprietary module of 580.178.04)
+  PCI 10de:1d01, supported by the open kernel module of the pinned driver: none (only by the proprietary module of 580.196.07)
 ```
 
 A GPU outside the open-module list is no usable GPU, and preflight's warning

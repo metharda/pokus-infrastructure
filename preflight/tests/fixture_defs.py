@@ -455,7 +455,7 @@ def nvsmi_version(driver: str, cuda: str) -> str:
     )
 
 
-# PCI device IDs from NVIDIA's supported-gpus.json of driver 580.178.04 (the
+# PCI device IDs from NVIDIA's supported-gpus.json of driver 580.196.07 (the
 # GPU list of versions.lock.yml): the RTX 4070 and the RTX 2080 Ti (Turing) are
 # supported by the open kernel module, the GeForce 1030 (Pascal) only by the
 # proprietary module, the GeForce 730 (Kepler) only by the 470 legacy branch.
@@ -476,7 +476,7 @@ SERVED_MODEL = {
 RTX_2080_TI_DEVID = "0x1e04"
 PASCAL_1030_DEVID = "0x1d01"
 KEPLER_730_DEVID = "0x1287"
-OPEN_DRIVERS = ["580.178.04"]
+OPEN_DRIVERS = ["580.196.07"]
 
 
 def nvidia_pci(
