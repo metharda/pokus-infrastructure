@@ -27,6 +27,15 @@ inference_control_denied_paths:
   - /srv/pinka/restricted
   - /srv/pinka/artifacts
   - /var/lib/pinka/git
+# Seconds the endpoint's POST /activate waits for the GPU arbiter: its serve
+# timeout plus a margin.
+inference_control_activate_timeout: "{{ gpu_arbiter_serve_timeout | default(1200) | int + 300 }}"
+# Seconds the endpoint's POST /verify can take, less vllm-verify's 5 s pause
+# before its last health check: its wait for vLLM's health, then the
+# verification's requests (a last health check, the model list and two chat
+# completions), each with vllm-verify's 120 s timeout. The 60 s the forwarder
+# adds below cover the pause.
+inference_control_verify_seconds: "{{ inference_control_verify_wait | int + 4 * 120 }}"
 # control.json: the fields of the endpoint's Config. The address comes from
 # `tailscale ip -4` (tasks/endpoint.yml); 127.0.0.1 only in check mode on a
 # host that is not on the tailnet yet.
@@ -38,7 +47,7 @@ inference_control_settings:
   key: "{{ inference_control_key }}"
   peer: "{{ inference_control_peer_cert }}"
   gpu_socket: /run/pinka/gpu.sock
-  activate_timeout: "{{ gpu_arbiter_serve_timeout | default(1200) | int + 300 }}"
+  activate_timeout: "{{ inference_control_activate_timeout | int }}"
   gpu_metrics: "http://127.0.0.1:{{ pinka_internal_ports.gpu_exporter }}/metrics"
   current: /etc/pinka/vllm/current.yml
   verify: [/usr/local/libexec/pinka/vllm-verify]
@@ -51,6 +60,12 @@ inference_control_forwarder_program: /usr/local/libexec/pinka/inference-forwarde
 inference_control_forwarder_config: "{{ inference_control_dir }}/forwarder.json"
 inference_control_forwarder_unit: pinka-inference-forwarder.service
 # forwarder.json: the fields of the forwarder's Config.
+# The forwarder closes a connection that passes nothing, in either direction,
+# for its port's idle timeout, so a lost inference node never makes a request
+# hang: 300 s on the API port; on the control port 60 s more than its longest
+# request (POST /activate or POST /verify), which sends nothing until it
+# answers. The lab node computes it from the same variables as the inference
+# node's endpoint.
 inference_control_forwarder_settings:
   remote: "{{ inference_remote_node }}"
   listen: 127.0.0.1
@@ -59,3 +74,7 @@ inference_control_forwarder_settings:
   cert: "{{ inference_control_cert }}"
   key: "{{ inference_control_key }}"
   peer: "{{ inference_control_peer_cert }}"
+  idle_timeout: 300
+  control_idle_timeout: >-
+    {{ [inference_control_activate_timeout | int, inference_control_verify_seconds | int]
+       | max + 60 }}

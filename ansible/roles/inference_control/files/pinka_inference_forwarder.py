@@ -13,6 +13,13 @@ client certificate, and only the paired node's own certificate accepted
 (``peer.crt``, compared by its SHA-256). Platform services handle no TLS and
 no keys and stay on the loopback; who among them may connect is the
 inference guard's business (ADR-0016). Standard library only.
+
+When the inference node is lost, requests fail and never hang: a new
+connection fails when the paired node has not completed TLS within the
+connect timeout (15 s), and an established one is closed once nothing has
+passed in either direction for its port's idle timeout: 300 s on the API
+port; on the control port longer than its longest request, so that an
+activation or a verification still under way is never cut.
 """
 
 from __future__ import annotations
@@ -22,14 +29,21 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import math
 import ssl
 import sys
+import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 CHUNK = 65536
+# Seconds a new connection may take to the paired node, TLS included.
 CONNECT_TIMEOUT = 15.0
+
+Clock = Callable[[], float]
+Sleep = Callable[[float], Awaitable[None]]
 
 
 @dataclass(frozen=True)
@@ -44,6 +58,9 @@ class Config:
         cert: This node's certificate (the client certificate).
         key: This node's private key.
         peer: The paired inference node's certificate (the only accepted server).
+        idle_timeout: Seconds a connection to the API port may pass nothing,
+            in either direction, before it is closed.
+        control_idle_timeout: The same for the control port.
     """
 
     remote: str
@@ -53,6 +70,8 @@ class Config:
     cert: Path = Path("/etc/pinka/inference/self.crt")
     key: Path = Path("/etc/pinka/inference/self.key")
     peer: Path = Path("/etc/pinka/inference/peer.crt")
+    idle_timeout: float = 300.0
+    control_idle_timeout: float = 1560.0
 
     @classmethod
     def load(cls, path: Path) -> Config:
@@ -63,11 +82,23 @@ class Config:
 
         Returns:
             The configuration.
+
+        Raises:
+            ValueError: An idle timeout is not a positive number of seconds.
         """
         data = json.loads(path.read_text(encoding="utf-8"))
         values: dict[str, Any] = {
             k: Path(v) if k in {"cert", "key", "peer"} else v for k, v in data.items()
         }
+        for key in ("idle_timeout", "control_idle_timeout"):
+            value = values.get(key, 1)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{key} must be a positive number of seconds, not {value!r}")
         return cls(**values)
 
 
@@ -120,16 +151,62 @@ def is_peer(writer: asyncio.StreamWriter, fingerprint: str) -> bool:
     return der is not None and hashlib.sha256(der).hexdigest() == fingerprint
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+class Activity:
+    """When data last passed through a connection, in either direction."""
+
+    def __init__(self, clock: Clock) -> None:
+        """Start counting from now.
+
+        Args:
+            clock: Monotonic clock in seconds.
+        """
+        self.clock = clock
+        self.last = clock()
+
+    def touch(self) -> None:
+        """Data passed now."""
+        self.last = self.clock()
+
+
+async def _pump(
+    reader: asyncio.StreamReader, writer: asyncio.StreamWriter, activity: Activity
+) -> None:
     try:
         while data := await reader.read(CHUNK):
+            activity.touch()
             writer.write(data)
             await writer.drain()
-    except (ConnectionError, asyncio.IncompleteReadError, ssl.SSLError):
+    except (OSError, asyncio.IncompleteReadError):
+        # A lost peer (reset, unreachable, timed out) or a TLS error: the
+        # connection is over, and both sides are closed.
         pass
     finally:
         with contextlib.suppress(Exception):
             writer.close()
+
+
+async def close_when_idle(
+    activity: Activity,
+    writers: tuple[asyncio.StreamWriter, ...],
+    *,
+    idle_timeout: float,
+    sleep: Sleep,
+) -> None:
+    """Abort both sides of a connection once it has been idle for the idle timeout.
+
+    Aborting, not closing, so that a peer that is gone holds nothing open (no
+    TLS close_notify to wait for); a pump blocked on a full buffer ends too.
+
+    Args:
+        activity: The connection's last activity.
+        writers: Both sides of the connection.
+        idle_timeout: Seconds without data.
+        sleep: Waits the given seconds.
+    """
+    while (remaining := activity.last + idle_timeout - activity.clock()) > 0:
+        await sleep(remaining)
+    for writer in writers:
+        writer.transport.abort()
 
 
 async def forward(
@@ -140,6 +217,9 @@ async def forward(
     context: ssl.SSLContext,
     fingerprint: str,
     port: int,
+    idle_timeout: float,
+    clock: Clock = time.monotonic,
+    sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Pass one loopback connection through to the paired node.
 
@@ -150,6 +230,9 @@ async def forward(
         context: The client TLS context.
         fingerprint: Paired certificate.
         port: The same port on the inference node.
+        idle_timeout: Seconds the connection may pass nothing before it is closed.
+        clock: Monotonic clock in seconds, for the idle timeout.
+        sleep: Waits the given seconds, for the idle timeout.
     """
     try:
         up_reader, up_writer = await asyncio.wait_for(
@@ -163,14 +246,36 @@ async def forward(
         up_writer.close()
         writer.close()
         return
-    await asyncio.gather(_pump(reader, up_writer), _pump(up_reader, writer))
+    activity = Activity(clock)
+    pumps = (
+        asyncio.ensure_future(_pump(reader, up_writer, activity)),
+        asyncio.ensure_future(_pump(up_reader, writer, activity)),
+    )
+    watcher = asyncio.ensure_future(
+        close_when_idle(activity, (writer, up_writer), idle_timeout=idle_timeout, sleep=sleep)
+    )
+    try:
+        await asyncio.gather(*pumps)
+    except BaseException:
+        # Cancelled, or a pump failed unexpectedly: nothing of the connection stays.
+        for side in (writer, up_writer):
+            side.transport.abort()
+        raise
+    finally:
+        for task in (*pumps, watcher):
+            task.cancel()
+        await asyncio.gather(*pumps, watcher, return_exceptions=True)
 
 
-async def serve(config: Config) -> None:
+async def serve(
+    config: Config, *, clock: Clock = time.monotonic, sleep: Sleep = asyncio.sleep
+) -> None:
     """Run both listeners until the process is stopped.
 
     Args:
         config: Settings.
+        clock: Monotonic clock in seconds, for the idle timeout.
+        sleep: Waits the given seconds, for the idle timeout.
     """
     context = client_context(config)
     fingerprint = peer_fingerprint(config.peer)
@@ -187,6 +292,11 @@ async def serve(config: Config) -> None:
                 context=context,
                 fingerprint=fingerprint,
                 port=port,
+                idle_timeout=(
+                    config.idle_timeout if port == config.api_port else config.control_idle_timeout
+                ),
+                clock=clock,
+                sleep=sleep,
             )
 
         servers.append(await asyncio.start_server(on_connect, config.listen, port))

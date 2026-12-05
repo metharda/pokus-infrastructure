@@ -295,6 +295,7 @@ class FakeSystem(System):
         self.calls: list[list[str]] = []
         self.interactive_calls: list[tuple[list[str], dict[str, str]]] = []
         self.http_calls: list[tuple[str, str, bytes | None]] = []
+        self.http_timeouts: list[float] = []
         self.unix_calls: list[tuple[str, str, bytes | None]] = []
         self.written: dict[str, tuple[str, int]] = {}
         # The GPU arbiter's answers by request kind, and the requests it got.
@@ -359,6 +360,7 @@ class FakeSystem(System):
         self, method: str, url: str, body: bytes | None = None, timeout: float = 10.0
     ) -> HttpResponse:
         self.http_calls.append((method, url, body))
+        self.http_timeouts.append(timeout)
         answer = self._lookup(self.http_answers, f"{method} {url}")
         if callable(answer):
             answer = answer((method, url, body))

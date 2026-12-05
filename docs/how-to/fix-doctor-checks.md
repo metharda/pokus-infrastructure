@@ -321,6 +321,46 @@ node: OTLP gRPC); before a pairing it admits nobody. One of these is wrong:
 - The pairing port is open: `pinka pair show` is waiting, or was stopped
   less than a minute ago; the port closes by itself.
 
+## `inference.remote`: the paired inference node does not answer {#check-inference-remote}
+
+Lab nodes only (`node_role: lab`), once `inference_remote_node` is set and
+the nodes are paired (`/etc/pinka/inference/peer.crt` exists; before that,
+`inference.pairing` says what is missing). Doctor asks the paired inference
+node for `GET /health` through the inference forwarder on
+`127.0.0.1:18710`, and the message names the node.
+One of these is wrong:
+
+- Nothing answers: the inference node is powered off, off the tailnet, or
+  its control endpoint is down; or the forwarder here is not running. While
+  this lasts, the platform's requests through the forwarder fail rather than
+  hang, and nothing falls back to another node or model. On the inference
+  node:
+
+    <!-- qa:skip reason="needs a split-inference pair" -->
+    ```bash
+    systemctl status pinka-inference-control.service
+    tailscale status
+    ```
+
+    and here:
+
+    <!-- qa:skip reason="needs a split-inference pair" -->
+    ```bash
+    systemctl status pinka-inference-forwarder.service
+    ```
+
+  When the node answers again, nothing needs pairing again: the next
+  requests succeed, and platform services the health gate held back start
+  with the next `pinka start`.
+- The node answers, but its vLLM does not while a deployment is active
+  there: run `pinka doctor` on the inference node (its `gpu.vllm` check)
+  and reactivate the deployment.
+- Another answer than the control endpoint's health report: the port is
+  not the forwarder's; check that `pinka-inference-forwarder.service` owns
+  `127.0.0.1:18710` (`sudo ss -ltnp`).
+
+The check passes when the node answers and no deployment is active there.
+
 ## `gpu.arbiter`: the GPU arbiter's socket, mode or log is wrong {#check-gpu-arbiter}
 
 One of these is wrong:

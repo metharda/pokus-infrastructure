@@ -22,6 +22,7 @@ from typing import Any
 
 from pinka_lab import commands, golden, pool, window
 from pinka_lab.doctor import Check, Context, Outcome, failed, passed, skipped
+from pinka_lab.system import HttpResponse
 from pinka_preflight.detect import access as access_detect
 from pinka_preflight.detect import gpu
 from pinka_preflight.detect.lab import LAB_SLICE, LAB_UNIT_PREFIX
@@ -901,6 +902,74 @@ def check_pairing(ctx: Context) -> Outcome:
     if problems:
         return failed("; ".join(problems))
     return passed(f"paired with {configured}, certificates valid for {renew}+ days")
+
+
+# Seconds doctor waits for the paired node's /health through the forwarder
+# (each connect or read): longer than the forwarder's connect timeout (15 s)
+# plus the control endpoint's own wait for vLLM (10 s), so a node that cannot
+# be reached shows as the forwarder's closed connection. A node lost after the
+# connection was made shows as this wait running out; either way the message
+# names the node.
+REMOTE_HEALTH_TIMEOUT = 30.0
+
+
+def _remote_health(response: HttpResponse, where: str) -> tuple[str, dict[str, Any]]:
+    """The paired node's health report, or what is wrong with the answer."""
+    if response.status == 0:
+        reason = response.body.strip() or "the connection was closed"
+        return f"{where}, does not answer: {reason}", {}
+    if response.status != 200:  # noqa: PLR2004
+        return f"{where}, answered GET /health with {response.status}", {}
+    try:
+        health = json.loads(response.body)
+    except ValueError:
+        health = None
+    if not isinstance(health, dict) or not isinstance(health.get("ok"), bool):
+        return f"{where}, answered GET /health without its health report", {}
+    return "", health
+
+
+def _remote_skip(ctx: Context, peer: str) -> str:
+    """Why the paired node is not asked: not a lab node, or not paired yet."""
+    if ctx.config.node_role != "lab":
+        return "only a lab node uses a remote inference node"
+    if not peer:
+        return "not paired yet (inference_remote_node is not set)"
+    directory = str(ctx.config.get("inference", "dir", default="/etc/pinka/inference"))
+    if ctx.system.info(f"{directory}/peer.crt") is None:
+        return f"not paired yet ({directory}/peer.crt is missing; see inference.pairing)"
+    return ""
+
+
+def check_remote_inference(ctx: Context) -> Outcome:
+    """Lab node: the paired inference node answers GET /health through the forwarder."""
+    peer = str(ctx.config.get("inference", "peer", default=""))
+    reason = _remote_skip(ctx, peer)
+    if reason:
+        return skipped(reason)
+    port = int(ctx.config.get("inference", "control_port", default=18710))
+    url = f"http://127.0.0.1:{port}/health"
+    where = f"the inference node {peer}, through the forwarder ({url})"
+    problem, health = _remote_health(
+        ctx.system.http("GET", url, timeout=REMOTE_HEALTH_TIMEOUT), where
+    )
+    if problem:
+        return failed(problem)
+    deployment = health.get("deployment")
+    name = (
+        f"{deployment['id']}@{deployment.get('version')}"
+        if isinstance(deployment, dict) and deployment.get("id")
+        else ""
+    )
+    if health["ok"]:
+        serving = f", serving {name}" if name else ""
+        return passed(f"{peer} answers through the forwarder; its vLLM is healthy{serving}")
+    if not name:
+        return passed(f"{peer} answers through the forwarder; no deployment is active there")
+    return failed(
+        f"{where}, answers, but its vLLM does not: /health answered "
+        f"{health.get('vllm_status') or 'nothing'} while {name} is active"
+    )
 
 
 SPLIT_GUARD_TABLE = "pinka_split_guard"
@@ -3574,6 +3643,16 @@ CHECKS: tuple[Check, ...] = (
         "Pair the nodes again if the record has no address, then run bootstrap with --tags "
         "firewall (`systemctl restart pinka-split-guard.service` reloads it).",
         check_split_guard,
+    ),
+    Check(
+        "inference.remote",
+        "Lab node: the paired inference node answers GET /health through the inference "
+        "forwarder, and its vLLM is healthy while a deployment is active there.",
+        "error",
+        "Bring the inference node back: powered on, on the tailnet, its control endpoint "
+        "running (`systemctl status pinka-inference-control.service` there); here "
+        "`systemctl status pinka-inference-forwarder.service`. Nothing needs pairing again.",
+        check_remote_inference,
     ),
     Check(
         "disk.free_space",

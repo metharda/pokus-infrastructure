@@ -2669,3 +2669,86 @@ class LabRootTest(Base):
         self.assertOutcome(run(checks.check_lab_root, FakeSystem()), "skip", "no install record")
         none = FakeSystem(files={RECORD: json.dumps({"schema_version": 1})})
         self.assertOutcome(run(checks.check_lab_root, none), "pass", "no identity recorded yet")
+
+
+class RemoteInferenceTest(Base):
+    URL = "GET http://127.0.0.1:18710/health"
+    PEER_CRT = "/etc/pinka/inference/peer.crt"
+
+    def system(self, answer: Any = None, paired: bool = True) -> FakeSystem:
+        infos = {self.PEER_CRT: info("root", "root", 0o644)} if paired else {}
+        return FakeSystem(http={} if answer is None else {self.URL: answer}, infos=infos)
+
+    def check(
+        self, answer: Any = None, role: str = "lab", peer: str = "pinka-gpu", paired: bool = True
+    ) -> Outcome:
+        return run(
+            checks.check_remote_inference,
+            self.system(answer, paired),
+            node_role=role,
+            inference__peer=peer,
+        )
+
+    @staticmethod
+    def health(ok: bool, deployment: Any = None, vllm_status: int = 200) -> tuple[int, str]:
+        report = {"ok": ok, "vllm_status": vllm_status, "deployment": deployment}
+        return 200, json.dumps({**report, "fingerprint": None})
+
+    def test_only_on_a_paired_lab_node(self) -> None:
+        for role in ("full", "inference"):
+            self.assertOutcome(self.check(self.health(True), role=role), "skip", "lab node")
+        self.assertOutcome(
+            self.check(self.health(True), peer=""), "skip", "inference_remote_node is not set"
+        )
+        # Configured, but not paired yet: the forwarder does not run, and
+        # inference.pairing says what is missing.
+        self.assertOutcome(
+            self.check(self.health(True), paired=False), "skip", "peer.crt is missing"
+        )
+
+    def test_the_node_answers(self) -> None:
+        serving = self.health(True, {"id": "dep-a", "version": "2", "model_id": "m"})
+        self.assertOutcome(
+            self.check(serving),
+            "pass",
+            "pinka-gpu answers through the forwarder; its vLLM is healthy, serving dep-a@2",
+        )
+        healthy = self.check(self.health(True))
+        self.assertOutcome(healthy, "pass", "its vLLM is healthy")
+        self.assertNotIn("serving", healthy.detail)
+        # Nothing is served there: the node answers, and that is all doctor asks of it.
+        for idle in (None, {}, {"profile": "ada-12g"}):
+            self.assertOutcome(
+                self.check(self.health(False, idle, 0)), "pass", "no deployment is active there"
+            )
+
+    def test_a_lost_node_fails_naming_the_peer(self) -> None:
+        # Powered off, off the tailnet or its endpoint down: the forwarder closes
+        # the connection (or is not running) and nothing answers.
+        lost = self.check()
+        self.assertOutcome(lost, "fail", "the inference node pinka-gpu, through the forwarder")
+        self.assertIn("does not answer: connection refused", lost.detail)
+        closed = self.check((0, ""))
+        self.assertOutcome(closed, "fail", "does not answer: the connection was closed")
+        # The node answers, but its vLLM does not while a deployment is active.
+        down = self.check(self.health(False, {"id": "dep-a", "version": "2"}, 503))
+        self.assertOutcome(down, "fail", "its vLLM does not: /health answered 503 while dep-a@2")
+        self.assertIn("pinka-gpu", down.detail)
+        silent = self.check(self.health(False, {"id": "dep-a", "version": "2"}, 0))
+        self.assertOutcome(silent, "fail", "/health answered nothing while dep-a@2 is active")
+
+    def test_an_answer_that_is_not_the_endpoints(self) -> None:
+        self.assertOutcome(self.check((404, "")), "fail", "answered GET /health with 404")
+        for body in ("not json", "[]", '{"ok": "yes"}', "{}"):
+            self.assertOutcome(self.check((200, body)), "fail", "without its health report")
+
+    def test_doctor_waits_longer_than_the_forwarder(self) -> None:
+        # The forwarder's connect timeout (15 s, CONNECT_TIMEOUT in
+        # pinka_inference_forwarder.py) and the endpoint's wait for vLLM (10 s,
+        # _fetch in pinka_inference_control.py) come first, so a node that cannot
+        # be reached shows as the forwarder's closed connection.
+        self.assertGreater(checks.REMOTE_HEALTH_TIMEOUT, 15 + 10)
+        system = self.system(self.health(True))
+        run(checks.check_remote_inference, system, node_role="lab", inference__peer="pinka-gpu")
+        self.assertEqual(system.http_calls, [("GET", "http://127.0.0.1:18710/health", None)])
+        self.assertEqual(system.http_timeouts, [checks.REMOTE_HEALTH_TIMEOUT])
