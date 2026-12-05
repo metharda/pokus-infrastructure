@@ -185,28 +185,16 @@ async def _pump(
             writer.close()
 
 
-async def close_when_idle(
-    activity: Activity,
-    writers: tuple[asyncio.StreamWriter, ...],
-    *,
-    idle_timeout: float,
-    sleep: Sleep,
-) -> None:
-    """Abort both sides of a connection once it has been idle for the idle timeout.
-
-    Aborting, not closing, so that a peer that is gone holds nothing open (no
-    TLS close_notify to wait for); a pump blocked on a full buffer ends too.
+async def wait_until_idle(activity: Activity, *, idle_timeout: float, sleep: Sleep) -> None:
+    """Return once the connection has passed nothing for the idle timeout.
 
     Args:
         activity: The connection's last activity.
-        writers: Both sides of the connection.
         idle_timeout: Seconds without data.
         sleep: Waits the given seconds.
     """
     while (remaining := activity.last + idle_timeout - activity.clock()) > 0:
         await sleep(remaining)
-    for writer in writers:
-        writer.transport.abort()
 
 
 async def forward(
@@ -222,6 +210,18 @@ async def forward(
     sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Pass one loopback connection through to the paired node.
+
+    When both sides end by themselves, nothing is aborted. Once nothing has
+    passed for the idle timeout, both pumps are stopped, which closes both
+    sides (a TLS close_notify may still be sent to the node), and then both
+    sides are aborted, so that a peer that is gone holds nothing open and
+    nothing waits for it (unless asyncio is already closing the node's side
+    itself, after the node closed it). The same when the connection's task
+    is cancelled or a pump or the watcher fails unexpectedly while the
+    connection is still open; an error is raised again in every case. The
+    pumps are stopped before the abort because a pump still running after it
+    would use a transport that is gone: closing an aborted TLS transport
+    drops its protocol, and the other pump's next read can fail on it.
 
     Args:
         reader: Client stream.
@@ -252,19 +252,29 @@ async def forward(
         asyncio.ensure_future(_pump(up_reader, writer, activity)),
     )
     watcher = asyncio.ensure_future(
-        close_when_idle(activity, (writer, up_writer), idle_timeout=idle_timeout, sleep=sleep)
+        wait_until_idle(activity, idle_timeout=idle_timeout, sleep=sleep)
     )
+    running, ended = set(pumps), False
     try:
-        await asyncio.gather(*pumps)
-    except BaseException:
-        # Cancelled, or a pump failed unexpectedly: nothing of the connection stays.
-        for side in (writer, up_writer):
-            side.transport.abort()
-        raise
+        while running and not watcher.done():
+            done, _ = await asyncio.wait((*running, watcher), return_when=asyncio.FIRST_COMPLETED)
+            for pump in done & running:
+                running.discard(pump)
+                pump.result()  # a pump that failed unexpectedly raises here
+        ended = not running
+        if watcher.done():
+            watcher.result()  # a watcher that failed unexpectedly raises here
     finally:
+        # Stop both pumps and the watcher first; then abort both sides,
+        # unless both ended by themselves.
         for task in (*pumps, watcher):
             task.cancel()
-        await asyncio.gather(*pumps, watcher, return_exceptions=True)
+        try:
+            await asyncio.gather(*pumps, watcher, return_exceptions=True)
+        finally:
+            if not ended:
+                for side in (writer, up_writer):
+                    side.transport.abort()
 
 
 async def serve(

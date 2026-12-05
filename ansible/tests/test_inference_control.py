@@ -1073,6 +1073,218 @@ def test_a_pump_ends_on_any_socket_error(error: OSError) -> None:
     assert closed == [True]
 
 
+class Side:
+    """One side of a forwarded connection, its transport and writer as asyncio's behave.
+
+    ``reader`` is a real ``asyncio.StreamReader`` reading from this
+    transport, so it pauses and resumes it as on a host. An abort ends the
+    connection on a later loop step, as asyncio does: the reader gets its
+    end of file, then a write waiting to drain returns. With ``tls`` it behaves
+    as CPython 3.12's TLS transport (``asyncio/sslproto.py``): closing it
+    once it is closed or aborted drops its protocol, and resuming reading
+    then raises ``AttributeError``. With ``full``, its peer reads nothing
+    and every buffer on the way is full: a write waits to drain until the
+    abort. Every use after the abort is
+    recorded.
+    """
+
+    def __init__(self, name: str, events: list[str], *, tls: bool, full: bool = False) -> None:
+        self.name, self.events, self.tls, self.full = name, events, tls, full
+        self.transport = self
+        self.reader = asyncio.StreamReader()
+        self.reader.set_transport(cast("asyncio.ReadTransport", self))
+        self.has_protocol = True
+        self.closing = self.aborted = False
+        self.waiting: asyncio.Future[None] | None = None
+
+    def _after_abort(self, use: str) -> None:
+        if self.aborted:
+            self.events.append(f"{self.name}: {use} after the abort")
+
+    def pause_reading(self) -> None:
+        self._after_abort("pause_reading")
+
+    def resume_reading(self) -> None:
+        self._after_abort("resume_reading")
+        if not self.has_protocol:
+            raise AttributeError("'NoneType' object has no attribute '_resume_reading'")
+
+    def write(self, data: bytes) -> None:
+        self._after_abort("write")
+
+    async def drain(self) -> None:
+        self._after_abort("drain")
+        if self.aborted:
+            raise ConnectionResetError("Connection lost")
+        if not self.full:
+            return
+        self.waiting = asyncio.get_running_loop().create_future()
+        await self.waiting
+
+    def close(self) -> None:
+        self._after_abort("close")
+        if self.tls and self.closing:
+            self.has_protocol = False
+        self.closing = True
+        self.events.append(f"{self.name} closed")
+
+    def abort(self) -> None:
+        self.events.append(f"{self.name} aborted")
+        self.closing = self.aborted = True
+        asyncio.get_running_loop().call_soon(self._lost)
+
+    def _lost(self) -> None:
+        self.reader.feed_eof()
+        if self.waiting is not None and not self.waiting.done():
+            self.waiting.set_result(None)
+
+
+@pytest.mark.parametrize(
+    "ending",
+    [
+        "idle",
+        "one side ended, then idle",
+        "cancelled",
+        "cancelled twice",
+        "pump failed",
+        "watcher failed",
+    ],
+)
+def test_both_pumps_stop_before_a_connection_is_aborted(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    # The client reads nothing: the pump from the node waits on its write to
+    # the client, with the node's reader paused and more than a chunk in it.
+    # Were the sides aborted with the pumps still running, the abort would end
+    # the client's reader, its pump would close the aborted TLS side, and the
+    # other pump, woken from its write, would read on and resume reading on a
+    # transport without its protocol: an AttributeError, every time. Both
+    # pumps are stopped first, whether the connection is idle (also after the
+    # client's side ended), its task is cancelled (also again while its pumps
+    # stop), or a pump or the watcher fails, and nothing touches a side after
+    # its abort.
+    events: list[str] = []
+    limit = 2**16  # asyncio.StreamReader's default limit
+
+    async def run() -> None:
+        client = Side("client", events, tls=False, full=True)
+        node = Side("node", events, tls=True)
+        # Paused, and a chunk read leaves more than the limit.
+        node.reader.feed_data(b"x" * (2 * limit + 1))
+        idle, now = asyncio.Event(), [0.0]
+
+        async def connected(*args: Any, **kwargs: Any) -> tuple[Side, Side]:
+            return node.reader, node  # type: ignore[return-value]
+
+        async def sleep(seconds: float) -> None:
+            await idle.wait()
+            if ending == "watcher failed":
+                raise RuntimeError("unexpected")
+            now[0] += seconds
+
+        monkeypatch.setattr(asyncio, "open_connection", connected)
+        monkeypatch.setattr(forwarder, "is_peer", lambda *_: True)
+        task = asyncio.ensure_future(
+            forwarder.forward(
+                client.reader,
+                cast("asyncio.StreamWriter", client),
+                config=forwarder.Config(remote=PEER_HOST),
+                context=cast("ssl.SSLContext", None),
+                fingerprint="",
+                port=1,
+                idle_timeout=300,
+                clock=lambda: now[0],
+                sleep=sleep,
+            )
+        )
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert client.waiting is not None, "the pump from the node is not waiting on its write"
+        assert not client.waiting.done()
+        if ending.startswith("cancelled"):
+            task.cancel()
+            if ending == "cancelled twice":
+                await asyncio.sleep(0)  # the task now waits for its pumps to stop
+                task.cancel()
+        elif ending == "one side ended, then idle":
+            client.reader.feed_eof()
+            for _ in range(10):
+                await asyncio.sleep(0)
+            assert events == ["node closed"]
+            idle.set()
+        elif ending == "pump failed":
+            client.reader.set_exception(RuntimeError("unexpected"))
+        else:
+            idle.set()
+        done, _ = await asyncio.wait({task}, timeout=5)
+        assert done, "the connection's task did not end"
+        if ending.endswith("idle"):
+            assert task.result() is None
+        elif ending.startswith("cancelled"):
+            assert task.cancelled()
+        else:
+            with pytest.raises(RuntimeError, match="unexpected"):
+                task.result()
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    asyncio.run(run())
+    assert not [e for e in events if "after the abort" in e]
+    assert events[-2:] == ["client aborted", "node aborted"]
+    assert sorted(events[:-2]) == ["client closed", "node closed"]
+
+
+@pytest.mark.parametrize("watcher", ["waits", "fails at once"])
+def test_a_connection_whose_both_sides_end_is_not_aborted(
+    monkeypatch: pytest.MonkeyPatch, watcher: str
+) -> None:
+    # Both sides end by themselves: each pump closes the other side, the
+    # watcher is cancelled, and nothing is aborted (an abort would drop data
+    # still on its way to the client). A watcher that failed meanwhile, in
+    # the same round as the pumps' end, still has its error raised.
+    events: list[str] = []
+
+    async def run() -> None:
+        client = Side("client", events, tls=False)
+        node = Side("node", events, tls=True)
+
+        async def connected(*args: Any, **kwargs: Any) -> tuple[Side, Side]:
+            return node.reader, node  # type: ignore[return-value]
+
+        async def sleep(seconds: float) -> None:
+            if watcher == "fails at once":
+                raise RuntimeError("unexpected")
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "open_connection", connected)
+        monkeypatch.setattr(forwarder, "is_peer", lambda *_: True)
+        node.reader.feed_data(b"answer")
+        node.reader.feed_eof()
+        client.reader.feed_eof()
+        ended = asyncio.wait_for(
+            forwarder.forward(
+                client.reader,
+                cast("asyncio.StreamWriter", client),
+                config=forwarder.Config(remote=PEER_HOST),
+                context=cast("ssl.SSLContext", None),
+                fingerprint="",
+                port=1,
+                idle_timeout=300,
+                clock=lambda: 0.0,
+                sleep=sleep,
+            ),
+            5,
+        )
+        if watcher == "waits":
+            await ended
+        else:
+            with pytest.raises(RuntimeError, match="unexpected"):
+                await ended
+
+    asyncio.run(run())
+    assert sorted(events) == ["client closed", "node closed"]
+
+
 @pytest.mark.parametrize("key", ["idle_timeout", "control_idle_timeout"])
 @pytest.mark.parametrize("value", ["1560", 0, -1, True, None, math.nan, math.inf])
 def test_the_forwarder_refuses_an_idle_timeout_that_is_not_seconds(
