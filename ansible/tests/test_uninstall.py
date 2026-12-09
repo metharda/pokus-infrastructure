@@ -21,7 +21,16 @@ import pinka_uninstall as mod
 import pytest
 from test_uninstall_module import DEBIAN, FakeHost, full_install, make_host, params
 
-from ansible_testlib import ANSIBLE, FAMILIES, GROUP_VARS, INFRA, ROLES, load_yaml, template_value
+from ansible_testlib import (
+    ANSIBLE,
+    FAMILIES,
+    GROUP_VARS,
+    INFRA,
+    ROLES,
+    evaluate,
+    load_yaml,
+    template_value,
+)
 from pinka_preflight.detect import conflicts as preflight_conflicts
 from pinka_preflight.fs import FileSystem
 
@@ -68,6 +77,43 @@ def test_every_family_names_the_same_commands(name: str) -> None:
     assert family(name)["initramfs"] == commands["provider_baremetal_initramfs_commands"][tool]
     hold = initramfs["version_hold_method"]
     assert family(name)["hold_method"] == hold
+
+
+RPM_KEY_DIR = "/etc/pki/rpm-gpg"
+
+
+def _runs_with(task: dict[str, Any], manager: str) -> bool:
+    when = task.get("when", [])
+    results = [
+        evaluate(str(c), {"pinka_pkg_manager": manager})
+        for c in (when if isinstance(when, list) else [when])
+    ]
+    assert all(isinstance(r, bool) for r in results), (task["name"], results)
+    return all(results)
+
+
+@pytest.mark.parametrize(("name", "manager"), [("redhat", "dnf"), ("suse", "zypper")])
+def test_the_rpm_key_file_is_written_and_removed_only_where_dnf_reads_it(
+    name: str, manager: str
+) -> None:
+    # zypper takes a repository's key from rpm's keyring; openSUSE has no
+    # /etc/pki/rpm-gpg, so a copy there fails, in check mode too.
+    tasks = [t for p in sorted((ROLES / "pkg" / "tasks").glob("*.yml")) for t in load_yaml(p)]
+    using = [t for t in tasks if RPM_KEY_DIR in json.dumps(t)]
+    assert any("ansible.builtin.copy" in t for t in using)
+    for task in using:
+        assert _runs_with(task, manager) is (manager == "dnf"), task["name"]
+    # Both families still get the verified key into rpm's keyring, and zypper checks with it.
+    rpm = load_yaml(ROLES / "pkg" / "tasks" / "repo_rpm.yml")
+    (imported,) = [t for t in rpm if "ansible.builtin.rpm_key" in t]
+    assert _runs_with(imported, manager)
+    assert imported["ansible.builtin.rpm_key"]["fingerprint"]
+    (zypper,) = [t for t in rpm if "community.general.zypper_repository" in t]
+    assert zypper["community.general.zypper_repository"]["disable_gpg_check"] is False
+    assert zypper["community.general.zypper_repository"]["auto_import_keys"] is False
+    for other in FAMILIES:
+        globs = [g for g in family(other)["repo_globs"] if g.startswith(RPM_KEY_DIR)]
+        assert bool(globs) is (other == "redhat"), other
 
 
 def test_the_phases_are_the_modules() -> None:

@@ -7,6 +7,9 @@
     owner: root
     group: root
     mode: "0644"
+  # dnf reads it (gpgkey below); zypper takes the key from rpm's keyring, and
+  # /etc/pki/rpm-gpg is a Fedora and EL directory (openSUSE's has none).
+  when: pinka_pkg_manager == 'dnf'
 
 # Uninstall removes from rpm's keyring only the keys pinka imported:
 # note the key first unless rpm had it already. rpm
@@ -29,7 +32,7 @@
     [pkg_repo_lock_key.fingerprint[-8:] | lower, pkg_repo_lock_key.fingerprint | lower]
     | intersect(pkg_rpm_keys.stdout_lines) | length == 0
 
-# From the verified download, which exists in check mode too (the copy above does not).
+# From the verified download, which exists in check mode too (the copy above, dnf's only, does not).
 - name: Import into rpm the key of {{ pkg_repo_name }}
   ansible.builtin.rpm_key:
     key: "{{ pkg_key_tmp.path }}/key"

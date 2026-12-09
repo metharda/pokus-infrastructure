@@ -25,7 +25,7 @@ uninstall_family:
   holds_list: [zypper, --non-interactive, locks]
   unhold: [zypper, --non-interactive, removelock]
   lock_file: /etc/zypp/locks
-  repo_globs: [/etc/zypp/repos.d/pinka-*.repo, /etc/pki/rpm-gpg/pinka-*]
+  repo_globs: [/etc/zypp/repos.d/pinka-*.repo]
   rpm_keys: true
   initramfs: [dracut, --force, --regenerate-all]
   sshd: /usr/sbin/sshd
