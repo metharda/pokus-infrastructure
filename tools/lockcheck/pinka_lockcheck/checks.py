@@ -17,9 +17,10 @@
 * ``gpu_list_findings``: every pinned GPU list's package downloads with its
   sha256, and the list recomputed from it equals the pinned one; a package
   that has left the archive is a warning (the pin stays valid by its sha256).
-* ``package_findings``: every package version of an apt release is still in
-  the index apt installs it from (:mod:`pinka_lockcheck.aptindex`); one that
-  has left it is an error, since apt cannot install it.
+* ``package_findings``: every package version of an apt or rpm release is
+  still in the index apt, dnf or zypper installs it from
+  (:mod:`pinka_lockcheck.aptindex`, :mod:`pinka_lockcheck.rpmindex`); one
+  that has left it is an error, since the package manager cannot install it.
 
 Network functions are parameters, so the tests run without a network.
 """
@@ -35,14 +36,14 @@ import re
 import tarfile
 import tempfile
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, BinaryIO
 
 import jsonschema
 import yaml
 
-from pinka_lockcheck import aptindex, net, nvidia_gpus, openpgp, retry
+from pinka_lockcheck import aptindex, net, nvidia_gpus, openpgp, retry, rpmindex
 
 MARKER = "TODO(verify)"
 MARKER_RE = re.compile(r"TODO\(verify\)|<verify>")
@@ -743,6 +744,28 @@ def apt_codenames(platform_facts_vars: Mapping[str, Any]) -> dict[str, str]:
     return {f"{v['distro']}-{v['version']}": str(name) for name, v in table.items()}
 
 
+def rpm_release(release: str) -> tuple[str, dict[str, str]] | None:
+    """The source group and URL placeholder values of an rpm release key of the lock.
+
+    Args:
+        release: A release key (``fedora-43``, ``el-9``, ``opensuse-leap-15.6``).
+
+    Returns:
+        The source group of ``ansible/component-sources.yml`` and the values of
+        ``{major}`` and ``{opensuse_release}`` (``leap/<version>`` on
+        openSUSE Leap, empty elsewhere), as the play fills them in; None for
+        a release key that is not of an rpm release.
+    """
+    if release.startswith("opensuse-leap-"):
+        version = release.removeprefix("opensuse-leap-")
+        return "opensuse", {"major": version.split(".")[0], "opensuse_release": f"leap/{version}"}
+    group, _, version = release.partition("-")
+    groups = {"fedora": "fedora", "el": "rhel_like"}
+    if group in groups and version.isdigit():
+        return groups[group], {"major": version, "opensuse_release": ""}
+    return None
+
+
 def _read_bytes(path: str) -> bytes:
     return Path(path).read_bytes()
 
@@ -760,6 +783,9 @@ class _Indexes:
     releases: dict[tuple[str, bytes], str]
     indexes: dict[tuple[str, str, bytes, str], aptindex.Index]
     now: Callable[[], dt.datetime] = aptindex.utc_now
+    verify_detached: Callable[[bytes, bytes, bytes], None] = rpmindex.verify_detached
+    zstd: Callable[[bytes], bytes] = rpmindex.unzstd
+    rpm_indexes: dict[tuple[str, bytes, str], aptindex.Index] = field(default_factory=dict)
 
     def download(self, url: str) -> bytes:
         return self.policy.run(functools.partial(self.fetch, url), f"download {url}")
@@ -815,6 +841,20 @@ class _Indexes:
             )
         return self.indexes[key]
 
+    def rpm_index(self, keyring: bytes, base: str, arch: str) -> aptindex.Index:
+        """One architecture's packages of an rpm repository, checked through ``repomd.xml``.
+
+        ``repomd.xml``'s detached signature and the primary index's hashes are
+        checked (:mod:`pinka_lockcheck.rpmindex`); kept per keyring and per
+        architecture, as :meth:`index`.
+        """
+        key = (base, keyring, arch)
+        if key not in self.rpm_indexes:
+            self.rpm_indexes[key] = rpmindex.read_index(
+                self.download, self.verify_detached, keyring, base, arch, zstd=self.zstd
+            )
+        return self.rpm_indexes[key]
+
 
 def _candidates(
     reader: _Indexes,
@@ -823,12 +863,23 @@ def _candidates(
     release: str,
     codename: str,
     *,
-    apt_arch: str,
+    arch: str,
 ) -> Iterator[aptindex.Index]:
     """The indexes a release's component is installed from for one architecture, one by one."""
+    apt_arch = APT_ARCHES[arch]
     group, _, version = release.partition("-")
+    rpm = rpm_release(release)
+    if rpm is not None:
+        group = rpm[0]
     entries = sources["components"].get(component) or {}
     entry = entries.get(group) or entries.get("default") or {}
+    if entry.get("source") == "vendor_repo" and rpm is not None:
+        repo = sources["repositories"][entry["repo"]]
+        if repo.get("type") != "rpm":
+            raise aptindex.AptIndexError(f"repository {entry['repo']} is not an rpm repository")
+        base = str(repo["baseurl"]).format(**rpm[1]).replace("$basearch", arch).rstrip("/")
+        yield reader.rpm_index(reader.vendor_keyring(str(repo["key"])), base, arch)
+        return
     if entry.get("source") == "vendor_repo":
         repo = sources["repositories"][entry["repo"]]
         if repo.get("type") != "apt":
@@ -928,10 +979,13 @@ def _missing_from_indexes(
                 f" ({', '.join(APT_ARCHES)})",
             )
         ]
-    apt_arch = APT_ARCHES[arch]
+    manager = "apt"
+    rpm = rpm_release(release)
+    if rpm is not None:
+        manager = "zypper" if rpm[0] == "opensuse" else "dnf"
     read: list[str] = []
     try:
-        for index in _candidates(reader, sources, component, release, codename, apt_arch=apt_arch):
+        for index in _candidates(reader, sources, component, release, codename, arch=arch):
             read.append(index.url)
             wanted = {
                 p: (v, label)
@@ -940,7 +994,12 @@ def _missing_from_indexes(
             }
             if not wanted:
                 break
-    except (aptindex.AptIndexError, net.FetchError, openpgp.OpenPGPError) as exc:
+    except (
+        aptindex.AptIndexError,
+        rpmindex.RpmIndexError,
+        net.FetchError,
+        openpgp.OpenPGPError,
+    ) as exc:
         return [Finding(ERROR, where, f"cannot check the pin{tag}: {exc}")]
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
         # The lock or component-sources.yml lacks what the lookup needs
@@ -951,7 +1010,7 @@ def _missing_from_indexes(
         Finding(
             ERROR,
             where,
-            f"{package}{label} {version} {absent}, so apt cannot install it;"
+            f"{package}{label} {version} {absent}, so {manager} cannot install it;"
             " renew the pin (docs/how-to/update-versions.md)",
         )
         for package, (version, label) in wanted.items()
@@ -1010,8 +1069,10 @@ def package_findings(
     read_file: Callable[[str], bytes] = _read_bytes,
     policy: retry.Policy = retry.DEFAULT,
     now: Callable[[], dt.datetime] = aptindex.utc_now,
+    verify_detached: Callable[[bytes, bytes, bytes], None] = rpmindex.verify_detached,
+    zstd: Callable[[bytes], bytes] = rpmindex.unzstd,
 ) -> list[Finding]:
-    """Check that every verified apt package pin is still in its signed index.
+    """Check that every verified package pin is still in its signed index.
 
     apt installs only versions an index lists, and some repositories list only
     their newest builds (Zabbly) or the newest version of a pocket (Ubuntu's
@@ -1028,7 +1089,15 @@ def package_findings(
     packages of the architecture asked. A release file whose ``Valid-Until``
     has passed is refused. An index is fetched by its hash where its release
     file says ``Acquire-By-Hash``, as apt does, and by its name when that copy
-    cannot be fetched. A download is tried again after a transport error.
+    cannot be fetched. Every rpm release of the lock (``fedora-<n>``,
+    ``el-<n>``, ``opensuse-leap-<version>``) whose component comes from a
+    vendor repository is looked up in that repository's primary index for
+    the architecture (``$basearch``), through its ``repomd.xml``, whose
+    detached signature (``repomd.xml.asc``) must verify with the pinned key;
+    the pin of an rpm release whose component comes from the distribution
+    cannot be checked yet and is an error (the lock pins none), and so is a
+    verified pin of a release that is neither (``sles-<n>``). A download is
+    tried again after a transport error.
 
     Args:
         doc: Lock document.
@@ -1039,22 +1108,38 @@ def package_findings(
         read_file: ``path -> content`` of a keyring on the machine.
         policy: How often to try a download.
         now: The current time (aware), for the release files' ``Valid-Until``.
+        verify_detached: ``(keyring, signature, data)``, raising on a bad
+            signature of ``repomd.xml``.
+        zstd: Decompresses a zstd primary index.
 
     Returns:
         One error per package version no index lists, naming the pin, the
         architecture of a version per architecture and the indexes read, and
         one per pin and architecture whose indexes cannot be read or trusted.
     """
-    reader = _Indexes(doc, fetch, verify, read_file, policy, {}, {}, {}, now)
+    reader = _Indexes(doc, fetch, verify, read_file, policy, {}, {}, {}, now, verify_detached, zstd)
     findings: list[Finding] = []
     for component, releases in doc["packages"].items():
         if not isinstance(releases, Mapping):
             continue
         for release, pin in releases.items():
-            codename = codenames.get(str(release))
-            if codename is None or not isinstance(pin, Mapping):
+            if not isinstance(pin, Mapping):
                 continue
             where = f"packages.{component}.{release}"
+            codename = codenames.get(str(release))
+            if codename is None and rpm_release(str(release)) is not None:
+                codename = ""
+            if codename is None:
+                if _wanted_by_arch(pin):
+                    findings.append(
+                        Finding(
+                            ERROR,
+                            where,
+                            f"cannot check the pin: {release} is neither an apt release of"
+                            " platform_facts nor an rpm release the check reads",
+                        )
+                    )
+                continue
             found = [
                 (arch, finding)
                 for arch, wanted in _wanted_by_arch(pin).items()

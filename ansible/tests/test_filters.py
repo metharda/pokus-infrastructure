@@ -37,25 +37,39 @@ def identity(name: str) -> dict[str, Any]:
     [
         (
             "ubuntu2404-baremetal-no-gpu",
-            ("ubuntu", "24.04", "noble", "24", "ubuntu", "ubuntu-24.04"),
+            ("ubuntu", "24.04", "noble", "24", "ubuntu", "ubuntu-24.04", ""),
         ),
-        ("debian13-baremetal", ("debian", "13", "trixie", "13", "debian", "debian-13")),
+        ("debian13-baremetal", ("debian", "13", "trixie", "13", "debian", "debian-13", "")),
         # Derivatives use the parent's identity (UBUNTU_CODENAME), never their own codename.
-        ("linuxmint22-baremetal", ("ubuntu", "24.04", "noble", "24", "ubuntu", "ubuntu-24.04")),
-        ("fedora-selinux-enforcing-firewalld", ("fedora", "44", "", "44", "fedora", "fedora-44")),
-        ("almalinux9-kvm-vm", ("almalinux", "9.6", "", "9", "rhel_like", "el-9")),
-        ("oraclelinux9", ("ol", "9.6", "", "9", "rhel_like", "el-9")),
+        (
+            "linuxmint22-baremetal",
+            ("ubuntu", "24.04", "noble", "24", "ubuntu", "ubuntu-24.04", ""),
+        ),
+        (
+            "fedora-selinux-enforcing-firewalld",
+            ("fedora", "44", "", "44", "fedora", "fedora-44", ""),
+        ),
+        ("almalinux9-kvm-vm", ("almalinux", "9.6", "", "9", "rhel_like", "el-9", "")),
+        ("oraclelinux9", ("ol", "9.6", "", "9", "rhel_like", "el-9", "")),
         # Rolling releases are not pinned: empty release key.
         (
             "opensuse-tumbleweed-baremetal",
-            ("opensuse-tumbleweed", "20261001", "", "20261001", "opensuse", ""),
+            ("opensuse-tumbleweed", "20261001", "", "20261001", "opensuse", "", "tumbleweed"),
         ),
-        ("arch-baremetal", ("arch", "", "", "", "arch", "")),
-        ("manjaro-baremetal", ("manjaro", "", "", "", "arch", "")),
+        ("arch-baremetal", ("arch", "", "", "", "arch", "", "")),
+        ("manjaro-baremetal", ("manjaro", "", "", "", "arch", "", "")),
     ],
 )
 def test_release_identity_of_fixtures(fixture: str, expected: tuple[str, ...]) -> None:
-    keys = ("distro", "release", "codename", "major", "source_group", "release_key")
+    keys = (
+        "distro",
+        "release",
+        "codename",
+        "major",
+        "source_group",
+        "release_key",
+        "opensuse_release",
+    )
     assert identity(fixture) == dict(zip(keys, expected, strict=True))
 
 
@@ -330,6 +344,40 @@ def test_repo_url() -> None:
     )
     with pytest.raises(pinka.PinkaFilterError, match="no value for placeholder"):
         pinka.repo_url("https://example.com/{deb_arch}", ident)
+
+
+def test_a_suse_derivative_takes_the_leap_release_of_its_parent() -> None:
+    profile = {
+        "family": "suse",
+        "release_model": "fixed",
+        "os": {"id": "examplesuse", "version_id": "3.1", "parent_release": "15.6"},
+    }
+    ident = pinka.release_identity(profile, {})
+    assert (ident["source_group"], ident["opensuse_release"]) == ("opensuse", "leap/15.6")
+    # Outside the opensuse group the placeholder is empty.
+    assert identity("almalinux9-kvm-vm")["opensuse_release"] == ""
+
+
+@pytest.mark.parametrize(
+    ("os_id", "version", "model", "expected"),
+    [
+        ("opensuse-leap", "15.6", "fixed", "leap/15.6"),
+        ("opensuse-leap", "16.0", "fixed", "leap/16.0"),
+        # SLES uses the Leap repository of its version, as Tailscale's installer does.
+        ("sles", "15.6", "fixed", "leap/15.6"),
+        ("opensuse-tumbleweed", "20261001", "rolling", "tumbleweed"),
+    ],
+)
+def test_opensuse_release_fills_the_repository_url(
+    os_id: str, version: str, model: str, expected: str
+) -> None:
+    profile = {"family": "suse", "release_model": model, "os": {"id": os_id, "version_id": version}}
+    ident = pinka.release_identity(profile, {})
+    assert ident["opensuse_release"] == expected
+    assert (
+        pinka.repo_url("https://example.com/opensuse/{opensuse_release}/$basearch", ident)
+        == f"https://example.com/opensuse/{expected}/$basearch"
+    )
 
 
 def test_apt_pin_block() -> None:

@@ -25,6 +25,15 @@ before it is committed. It covers:
   as one version where both are the same, else as
   ``{x86_64: <version>, aarch64: <version>}`` (Zabbly builds each
   architecture separately);
+* the package versions of every rpm release of the lock (``fedora-<n>``,
+  ``el-<n>``, ``opensuse-leap-<version>``) whose component comes from a
+  vendor repository (Docker, the NVIDIA Container Toolkit, Tailscale), with
+  the repository's ``baseurl`` of ``ansible/component-sources.yml`` for
+  x86_64 and aarch64 (``$basearch``): ``repodata/repomd.xml`` must carry a
+  valid detached signature (``repomd.xml.asc``) of the repository's key
+  (checked with ``gpgv``), and the primary index it names the hash it states
+  (:mod:`pinka_lockcheck.rpmindex`); the newest version of every package,
+  as rpm orders them, is printed as for apt;
 * the NVIDIA driver's packages of every Ubuntu release of the lock: the
   newest version in Ubuntu's restricted pocket (``-updates``, ``-security``,
   the release), amd64, through the machine's Ubuntu archive keyring;
@@ -80,7 +89,7 @@ from typing import Any
 
 import yaml
 
-from pinka_lockcheck import aptindex, checks, net, nvidia_gpus, openpgp
+from pinka_lockcheck import aptindex, checks, net, nvidia_gpus, openpgp, rpmindex
 
 # The components whose apt releases come from a vendor repository, and the
 # repository keys this tool pins (the other vendor keys come from the lock).
@@ -95,6 +104,11 @@ KEY_URLS: dict[str, tuple[str, ...]] = {
         "https://pkgs.tailscale.com/stable/ubuntu/jammy.asc",
         "https://pkgs.tailscale.com/stable/debian/trixie.asc",
         "https://pkgs.tailscale.com/stable/fedora/repo.gpg",
+        "https://pkgs.tailscale.com/stable/rhel/9/repo.gpg",
+        "https://pkgs.tailscale.com/stable/rhel/10/repo.gpg",
+        "https://pkgs.tailscale.com/stable/opensuse/leap/15.6/repo.gpg",
+        "https://pkgs.tailscale.com/stable/opensuse/leap/16.0/repo.gpg",
+        "https://pkgs.tailscale.com/stable/opensuse/tumbleweed/repo.gpg",
     ),
 }
 # Where a vendor publishes its key's fingerprint apart from the key file.
@@ -181,6 +195,9 @@ class Network:
         read_file: ``path -> content`` of a local file (the Ubuntu archive keyring).
         extract: ``(deb, path) -> content`` of a file inside a Debian package.
         now: The current time (aware), for the release files' ``Valid-Until``.
+        verify_detached: ``(keyring, signature, data)``; raises
+            :class:`rpmindex.RpmIndexError` on a bad signature (``repomd.xml``).
+        zstd: Decompresses zstd data (an rpm primary index).
     """
 
     download: Callable[[str], bytes] = net.download
@@ -191,6 +208,8 @@ class Network:
     read_file: Callable[[str], bytes] = _read_file
     extract: Callable[[bytes, str], bytes] = nvidia_gpus.extract_member
     now: Callable[[], dt.datetime] = aptindex.utc_now
+    verify_detached: Callable[[bytes, bytes, bytes], None] = rpmindex.verify_detached
+    zstd: Callable[[bytes], bytes] = rpmindex.unzstd
 
 
 # --- Debian versions ----------------------------------------------------------------------------
@@ -456,6 +475,92 @@ def pin_packages(network: Network, source: AptSource, codename: str, key: KeyPin
         versions[arch] = {p: newest(found[p]) for p in packages}
         available[arch] = {p: set(v) for p, v in found.items()}
     return PackagePin(component, release, versions, repo_name, index, available)
+
+
+@dataclass(frozen=True)
+class RpmSource:
+    """One rpm release of a component that comes from a vendor repository.
+
+    Attributes:
+        component: The component (``tailscale``).
+        release: The release key (``el-9``).
+        repo_name: The repository's name in ``component-sources.yml``.
+        repo: The repository (``baseurl``, ``key``).
+        packages: The packages the component installs.
+    """
+
+    component: str
+    release: str
+    repo_name: str
+    repo: Mapping[str, Any]
+    packages: tuple[str, ...]
+
+
+def pin_rpm_packages(network: Network, source: RpmSource, key: KeyPin) -> PackagePin:
+    """Read the newest versions of a component's packages from a signed rpm repository.
+
+    For x86_64 and aarch64 (``$basearch``), ``repomd.xml``'s detached
+    signature must verify with the key and the primary index have the hash it
+    states; only packages of the architecture and ``noarch`` count.
+
+    Raises:
+        PinError: If the signature, an index or a package does not check out.
+    """
+    rpm = checks.rpm_release(source.release)
+    if rpm is None:
+        raise PinError(f"{source.release} is not an rpm release key")
+    versions: dict[str, dict[str, str]] = {}
+    available: dict[str, dict[str, set[str]]] = {}
+    index = []
+    for arch in APT_ARCHES:
+        try:
+            base = str(source.repo["baseurl"]).format(**rpm[1])
+        except KeyError as exc:
+            raise PinError(f"{source.repo_name}: no value for placeholder {exc}") from exc
+        base = base.replace("$basearch", arch).rstrip("/")
+        try:
+            repomd = rpmindex.read_repomd(
+                network.download, network.verify_detached, key.keyring, base
+            )
+            primary = rpmindex.read_primary(network.download, repomd, base, network.zstd)
+        except rpmindex.RpmIndexError as exc:
+            raise PinError(str(exc)) from exc
+        index.append(f"{primary.url} {primary.field} {primary.digest}")
+        found = rpmindex.of_arch(primary.packages, arch)
+        missing = [p for p in source.packages if p not in found]
+        if missing:
+            raise PinError(f"{base} ({arch}) has no package {', '.join(missing)}")
+        versions[arch] = {p: rpmindex.newest(found[p]) for p in source.packages}
+        available[arch] = found
+    return PackagePin(
+        source.component, source.release, versions, source.repo_name, index, available
+    )
+
+
+def rpm_sources(lock: Mapping[str, Any], sources: Mapping[str, Any]) -> list[RpmSource]:
+    """The rpm releases of the lock whose component comes from a vendor repository.
+
+    A component's source group falls back to its ``default`` entry, as the play's.
+    """
+    found = []
+    for component in COMPONENTS:
+        for release in lock["packages"][component]:
+            rpm = checks.rpm_release(str(release))
+            if rpm is None:
+                continue
+            entries = sources["components"][component]
+            entry = entries.get(rpm[0]) or entries.get("default") or {}
+            if entry.get("source") != "vendor_repo":
+                continue
+            repo = sources["repositories"][entry["repo"]]
+            if repo.get("type") != "rpm":
+                continue
+            found.append(
+                RpmSource(
+                    component, str(release), str(entry["repo"]), repo, tuple(entry["packages"])
+                )
+            )
+    return found
 
 
 def lock_key(network: Network, lock: Mapping[str, Any], name: str) -> KeyPin:
@@ -980,6 +1085,13 @@ def render_gpu_pins(pins: Iterable[GpuPin], indent: str = "") -> list[str]:
 GONE = " is no longer in its index; "
 
 
+def _manager(release: str) -> str:
+    rpm = checks.rpm_release(release)
+    if rpm is None:
+        return "apt"
+    return "zypper" if rpm[0] == "opensuse" else "dnf"
+
+
 def _gone(lock: Mapping[str, Any], pin: PackagePin, gone: list[str]) -> list[str]:
     """Report every version the lock pins for the release that its indexes no longer list.
 
@@ -1009,7 +1121,7 @@ def _gone(lock: Mapping[str, Any], pin: PackagePin, gone: list[str]) -> list[str
             label = f" ({arch})" if per_arch or arch != "x86_64" else ""
             message = (
                 f"packages.{pin.component}.{pin.release}: the pinned {package}{label} {value}"
-                f"{GONE}apt cannot install it"
+                f"{GONE}{_manager(pin.release)} cannot install it"
             )
             gone.append(message)
             lines.append(f"# NOT IN THE INDEX: {message}")
@@ -1106,12 +1218,48 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
             ],
             "  ",
         )
+    for rpm_source in rpm_sources(lock, sources):
+        component, release, repo_name = (
+            rpm_source.component,
+            rpm_source.release,
+            rpm_source.repo_name,
+        )
+        lines = by_component.setdefault(component, [])
+        key_name = str(rpm_source.repo["key"])
+        try:
+            if key_name not in keys:
+                if key_name in KEY_URLS:
+                    raise PinError(f"the key {key_name} of {repo_name} is not pinned")
+                keys[key_name] = lock_key(network, lock, key_name)
+            key = keys[key_name]
+            pin = pin_rpm_packages(network, rpm_source, key)
+        except (PinError, net.FetchError, OSError, ValueError) as exc:
+            failed.append(f"packages.{component}.{release}: {exc}")
+            lines.append(f"# {release}: NOT PINNED: {exc}")
+            continue
+        lines += _gone(lock, pin, gone)
+        lines.append(f"{release}: {{{render_package_pins(pin.versions)}}}")
+        lines += _comment(
+            [f"repomd.xml of {repo_name} signed by {key.fingerprint}; {i}" for i in pin.index],
+            "  ",
+        )
+        main, other = pin.versions["x86_64"], pin.versions["aarch64"]
+        differ = [p for p, v in main.items() if other[p] != v]
+        lines += _comment(
+            [
+                f"a version per architecture for {', '.join(differ)}: the builds differ"
+                if differ
+                else "the same versions on x86_64 and aarch64"
+            ],
+            "  ",
+        )
     for component in COMPONENTS:
         out.append(
-            f"# --- packages.{component} (apt releases; layout: ansible/component-sources.yml)"
+            f"# --- packages.{component} (apt and rpm releases;"
+            " layout: ansible/component-sources.yml)"
         )
         out += by_component.get(component) or [
-            "# no apt release of this component uses a vendor repository"
+            "# no release of this component uses a vendor repository"
         ]
     out.append("# --- packages.nvidia_driver (Ubuntu releases; Ubuntu's restricted pocket)")
     for release, pinned in lock["packages"]["nvidia_driver"].items():

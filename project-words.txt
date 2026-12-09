@@ -106,6 +106,7 @@ reflinks
 refplat
 rego
 repodata
+repomd
 Resolv
 restic
 restorecon

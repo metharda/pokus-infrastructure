@@ -302,6 +302,8 @@ def component_sources_page(root: Path) -> str:
     out.append(
         "\nPlaceholders: `{distro}` is the distribution ID (the parent's for derivatives), "
         "`{codename}` the parent release codename, `{major}` the major release, "
+        "`{opensuse_release}` `leap/<version>` on openSUSE Leap and SLES and `tumbleweed` on "
+        "openSUSE Tumbleweed, "
         "`{deb_arch}` `amd64` or `arm64`; `$basearch` is expanded by dnf and zypper.\n"
     )
     return "".join(out)

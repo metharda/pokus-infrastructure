@@ -102,12 +102,12 @@ Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerp
 | docker-deb | `https://download.docker.com/linux/ubuntu/gpg`, `https://download.docker.com/linux/debian/gpg` | `9DC858229FC7DD38854AE2D88D81803C0EBFCD88` |
 | docker-rpm | `https://download.docker.com/linux/fedora/gpg`, `https://download.docker.com/linux/centos/gpg` | `060A61C51B558A7F742B77AAC52FEB6B621E9F35` |
 | nvidia-container-toolkit | `https://nvidia.github.io/libnvidia-container/gpgkey` | `C95B321B61E88C1809C4F759DDCAE044F796ECB0` |
-| tailscale | `https://pkgs.tailscale.com/stable/ubuntu/noble.asc`, `https://pkgs.tailscale.com/stable/ubuntu/resolute.asc`, `https://pkgs.tailscale.com/stable/ubuntu/jammy.asc`, `https://pkgs.tailscale.com/stable/debian/trixie.asc`, `https://pkgs.tailscale.com/stable/fedora/repo.gpg` | `2596A99EAAB33821893C0A79458CA832957F5868` |
+| tailscale | `https://pkgs.tailscale.com/stable/ubuntu/noble.asc`, `https://pkgs.tailscale.com/stable/ubuntu/resolute.asc`, `https://pkgs.tailscale.com/stable/ubuntu/jammy.asc`, `https://pkgs.tailscale.com/stable/debian/trixie.asc`, `https://pkgs.tailscale.com/stable/fedora/repo.gpg`, `https://pkgs.tailscale.com/stable/rhel/9/repo.gpg`, `https://pkgs.tailscale.com/stable/rhel/10/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/leap/15.6/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/leap/16.0/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/tumbleweed/repo.gpg` | `2596A99EAAB33821893C0A79458CA832957F5868` |
 | zabbly | `https://pkgs.zabbly.com/key.asc` | `4EFC590696CB15B87C73A3AD82CC8797C838DCFD` |
 
 ## Packages
 
-Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. verified_on is the oldest of these reads.
+Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Docker's and the toolkit's rpm pins were found by make lock-pins at 2026-12-09T16:02:36Z in the primary index of each release's repository for both architectures, with repomd.xml's signature by the pinned key and the index's hash checked. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release's primary index for both architectures, with repomd.xml's signature and the index sha256 checked. verified_on is the oldest of these reads.
 
 ### docker
 
@@ -239,12 +239,12 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 | ubuntu-26.04 | tailscale | `1.104.1` |
 | ubuntu-22.04 | tailscale | `1.104.1` |
 | debian-13 | tailscale | `1.104.1` |
-| fedora-43 | — | TODO(verify) |
-| fedora-44 | — | TODO(verify) |
-| el-9 | — | TODO(verify) |
-| el-10 | — | TODO(verify) |
-| opensuse-leap-15.6 | — | TODO(verify) |
-| opensuse-leap-16.0 | — | TODO(verify) |
+| fedora-43 | tailscale | `1.104.1-1` |
+| fedora-44 | tailscale | `1.104.1-1` |
+| el-9 | tailscale | `1.104.1-1` |
+| el-10 | tailscale | `1.104.1-1` |
+| opensuse-leap-15.6 | tailscale | `1.104.1-1` |
+| opensuse-leap-16.0 | tailscale | `1.104.1-1` |
 
 ## Ansible collections
 

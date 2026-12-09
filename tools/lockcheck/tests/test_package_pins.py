@@ -1,4 +1,4 @@
-"""make lock-check: every apt package pin is still in its signed index (no network)."""
+"""make lock-check: every apt and rpm package pin is still in its signed index (no network)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 import yaml
 from retry_testlib import quick
+from rpm_testlib import rpm_repo, verify_detached
 
 from pinka_lockcheck import aptindex, checks, cli, net, openpgp
 
@@ -150,6 +151,17 @@ SOURCES: dict[str, Any] = {
             "components": [],
         },
         "docker-rpm": {"type": "rpm", "key": "zabbly", "baseurl": "https://x.example/{major}"},
+        "ts-rhel": {
+            "type": "rpm",
+            "key": "ctk",
+            "baseurl": "https://ts.example/rhel/{major}/$basearch",
+        },
+        "ts-suse": {
+            "type": "rpm",
+            "key": "ctk",
+            "baseurl": "https://ts.example/opensuse/{opensuse_release}/$basearch/",
+        },
+        "ts-deb": {"type": "apt", "key": "ctk", "uri": "https://ts.example/deb", "suite": "x"},
     },
     "components": {
         "incus": {
@@ -160,6 +172,11 @@ SOURCES: dict[str, Any] = {
         "nvidia_container_toolkit": {
             "default": {"source": "vendor_repo", "repo": "docker-rpm"},
             "ubuntu": {"source": "vendor_repo", "repo": "ctk-deb"},
+        },
+        "tailscale": {
+            "default": {"source": "vendor_repo", "repo": "ts-rhel", "packages": ["tailscale"]},
+            "opensuse": {"source": "vendor_repo", "repo": "ts-suse", "packages": ["tailscale"]},
+            "fedora": {"source": "vendor_repo", "repo": "ts-deb", "packages": ["tailscale"]},
         },
         "nvidia_driver": {
             "default": {"source": "distro", "packages": []},
@@ -584,11 +601,23 @@ def test_unverified_values_and_other_releases_are_left_alone() -> None:
             "incus": {
                 "ubuntu-24.04": "TODO(verify)",
                 "debian-13": {"incus": "TODO(verify): which build"},
-                "fedora-44": {"incus": "6.0.7-1.fc44"},
+                "fedora-44": "TODO(verify)",
+                "sles-15": {"incus": "TODO(verify)"},
             }
         }
     )
     assert run(lock, repo) == []
+    assert repo.fetched == []
+
+
+def test_a_verified_pin_of_a_release_no_reader_knows_is_an_error() -> None:
+    repo = network()
+    lock = doc({"incus": {"sles-15": {"incus": "6.0.0-1"}, "ubuntu-20.04": {"incus": "6.0.0-1"}}})
+    assert run(lock, repo) == [
+        f"error: packages.incus.{release}: cannot check the pin: {release} is neither an apt"
+        " release of platform_facts nor an rpm release the check reads"
+        for release in ("sles-15", "ubuntu-20.04")
+    ]
     assert repo.fetched == []
 
 
@@ -1084,6 +1113,198 @@ def test_the_repository_of_each_layout() -> None:
     )
 
 
+# --- rpm releases ------------------------------------------------------------------------------
+
+TS_EL9 = "https://ts.example/rhel/9/{arch}"
+TS_LEAP = "https://ts.example/opensuse/leap/15.6/{arch}"
+
+
+def ts_repo(repo: Repo, base: str, versions: Mapping[str, list[str]], key: bytes = CTK) -> None:
+    """A signed rpm repository per architecture: ``{arch: [versions of tailscale]}``."""
+    for arch, listed in versions.items():
+        repo.files.update(rpm_repo(key, base.format(arch=arch), {"tailscale": listed}, arch))
+
+
+def run_rpm(lock: Mapping[str, Any], repo: Repo) -> list[str]:
+    return run(lock, repo, verify_detached=verify_detached)
+
+
+def primary(repo: Repo, base: str) -> str:
+    (url,) = [u for u in repo.files if u.startswith(f"{base}/repodata/") and "primary" in u]
+    return url
+
+
+def test_an_rpm_pin_its_signed_index_lists_passes_on_both_architectures() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1.104.1-1", "1.106.4-1"], "aarch64": ["1.104.1-1"]})
+    assert run_rpm(doc({"tailscale": {"el-9": {"tailscale": "1.104.1-1"}}}), repo) == []
+    for arch in ("x86_64", "aarch64"):
+        base = TS_EL9.format(arch=arch)
+        assert f"{base}/repodata/repomd.xml" in repo.fetched
+        assert f"{base}/repodata/repomd.xml.asc" in repo.fetched
+        assert primary(repo, base) in repo.fetched
+    # One key download serves both architectures.
+    assert repo.fetched.count("https://key.example/ctk.gpg") == 1
+
+
+def test_an_rpm_pin_that_left_its_index_names_the_index_and_dnf_or_zypper() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1.106.4-1"], "aarch64": ["1.106.4-1"]})
+    ts_repo(repo, TS_LEAP, {"x86_64": ["1.106.4-1"], "aarch64": ["1.106.4-1"]})
+    lock = doc(
+        {
+            "tailscale": {
+                "el-9": {"tailscale": "1.104.1-1"},
+                "opensuse-leap-15.6": {"tailscale": "1.104.1-1"},
+            }
+        }
+    )
+    el9 = primary(repo, TS_EL9.format(arch="x86_64"))
+    el9_arm = primary(repo, TS_EL9.format(arch="aarch64"))
+    leap = primary(repo, TS_LEAP.format(arch="x86_64"))
+    leap_arm = primary(repo, TS_LEAP.format(arch="aarch64"))
+    tail = "; renew the pin (docs/how-to/update-versions.md)"
+    assert run_rpm(lock, repo) == [
+        f"error: packages.tailscale.el-9: tailscale 1.104.1-1 is not in {el9},"
+        f" so dnf cannot install it{tail}",
+        f"error: packages.tailscale.el-9: tailscale (aarch64) 1.104.1-1 is not in {el9_arm},"
+        f" so dnf cannot install it{tail}",
+        f"error: packages.tailscale.opensuse-leap-15.6: tailscale 1.104.1-1 is not in {leap},"
+        f" so zypper cannot install it{tail}",
+        f"error: packages.tailscale.opensuse-leap-15.6: tailscale (aarch64) 1.104.1-1 is not in"
+        f" {leap_arm}, so zypper cannot install it{tail}",
+    ]
+
+
+def test_an_rpm_version_per_architecture_is_looked_up_in_its_architecture() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1-1"], "aarch64": ["2-1"]})
+    pin = {"tailscale": {"x86_64": "1-1", "aarch64": "2-1"}}
+    assert run_rpm(doc({"tailscale": {"el-9": pin}}), repo) == []
+    swapped = {"tailscale": {"x86_64": "2-1", "aarch64": "1-1"}}
+    found = run_rpm(doc({"tailscale": {"el-9": swapped}}), repo)
+    assert [f.split(" is not in ")[0] for f in found] == [
+        "error: packages.tailscale.el-9: tailscale (x86_64) 2-1",
+        "error: packages.tailscale.el-9: tailscale (aarch64) 1-1",
+    ]
+
+
+def test_an_rpm_index_counts_only_the_packages_of_its_architecture() -> None:
+    repo = network()
+    # The x86_64 repository lists the version only as an aarch64 build: not installable.
+    for arch in ("x86_64", "aarch64"):
+        repo.files.update(
+            rpm_repo(CTK, TS_EL9.format(arch=arch), {"tailscale": {"aarch64": ["1-1"]}}, arch)
+        )
+    (found,) = run_rpm(doc({"tailscale": {"el-9": {"tailscale": "1-1"}}}), repo)
+    assert found.startswith("error: packages.tailscale.el-9: tailscale 1-1 is not in ")
+    assert TS_EL9.format(arch="x86_64") in found
+
+
+def test_an_rpm_repository_is_trusted_per_key() -> None:
+    # Two components read the same repository with different keys: each check
+    # verifies the signature with its own key, never reusing the other's result.
+    sources = {
+        **SOURCES,
+        "repositories": {
+            **SOURCES["repositories"],
+            "ts-rhel-z": {**SOURCES["repositories"]["ts-rhel"], "key": "zabbly"},
+        },
+        "components": {
+            "tailscale": {"default": {"source": "vendor_repo", "repo": "ts-rhel"}},
+            "docker": {"default": {"source": "vendor_repo", "repo": "ts-rhel-z"}},
+        },
+    }
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1-1"], "aarch64": ["1-1"]})
+    found = checks.package_findings(
+        doc(
+            {"tailscale": {"el-9": {"tailscale": "1-1"}}, "docker": {"el-9": {"tailscale": "1-1"}}}
+        ),
+        sources,
+        CODENAMES,
+        fetch=repo.fetch,
+        verify=repo.verify,
+        policy=quick(),
+        verify_detached=verify_detached,
+    )
+    assert [f.where for f in found] == ["packages.docker.el-9", "packages.docker.el-9"]
+    assert all("the signature does not verify with the key" in f.message for f in found)
+
+
+def test_an_rpm_repository_signed_with_another_key_cannot_be_checked() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1-1"], "aarch64": ["1-1"]}, key=OTHER)
+    base = TS_EL9.format(arch="x86_64")
+    # Each architecture's repomd.xml fails on its own URL: two findings.
+    assert run_rpm(doc({"tailscale": {"el-9": {"tailscale": "1-1"}}}), repo) == [
+        "error: packages.tailscale.el-9: cannot check the pin (x86_64):"
+        f" {base}/repodata/repomd.xml: the signature does not verify with the key: BAD",
+        "error: packages.tailscale.el-9: cannot check the pin (aarch64):"
+        f" {TS_EL9.format(arch='aarch64')}/repodata/repomd.xml: the signature does not verify"
+        " with the key: BAD",
+    ]
+
+
+def test_an_unsigned_rpm_repository_cannot_be_checked() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1-1"], "aarch64": ["1-1"]})
+    for arch in ("x86_64", "aarch64"):
+        del repo.files[f"{TS_EL9.format(arch=arch)}/repodata/repomd.xml.asc"]
+    found = run_rpm(doc({"tailscale": {"el-9": {"tailscale": "1-1"}}}), repo)
+    assert len(found) == 2
+    assert all("the repository is not read without one" in f for f in found), found
+    assert all("repomd.xml.asc: HTTP 404" in f for f in found), found
+
+
+def test_a_tampered_rpm_index_cannot_be_checked() -> None:
+    repo = network()
+    ts_repo(repo, TS_EL9, {"x86_64": ["1-1"], "aarch64": ["1-1"]})
+    url = primary(repo, TS_EL9.format(arch="x86_64"))
+    repo.files[url] += b"\0"
+    (found,) = run_rpm(doc({"tailscale": {"el-9": {"tailscale": "1-1"}}}), repo)
+    assert found.startswith(
+        f"error: packages.tailscale.el-9: cannot check the pin (x86_64): {url} has sha256 "
+    )
+
+
+def test_an_rpm_release_falls_back_to_the_component_s_default_entry() -> None:
+    repo = network()
+    ts_repo(repo, "https://ts.example/rhel/10/{arch}", {"x86_64": ["1-1"], "aarch64": ["1-1"]})
+    # el-10's group rhel_like has no entry: the default, ts-rhel, serves it.
+    assert run_rpm(doc({"tailscale": {"el-10": {"tailscale": "1-1"}}}), repo) == []
+
+
+def test_an_rpm_release_of_a_distribution_component_or_an_apt_repository_is_an_error() -> None:
+    lock = doc(
+        {
+            "incus": {"fedora-44": {"incus": "6.0.7-1.fc44"}},
+            "tailscale": {"fedora-43": {"tailscale": "1-1"}},
+        }
+    )
+    assert run_rpm(lock, network()) == [
+        "error: packages.incus.fedora-44: cannot check the pin: no package index is known for"
+        " source 'distro' on fedora-44 (ansible/component-sources.yml)",
+        "error: packages.tailscale.fedora-43: cannot check the pin: repository ts-deb is not an"
+        " rpm repository",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("release", "expected"),
+    [
+        ("fedora-43", ("fedora", {"major": "43", "opensuse_release": ""})),
+        ("el-10", ("rhel_like", {"major": "10", "opensuse_release": ""})),
+        ("opensuse-leap-16.0", ("opensuse", {"major": "16", "opensuse_release": "leap/16.0"})),
+        ("ubuntu-24.04", None),
+        ("el-x", None),
+        ("arch", None),
+    ],
+)
+def test_the_rpm_release_keys_of_the_lock(release: str, expected: Any) -> None:
+    assert checks.rpm_release(release) == expected
+
+
 # --- the real lock and the command -------------------------------------------------------------
 
 
@@ -1091,7 +1312,7 @@ def real(path: str) -> Any:
     return yaml.safe_load((ROOT / path).read_text())
 
 
-def test_every_verified_apt_pin_of_the_lock_has_an_index_to_check() -> None:
+def test_every_verified_package_pin_of_the_lock_has_an_index_to_check() -> None:
     lock = checks.load(ROOT / "versions.lock.yml")
     sources = real("ansible/component-sources.yml")
     codenames = checks.apt_codenames(real("ansible/roles/platform_facts/vars/debian.yml"))
@@ -1107,14 +1328,20 @@ def test_every_verified_apt_pin_of_the_lock_has_an_index_to_check() -> None:
         for component, releases in lock["packages"].items()
         if isinstance(releases, dict)
         for release, pin in releases.items()
-        if release in codenames
+        if (release in codenames or checks.rpm_release(release) is not None)
         and isinstance(pin, dict)
         and any(checks.MARKER_RE.search(str(v)) is None for v in pin.values())
     }
     # Every one of them reaches a download: none is left without an index.
     assert {f.where for f in found} == pins
     assert all(": offline" in f.message for f in found), [str(f) for f in found]
-    assert {"packages.incus.ubuntu-24.04", "packages.nvidia_driver.ubuntu-24.04"} <= pins
+    assert {
+        "packages.incus.ubuntu-24.04",
+        "packages.nvidia_driver.ubuntu-24.04",
+        "packages.docker.fedora-43",
+        "packages.nvidia_container_toolkit.opensuse-leap-16.0",
+        "packages.tailscale.el-10",
+    } <= pins
 
 
 def test_the_lock_check_runs_the_package_check_with_the_tree_s_sources(

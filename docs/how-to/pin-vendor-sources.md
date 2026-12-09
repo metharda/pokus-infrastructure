@@ -4,7 +4,7 @@ type: how-to
 audience: [developer]
 applies_to: {infra: ">=0.1"}
 last_verified: {date: null, rc: null, by: null}
-description: As a maintainer, pin the Zabbly and Tailscale repository keys, the apt packages of the vendor repositories and Ubuntu's NVIDIA driver, the DCGM exporter image, the lab images' sizes, the Incus base images, the GPU list of the NVIDIA driver and GitHub's SSH host keys with make lock-pins, review its output and land the change only after the full gate and CI pass.
+description: As a maintainer, pin the Zabbly and Tailscale repository keys, the apt and rpm packages of the vendor repositories and Ubuntu's NVIDIA driver, the DCGM exporter image, the lab images' sizes, the Incus base images, the GPU list of the NVIDIA driver and GitHub's SSH host keys with make lock-pins, review its output and land the change only after the full gate and CI pass.
 ---
 
 # How to pin the vendor sources
@@ -44,6 +44,19 @@ and changes no file. It covers:
   each architecture separately), the output prints
   `{x86_64: <version>, aarch64: <version>}`, a version per architecture, of
   which the play installs the host's, and says so.
+- **The packages of every rpm release the lock pins** (`fedora-<n>`,
+  `el-<n>`, `opensuse-leap-<version>`) whose component comes from a vendor
+  repository (Docker, the NVIDIA Container Toolkit, Tailscale), from the
+  repository's `baseurl` in `ansible/component-sources.yml` with `$basearch`
+  set to x86_64 and to aarch64: its `repodata/repomd.xml` must carry a valid
+  detached signature (`repomd.xml.asc`) of the repository's key (checked
+  with `gpgv` and that key alone), and the primary index it names must have
+  the hash `repomd.xml` states for it (SHA256 or SHA512) and, decompressed,
+  the hash it states for the decompressed index where it states one. The
+  newest version of each package, as rpm orders versions, is read from the
+  packages of the architecture and of `noarch`, and printed as for apt
+  (`[epoch:]version-release`, the epoch left out where it is 0). `zstd`
+  must be installed to read a zstd-compressed index (Docker's).
 - **The NVIDIA driver's packages** of every Ubuntu release the lock pins:
   the newest version in Ubuntu's restricted pocket (`-updates`, `-security`
   and the release suite), through the machine's Ubuntu archive keyring, for
@@ -60,8 +73,8 @@ and changes no file. It covers:
   it).
   The output names each one gone (`NOT IN THE INDEX`), still prints the new
   pin, and the run exits 1, as `make lock-check` fails on it. A verified pin
-  of an apt release outside these sources (the NVIDIA driver on Debian, once
-  verified) is not covered.
+  outside these sources (the NVIDIA driver on Debian, a package an rpm
+  release takes from the distribution, once verified) is not covered.
 - **The DCGM exporter image.** The newest release tag on nvcr.io, the digest
   of its image index and its platforms; the release's own
   `hack/versions.env` on GitHub must name the same exporter version, and its
@@ -106,7 +119,8 @@ their index.
 !!! note "Prerequisites"
     - A development checkout of the repository; the target sets up its own
       Python environment.
-    - `gpgv` (Debian and Ubuntu install it by default), and for GitHub's
+    - `gpgv` (Debian and Ubuntu install it by default), `zstd` (package
+      `zstd`) for the rpm releases' zstd-compressed indexes, and for GitHub's
       keys `ssh-keyscan` (package `openssh-client`).
     - For the NVIDIA driver's pins and the GPU list: an Ubuntu machine, for
       the Ubuntu archive keyring (package `ubuntu-keyring`), and for the GPU
@@ -155,7 +169,8 @@ their index.
 
 The lock check accepts the new pins and re-verifies the keys, the image
 digests and sizes, that every pinned base image is still on its server, that
-every package pin of an apt release is still in its signed index, and the GPU
+every package pin of an apt release, and of an rpm release from a vendor
+repository, is still in its signed index, and the GPU
 list (it downloads the pinned package again and recomputes the list):
 
 <!-- qa:skip reason="needs network access to the vendor sources and the registries" -->

@@ -50,9 +50,12 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 
 | Group | Source | Repository | Packages | Details | Status |
 | --- | --- | --- | --- | --- | --- |
-| `default` | vendor_repo | `tailscale-rpm` | tailscale | — | verified |
+| `default` | vendor_repo | `tailscale-rpm-fedora` | tailscale | — | verified |
 | `ubuntu` | vendor_repo | `tailscale-deb` | tailscale | — | verified |
 | `debian` | vendor_repo | `tailscale-deb` | tailscale | — | verified |
+| `fedora` | vendor_repo | `tailscale-rpm-fedora` | tailscale | — | verified |
+| `rhel_like` | vendor_repo | `tailscale-rpm-rhel` | tailscale | — | verified |
+| `opensuse` | vendor_repo | `tailscale-rpm-opensuse` | tailscale | — | verified |
 | `arch` | distro | — | tailscale | — | verified |
 
 ## nvidia_driver
@@ -77,7 +80,9 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | `nvidia-container-toolkit-deb` | apt | `https://nvidia.github.io/libnvidia-container/stable/deb/{deb_arch}` suite `/` | `nvidia-container-toolkit` | verified |
 | `nvidia-container-toolkit-rpm` | rpm | `https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch` | `nvidia-container-toolkit` | verified |
 | `tailscale-deb` | apt | `https://pkgs.tailscale.com/stable/{distro}` suite `{codename}` components `main` | `tailscale` | verified |
-| `tailscale-rpm` | rpm | `https://pkgs.tailscale.com/stable/{distro}/{major}/$basearch` | `tailscale` | unverified: one base URL per source group (fedora, rhel_like, opensuse), see the comment above |
+| `tailscale-rpm-fedora` | rpm | `https://pkgs.tailscale.com/stable/fedora/$basearch` | `tailscale` | verified |
+| `tailscale-rpm-rhel` | rpm | `https://pkgs.tailscale.com/stable/rhel/{major}/$basearch` | `tailscale` | verified |
+| `tailscale-rpm-opensuse` | rpm | `https://pkgs.tailscale.com/stable/opensuse/{opensuse_release}/$basearch` | `tailscale` | verified |
 | `zabbly-incus-lts` | apt | `https://pkgs.zabbly.com/incus/lts-6.0` suite `{codename}` components `main` | `zabbly` | verified |
 
-Placeholders: `{distro}` is the distribution ID (the parent's for derivatives), `{codename}` the parent release codename, `{major}` the major release, `{deb_arch}` `amd64` or `arm64`; `$basearch` is expanded by dnf and zypper.
+Placeholders: `{distro}` is the distribution ID (the parent's for derivatives), `{codename}` the parent release codename, `{major}` the major release, `{opensuse_release}` `leap/<version>` on openSUSE Leap and SLES and `tumbleweed` on openSUSE Tumbleweed, `{deb_arch}` `amd64` or `arm64`; `$basearch` is expanded by dnf and zypper.

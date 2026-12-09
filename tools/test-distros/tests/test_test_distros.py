@@ -1997,7 +1997,7 @@ def test_check_mode_extended(tmp_path: Path, ansible_rc: int) -> None:
     assert {"refplat_ctl", "refplat_migrator"} <= set(vault["vault_postgres_passwords"])
     assert vault["vault_platform_secrets"] == {"ctl": {"api-token": checkmode.PLACEHOLDER}}
     refused = checkmode.unverified_roles(FEDORA_PROFILE)
-    assert set(refused) == {"tailscale", "incus"}  # not verified on Fedora yet
+    assert set(refused) == {"incus"}  # its source is not verified on Fedora yet
     skipped = play[play.index("--skip-tags") + 1].split(",")
     assert skipped == sorted(refused)
     assert printed[0].startswith("== fedora_44 (extended): ")

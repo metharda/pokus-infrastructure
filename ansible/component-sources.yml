@@ -25,7 +25,9 @@
 repositories:
   # Placeholders in URLs: {distro} = ubuntu|debian (rpm: the distribution
   # id), {codename} = parent release codename, {major} = major release number,
-  # {deb_arch} = amd64|arm64; $basearch is expanded by dnf and zypper.
+  # {opensuse_release} = leap/<version> on openSUSE Leap and SLES, tumbleweed
+  # on openSUSE Tumbleweed, {deb_arch} = amd64|arm64; $basearch is expanded by
+  # dnf and zypper.
   docker-deb:
     type: apt
     key: docker-deb
@@ -66,15 +68,37 @@ repositories:
     uri: "https://pkgs.tailscale.com/stable/{distro}"
     suite: "{codename}"
     components: [main]
-  tailscale-rpm:
-    # Tailscale's .repo files (read on 2026-10-17) use stable/fedora/$basearch
-    # with no release (also for AlmaLinux and Rocky Linux, per Tailscale's
-    # installer), stable/centos/<major>/ and stable/rhel/<major>/, and
-    # stable/opensuse/leap/<version>/: one template cannot express them.
+  tailscale-rpm-fedora:
+    # One repository per source group, in the layouts of Tailscale's own
+    # .repo files (pkgs.tailscale.com/stable/<layout>/tailscale.repo, read on
+    # 2026-12-09): stable/fedora/$basearch for every Fedora release;
+    # stable/rhel/<major>/$basearch for every RHEL-compatible release, pinka's
+    # choice: the RHEL build of the release's major version, which the lock
+    # pins per el-<major> (Tailscale's installer sends AlmaLinux and Rocky
+    # Linux to stable/fedora and CentOS Stream to stable/centos/<major>);
+    # stable/opensuse/leap/<version>/$basearch for Leap and SLES and
+    # stable/opensuse/tumbleweed/$basearch for Tumbleweed, as its installer
+    # does. Each signs its repomd.xml with the pinned key; make lock-pins and
+    # make lock-check check it for every pinned release (Tumbleweed, rolling,
+    # is not pinned and not read by them; its signature, x86_64 and aarch64,
+    # was checked with the pinned key on 2026-12-09). repo_gpgcheck, as in
+    # Tailscale's .repo files, makes dnf check it too; the zypper module has
+    # no such option, and zypper checks it as its own configuration
+    # (zypp.conf) says.
     type: rpm
     key: tailscale
-    baseurl: "https://pkgs.tailscale.com/stable/{distro}/{major}/$basearch"
-    verify: "TODO(verify): one base URL per source group (fedora, rhel_like, opensuse), see the comment above"
+    baseurl: "https://pkgs.tailscale.com/stable/fedora/$basearch"
+    repo_gpgcheck: true
+  tailscale-rpm-rhel:
+    type: rpm
+    key: tailscale
+    baseurl: "https://pkgs.tailscale.com/stable/rhel/{major}/$basearch"
+    repo_gpgcheck: true
+  tailscale-rpm-opensuse:
+    type: rpm
+    key: tailscale
+    baseurl: "https://pkgs.tailscale.com/stable/opensuse/{opensuse_release}/$basearch"
+    repo_gpgcheck: true
   zabbly-incus-lts:
     # Checked with make lock-pins on 2026-10-17, as Zabbly's README documents
     # it: the signed InRelease of each release names the component main.
@@ -139,9 +163,14 @@ components:
     arch: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): package name"}
 
   tailscale:
-    default: {source: vendor_repo, repo: tailscale-rpm, packages: [tailscale]}
+    # default: Tailscale's installer uses the Fedora repository for the rpm
+    # distributions it does not name.
+    default: {source: vendor_repo, repo: tailscale-rpm-fedora, packages: [tailscale]}
     ubuntu: {source: vendor_repo, repo: tailscale-deb, packages: [tailscale]}
     debian: {source: vendor_repo, repo: tailscale-deb, packages: [tailscale]}
+    fedora: {source: vendor_repo, repo: tailscale-rpm-fedora, packages: [tailscale]}
+    rhel_like: {source: vendor_repo, repo: tailscale-rpm-rhel, packages: [tailscale]}
+    opensuse: {source: vendor_repo, repo: tailscale-rpm-opensuse, packages: [tailscale]}
     arch: {source: distro, packages: [tailscale]}
 
   nvidia_driver:

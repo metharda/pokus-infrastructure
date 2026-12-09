@@ -48,7 +48,7 @@ repository and its security alerts:
     | --- | --- |
     | Container image | The registry: the digest of the image index for the tag, and that it contains `linux/amd64` (and `linux/arm64`); for a lab image also each platform's compressed size (`sizes`, the sum of its layers), which `make lock-pins` prints for every image of the lock. The DCGM exporter: `make lock-pins` ([How to pin the vendor sources](pin-vendor-sources.md)). |
     | Binary | The release page: download each archive, hash it with `sha256sum`, and compare with the checksum file of the release. |
-    | Package | The repository index (apt `Packages`, rpm `repodata`) of each pinned release, for every architecture. Every package of an apt release (Docker, the NVIDIA Container Toolkit, Incus from Zabbly, Tailscale, the NVIDIA driver on Ubuntu): `make lock-pins`. |
+    | Package | The repository index (apt `Packages`, rpm `repodata`) of each pinned release, for every architecture. Every package of an apt release (Docker, the NVIDIA Container Toolkit, Incus from Zabbly, Tailscale, the NVIDIA driver on Ubuntu) and every package of an rpm release from a vendor repository (Docker, the NVIDIA Container Toolkit, Tailscale): `make lock-pins`. |
     | Repository key | Download the key and compare its primary key fingerprint with the one the vendor documents. The Zabbly and Tailscale keys: `make lock-pins`. |
     | Incus base image | `make lock-pins`, right before a lab's first golden image build: the image server keeps only its newest builds, a few days. |
     | GitHub's SSH host keys | `make lock-pins`, which needs two agreeing sources (GitHub's meta API, its documentation, `ssh-keyscan`). |
@@ -101,7 +101,17 @@ repository and its security alerts:
    ports archive (`ports.ubuntu.com/ubuntu-ports`), signed with the same
    archive key, so the NVIDIA driver's pins are looked up there for arm64. A
    flat repository whose one index lists every architecture counts only each
-   architecture's packages (and those of `all`):
+   architecture's packages (and those of `all`). Each package version of an
+   rpm release whose component comes from a vendor repository is looked up in
+   that repository's primary index for each architecture (`$basearch`, and
+   the packages of `noarch`), read through `repodata/repomd.xml`, whose
+   detached signature (`repomd.xml.asc`) must verify with the pinned key and
+   which states the index's hash (SHA256 or SHA512), and the decompressed
+   index's hash where it states one; a repository without a signature is
+   refused. Unlike an apt release file, `repomd.xml` has no date after which
+   it is out of date, so an old one served again cannot be told from the
+   current one (dnf and zypper cannot tell either). A zstd-compressed index
+   is decompressed with the `zstd` command (Ubuntu's package `zstd`):
 
     <!-- qa:run env=E0 -->
     ```bash
@@ -114,11 +124,12 @@ repository and its security alerts:
 
     A warning that a tag "now points to" another digest is expected over time:
     the pin keeps using its digest until you change it. A package version that
-    has left its index is an error: apt installs only what an index lists, and
-    some repositories list only their newest builds (Zabbly keeps two per
-    release) or the newest version of a pocket (Ubuntu's `-updates`), so a pin
-    can stop being installable without any change. The error names the pin and
-    the index; renew the pin as in steps 2 to 4 of [Change a pin](#change-a-pin).
+    has left its index is an error: apt, dnf and zypper install only what an
+    index lists, and some repositories list only their newest builds (Zabbly
+    keeps two per release) or the newest version of a pocket (Ubuntu's
+    `-updates`), so a pin can stop being installable without any change.
+    The error names the pin and the index; renew the pin as in steps 2 to 4
+    of [Change a pin](#change-a-pin).
     CI's weekly run checks the lock too, so this shows up without a commit.
     Each download of the check (a key, a release file, an index) is logged on
     standard error, a line per attempt and the error of a failed one; a

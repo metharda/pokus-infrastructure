@@ -70,9 +70,12 @@ def release_identity(profile: Mapping[str, Any], codenames: Mapping[str, Any]) -
 
     Returns:
         ``distro`` (the parent distribution for derivatives), ``release`` (its
-        version), ``codename``, ``major``, ``source_group`` and ``release_key``
+        version), ``codename``, ``major``, ``source_group``, ``release_key``
         (``<distro>-<release>`` as used in versions.lock.yml, or ``""`` for
-        rolling releases, which are not pinned).
+        rolling releases, which are not pinned) and ``opensuse_release``: in
+        the ``opensuse`` group, ``leap/<version>`` on a fixed release (Leap,
+        SLES and their derivatives) and ``tumbleweed`` on a rolling one, as
+        vendors lay out their openSUSE repositories; empty in other groups.
 
     Raises:
         PinkaFilterError: If the profile does not identify a supported family.
@@ -104,6 +107,11 @@ def release_identity(profile: Mapping[str, Any], codenames: Mapping[str, Any]) -
         key = f"opensuse-leap-{version}"
     else:
         key = f"{distro}-{version}"
+    opensuse_release = ""
+    if group == "opensuse":
+        opensuse_release = (
+            "tumbleweed" if profile.get("release_model") == ROLLING else f"leap/{version}"
+        )
     return {
         "distro": distro,
         "release": version,
@@ -111,6 +119,7 @@ def release_identity(profile: Mapping[str, Any], codenames: Mapping[str, Any]) -
         "major": _major(version),
         "source_group": group,
         "release_key": key,
+        "opensuse_release": opensuse_release,
     }
 
 
@@ -301,7 +310,8 @@ def repo_url(
     """Fill the placeholders of a repository URL template.
 
     Args:
-        template: URL with ``{distro}``, ``{codename}``, ``{major}`` (and ``extra`` keys).
+        template: URL with ``{distro}``, ``{codename}``, ``{major}``,
+            ``{opensuse_release}`` (and ``extra`` keys).
         identity: Result of ``release_identity``.
         extra: Additional placeholder values.
 
@@ -315,6 +325,7 @@ def repo_url(
         "distro": identity.get("distro", ""),
         "codename": identity.get("codename", ""),
         "major": identity.get("major", ""),
+        "opensuse_release": identity.get("opensuse_release", ""),
         **(extra or {}),
     }
     try:

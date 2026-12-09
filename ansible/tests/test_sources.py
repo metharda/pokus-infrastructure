@@ -20,7 +20,7 @@ SOURCES = load_yaml(ANSIBLE / "component-sources.yml")
 LOCK = load_yaml(INFRA / "versions.lock.yml")
 MATRIX = json.loads((INFRA / "preflight" / "support-matrix.json").read_text(encoding="utf-8"))
 GROUPS = {"default", *pinka.SOURCE_GROUPS.values()}
-PLACEHOLDERS = {"distro", "codename", "major", "deb_arch"}
+PLACEHOLDERS = {"distro", "codename", "major", "deb_arch", "opensuse_release"}
 LOCKED_COMPONENTS = ("docker", "nvidia_container_toolkit", "incus", "tailscale")
 
 

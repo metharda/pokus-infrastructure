@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 import yaml
+from rpm_testlib import rpm_repo, verify_detached
 
 from pinka_lockcheck import lockpins, net, nvidia_gpus, openpgp
 
@@ -46,6 +47,7 @@ TAILSCALE = public_key_packet(b"tailscale")
 UBUNTU = public_key_packet(b"ubuntu archive")
 DOCKER = public_key_packet(b"docker")
 CTK = public_key_packet(b"nvidia container toolkit")
+DOCKER_RPM = public_key_packet(b"docker rpm")
 ZABBLY_FP = openpgp.primary_fingerprints(ZABBLY)[0]
 TAILSCALE_FP = openpgp.primary_fingerprints(TAILSCALE)[0]
 
@@ -104,6 +106,22 @@ FACTS: dict[str, Any] = yaml.safe_load(
     (ROOT / "ansible" / "roles" / "platform_facts" / "vars" / "debian.yml").read_text()
 )
 LOCK: dict[str, Any] = yaml.safe_load((ROOT / "versions.lock.yml").read_text())
+# Each rpm release's vendor repositories, as their vendors lay them out ({arch}: $basearch).
+DOCKER_RPM_REPOS = {
+    "fedora-43": "https://download.docker.com/linux/fedora/43/{arch}/stable",
+    "fedora-44": "https://download.docker.com/linux/fedora/44/{arch}/stable",
+    "el-9": "https://download.docker.com/linux/centos/9/{arch}/stable",
+    "el-10": "https://download.docker.com/linux/centos/10/{arch}/stable",
+}
+CTK_RPM_REPO = "https://nvidia.github.io/libnvidia-container/stable/rpm/{arch}"
+TAILSCALE_RPM_REPOS = {
+    "fedora-43": "https://pkgs.tailscale.com/stable/fedora/{arch}",
+    "fedora-44": "https://pkgs.tailscale.com/stable/fedora/{arch}",
+    "el-9": "https://pkgs.tailscale.com/stable/rhel/9/{arch}",
+    "el-10": "https://pkgs.tailscale.com/stable/rhel/10/{arch}",
+    "opensuse-leap-15.6": "https://pkgs.tailscale.com/stable/opensuse/leap/15.6/{arch}",
+    "opensuse-leap-16.0": "https://pkgs.tailscale.com/stable/opensuse/leap/16.0/{arch}",
+}
 
 # The NVIDIA driver release the lock pins for Ubuntu, and a small GPU list for it:
 # Turing and Ada with the open module, Pascal with the proprietary one only,
@@ -216,8 +234,40 @@ class World:
         )
         for fp, packet in ((ZABBLY_FP, ZABBLY), (TAILSCALE_FP, TAILSCALE)):
             self.files[lockpins.KEYSERVER.format(fingerprint=fp)] = armored(packet)
-        for name, packet in (("docker-deb", DOCKER), ("nvidia-container-toolkit", CTK)):
+        for name, packet in (
+            ("docker-deb", DOCKER),
+            ("nvidia-container-toolkit", CTK),
+            ("docker-rpm", DOCKER_RPM),
+        ):
             self.files[LOCK["repository_keys"]["keys"][name]["urls"][0]] = armored(packet)
+        for arch in lockpins.APT_ARCHES:
+            for release, base in DOCKER_RPM_REPOS.items():
+                pins = LOCK["packages"]["docker"][release]
+                self.files.update(
+                    rpm_repo(
+                        DOCKER_RPM,
+                        base.format(arch=arch),
+                        {p: ["0.0.1-1", v] for p, v in pins.items()},
+                        arch,
+                    )
+                )
+            self.files.update(
+                rpm_repo(
+                    CTK,
+                    CTK_RPM_REPO.format(arch=arch),
+                    {p: ["1.20.0-1", "1.20.1-1"] for p in CTK_PACKAGES},
+                    arch,
+                )
+            )
+            for base in set(TAILSCALE_RPM_REPOS.values()):
+                self.files.update(
+                    rpm_repo(
+                        TAILSCALE,
+                        base.format(arch=arch),
+                        {"tailscale": ["1.104.0-1", "1.104.1-1"]},
+                        arch,
+                    )
+                )
         for arch in ("amd64", "arm64"):
             self.files.update(
                 flat_repo(
@@ -386,6 +436,7 @@ class World:
             read_file=read_file,
             extract=extract,
             now=lambda: NOW,
+            verify_detached=verify_detached,
         )
 
 
@@ -400,6 +451,7 @@ def pinned_lock() -> dict[str, Any]:
     keys = lock["repository_keys"]["keys"]
     keys["docker-deb"]["fingerprint"] = openpgp.primary_fingerprints(DOCKER)[0]
     keys["nvidia-container-toolkit"]["fingerprint"] = openpgp.primary_fingerprints(CTK)[0]
+    keys["docker-rpm"]["fingerprint"] = openpgp.primary_fingerprints(DOCKER_RPM)[0]
     pins = lock["packages"]
     for release in ("ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "debian-13"):
         pins["docker"][release] = dict.fromkeys(DOCKER_PACKAGES, "2")
@@ -553,6 +605,166 @@ def test_a_repository_that_does_not_check_out_is_refused(change: str, message: s
     key = lockpins.pin_key(world.network(), "zabbly")
     with pytest.raises(lockpins.PinError, match=message):
         lockpins.pin_packages(world.network(), sources_of("incus", "ubuntu-24.04"), "noble", key)
+
+
+def rpm_source(component: str, release: str) -> lockpins.RpmSource:
+    return next(
+        s
+        for s in lockpins.rpm_sources(LOCK, SOURCES)
+        if s.component == component and s.release == release
+    )
+
+
+def test_the_rpm_releases_come_from_the_lock_and_the_component_sources() -> None:
+    found = {(s.component, s.release, s.repo_name) for s in lockpins.rpm_sources(LOCK, SOURCES)}
+    rpm = ("fedora-43", "fedora-44", "el-9", "el-10", "opensuse-leap-15.6", "opensuse-leap-16.0")
+    tailscale = {
+        "fedora-43": "tailscale-rpm-fedora",
+        "fedora-44": "tailscale-rpm-fedora",
+        "el-9": "tailscale-rpm-rhel",
+        "el-10": "tailscale-rpm-rhel",
+        "opensuse-leap-15.6": "tailscale-rpm-opensuse",
+        "opensuse-leap-16.0": "tailscale-rpm-opensuse",
+    }
+    # Docker on openSUSE, Incus and the driver come from the distribution: not read.
+    assert found == {
+        ("docker", "fedora-43", "docker-rpm-fedora"),
+        ("docker", "fedora-44", "docker-rpm-fedora"),
+        ("docker", "el-9", "docker-rpm-centos"),
+        ("docker", "el-10", "docker-rpm-centos"),
+        *{("nvidia_container_toolkit", r, "nvidia-container-toolkit-rpm") for r in rpm},
+        *{("tailscale", r, repo) for r, repo in tailscale.items()},
+    }
+
+
+def test_the_newest_rpm_version_of_each_architecture_is_read_from_the_signed_repository() -> None:
+    world = World()
+    key = lockpins.pin_key(world.network(), "tailscale")
+    world.files.update(
+        rpm_repo(
+            TAILSCALE,
+            TAILSCALE_RPM_REPOS["opensuse-leap-15.6"].format(arch="aarch64"),
+            {"tailscale": ["1.104.1-1", "1.106.4-1"], "other": ["9-9"]},
+            "aarch64",
+        )
+    )
+    pin = lockpins.pin_rpm_packages(
+        world.network(), rpm_source("tailscale", "opensuse-leap-15.6"), key
+    )
+    assert pin.versions == {
+        "x86_64": {"tailscale": "1.104.1-1"},
+        "aarch64": {"tailscale": "1.106.4-1"},
+    }
+    base = "https://pkgs.tailscale.com/stable/opensuse/leap/15.6"
+    assert [i.split("/repodata/")[0] for i in pin.index] == [f"{base}/x86_64", f"{base}/aarch64"]
+    assert all(" sha256 " in i for i in pin.index)
+    assert pin.available["aarch64"]["tailscale"] == {"1.104.1-1", "1.106.4-1"}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("signature", "repomd.xml: the signature does not verify with the key: BAD"),
+        ("unsigned", r"signature cannot be fetched, .*repomd\.xml\.asc: HTTP 404"),
+        ("index", "has sha256 .*, repodata/repomd.xml says"),
+        ("package", "has no package tailscale"),
+    ],
+)
+def test_an_rpm_repository_that_does_not_check_out_is_refused(change: str, message: str) -> None:
+    world = World()
+    base = TAILSCALE_RPM_REPOS["el-9"].format(arch="aarch64")
+    if change == "signature":
+        world.files.update(rpm_repo(ZABBLY, base, {"tailscale": ["1-1"]}, "aarch64"))
+    elif change == "unsigned":
+        del world.files[f"{base}/repodata/repomd.xml.asc"]
+    elif change == "index":
+        (url,) = [u for u in world.files if u.startswith(f"{base}/repodata/") and "primary" in u]
+        world.files[url] += b"\0"
+    else:
+        world.files.update(rpm_repo(TAILSCALE, base, {"other": ["1-1"]}, "aarch64"))
+    key = lockpins.pin_key(world.network(), "tailscale")
+    with pytest.raises(lockpins.PinError, match=message):
+        lockpins.pin_rpm_packages(world.network(), rpm_source("tailscale", "el-9"), key)
+
+
+def test_rpm_pins_are_printed_with_their_signed_repository() -> None:
+    world = World()
+    world.set_meta()
+    text, failed = run(world)
+    assert failed == []
+    blocks = blocks_of(text)
+    for release in TAILSCALE_RPM_REPOS:
+        assert blocks["packages.tailscale"][release] == {"tailscale": "1.104.1-1"}
+        assert blocks["packages.nvidia_container_toolkit"][release] == dict.fromkeys(
+            CTK_PACKAGES, "1.20.1-1"
+        )
+    for release in DOCKER_RPM_REPOS:
+        assert blocks["packages.docker"][release] == LOCK["packages"]["docker"][release]
+    assert "opensuse-leap-15.6" not in blocks["packages.docker"]
+    assert (
+        f"# repomd.xml of tailscale-rpm-rhel signed by {TAILSCALE_FP};"
+        " https://pkgs.tailscale.com/stable/rhel/10/aarch64/repodata/"
+    ) in text
+
+
+def test_a_pinned_rpm_version_gone_from_its_index_is_reported_with_its_package_manager() -> None:
+    world = World()
+    world.set_meta()
+    lock = pinned_lock()
+    lock["packages"]["tailscale"]["el-9"] = {"tailscale": "1.0-1"}
+    lock["packages"]["tailscale"]["opensuse-leap-16.0"] = {
+        "tailscale": {"x86_64": "1.104.1-1", "aarch64": "1.0-1"}
+    }
+    text, failed = run(world, lock)
+    assert [f for f in failed if lockpins.GONE in f] == [
+        "packages.tailscale.el-9: the pinned tailscale 1.0-1 is no longer in its index;"
+        " dnf cannot install it",
+        "packages.tailscale.el-9: the pinned tailscale (aarch64) 1.0-1 is no longer in its index;"
+        " dnf cannot install it",
+        "packages.tailscale.opensuse-leap-16.0: the pinned tailscale (aarch64) 1.0-1 is no longer"
+        " in its index; zypper cannot install it",
+    ]
+    assert "# NOT IN THE INDEX: packages.tailscale.el-9" in text
+    assert blocks_of(text)["packages.tailscale"]["el-9"] == {"tailscale": "1.104.1-1"}
+
+
+def test_rpm_builds_that_differ_per_architecture_are_printed_per_architecture() -> None:
+    world = World()
+    world.set_meta()
+    world.files.update(
+        rpm_repo(
+            TAILSCALE,
+            TAILSCALE_RPM_REPOS["el-10"].format(arch="aarch64"),
+            {"tailscale": ["1.104.1-2"]},
+            "aarch64",
+        )
+    )
+    lock = pinned_lock()
+    lock["packages"]["tailscale"]["el-10"] = {
+        "tailscale": {"x86_64": "1.104.1-1", "aarch64": "1.104.1-2"}
+    }
+    text, failed = run(world, lock)
+    assert failed == []
+    assert blocks_of(text)["packages.tailscale"]["el-10"] == {
+        "tailscale": {"x86_64": "1.104.1-1", "aarch64": "1.104.1-2"}
+    }
+    el10 = text.split("el-10: {tailscale: ", 1)[1].split("\nel-", 1)[0]
+    assert "# a version per architecture for tailscale: the builds differ" in el10
+
+
+def test_an_rpm_release_whose_template_needs_another_value_is_not_pinned() -> None:
+    world = World()
+    source = rpm_source("tailscale", "el-9")
+    odd = lockpins.RpmSource(
+        source.component,
+        source.release,
+        source.repo_name,
+        {**source.repo, "baseurl": "https://pkgs.tailscale.com/stable/{distro}/$basearch"},
+        source.packages,
+    )
+    key = lockpins.pin_key(world.network(), "tailscale")
+    with pytest.raises(lockpins.PinError, match="no value for placeholder 'distro'"):
+        lockpins.pin_rpm_packages(world.network(), odd, key)
 
 
 # --- the DCGM exporter, the base images, GitHub's keys ----------------------------------------
