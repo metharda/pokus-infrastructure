@@ -134,14 +134,26 @@ def modaliases(*ids: str) -> str:
     return "nvidia(" + ", ".join(f"pci:v000010DEd0000{i}sv*sd*bc03sc*i*" for i in ids) + ")"
 
 
+def by_hash(index: bytes, directory: str) -> str:
+    """The URL of an index's copy by its SHA256 in its directory."""
+    return f"{directory}/by-hash/SHA256/{hashlib.sha256(index).hexdigest()}"
+
+
 def ubuntu_signed(suite: str, stanzas: str, arch: str) -> dict[str, bytes]:
-    """A suite's signed restricted index of one architecture, in that architecture's archive."""
+    """A suite's signed restricted index of one architecture, in that architecture's archive.
+
+    Its release file says ``Acquire-By-Hash``, as Ubuntu's do: the index is
+    served by its name and by its hash.
+    """
     index = gzip.compress(stanzas.encode(), mtime=0)
     files = {f"restricted/binary-{arch}/Packages.gz": index}
     base = f"{lockpins.UBUNTU_ARCHIVES[arch]}/dists/{suite}"
     return {
         f"{base}/restricted/binary-{arch}/Packages.gz": index,
-        f"{base}/InRelease": in_release(files, components="main restricted"),
+        by_hash(index, f"{base}/restricted/binary-{arch}"): index,
+        f"{base}/InRelease": in_release(
+            files, components="main restricted", extra="Acquire-By-Hash: yes\n"
+        ),
     }
 
 
@@ -642,10 +654,15 @@ def test_a_gpu_list_that_does_not_check_out_is_refused(change: str, message: str
         deb = next(u for u in world.files if u.endswith(".deb") and "24.04" in u)
         world.files[deb] += b"tampered"
     elif change == "injected":
-        # Unsigned text before the signed block, stating another index's hash.
+        # Unsigned text before the signed block, stating another index's hash. The index's
+        # copy by the signed hash is gone, so it is read by its name; the copy by the stated
+        # hash is there, but never asked for.
         index = noble.replace("InRelease", "restricted/binary-amd64/Packages.gz")
         evil = gzip.compress(b"Package: nvidia-driver-580-open\nVersion: 9:evil\n", mtime=0)
+        directory = index.rsplit("/", 1)[0]
+        del world.files[by_hash(world.files[index], directory)]
         world.files[index] = evil
+        world.files[by_hash(evil, directory)] = evil
         world.files[noble] = (
             b"SHA256:\n "
             + hashlib.sha256(evil).hexdigest().encode()
@@ -656,6 +673,23 @@ def test_a_gpu_list_that_does_not_check_out_is_refused(change: str, message: str
         world.files[noble] += b"tampered"
     with pytest.raises(lockpins.PinError, match=message):
         lockpins.pin_nvidia_gpus(world.network(), LOCK, UBUNTU_CODENAMES)
+
+
+def test_the_gpu_list_is_read_by_hash_and_its_notes_name_the_index() -> None:
+    # Ubuntu's release files say Acquire-By-Hash: with every restricted index gone by its name,
+    # the copies by hash serve, and the notes still name each index by its name.
+    world = World()
+    named = [u for u in world.files if "/restricted/binary-" in u and u.endswith("Packages.gz")]
+    index = f"{lockpins.UBUNTU_ARCHIVE}/dists/noble-updates/restricted/binary-amd64/Packages.gz"
+    digest = hashlib.sha256(world.files[index]).hexdigest()
+    for url in named:
+        del world.files[url]
+    (pin,) = lockpins.pin_nvidia_gpus(world.network(), LOCK, UBUNTU_CODENAMES)
+    assert pin.version == DRIVER_VERSION
+    assert (
+        "noble-updates restricted: InRelease signed by the Ubuntu archive keyring;"
+        f" Packages.gz sha256 {digest})"
+    ) in pin.notes[0]
 
 
 def test_the_gpu_list_is_read_as_nvidia_documents_it() -> None:
@@ -951,10 +985,10 @@ def test_a_driver_package_in_no_suite_or_a_suite_that_fails_is_not_pinned() -> N
     world.set_meta()
     lock = pinned_lock()
     lock["packages"]["nvidia_driver"]["ubuntu-22.04"] = {"nvidia-driver-999-open": "1"}
-    # resolute-security's index no longer matches the hash its release file states.
-    security = (
-        f"{lockpins.UBUNTU_ARCHIVE}/dists/resolute-security/restricted/binary-amd64/Packages.gz"
-    )
+    # resolute-security's index (its copy by hash) no longer matches the hash its release
+    # file states.
+    directory = f"{lockpins.UBUNTU_ARCHIVE}/dists/resolute-security/restricted/binary-amd64"
+    security = by_hash(world.files[f"{directory}/Packages.gz"], directory)
     world.files[security] = gzip.compress(b"Package: other\nVersion: 1\n", mtime=0)
     text, failed = run(world, lock)
     driver = [f for f in failed if f.startswith("packages.nvidia_driver.")]
@@ -963,7 +997,8 @@ def test_a_driver_package_in_no_suite_or_a_suite_that_fails_is_not_pinned() -> N
         "packages.nvidia_driver.ubuntu-22.04",
         "packages.nvidia_driver.ubuntu-26.04",
     ]
-    assert "resolute-security/restricted/binary-amd64/Packages.gz has SHA256" in driver[1]
+    named = f"{directory}/Packages.gz"
+    assert f"{named} (its copy by hash {security}) has SHA256" in driver[1]
     assert any("has no package nvidia-driver-999-open" in f for f in driver)
     assert "# ubuntu-26.04: NOT PINNED:" in text
     assert "NOT IN THE INDEX" not in text

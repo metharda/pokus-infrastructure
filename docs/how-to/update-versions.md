@@ -88,14 +88,20 @@ repository and its security alerts:
    each package version of an apt release is still in the index apt installs
    it from (a package's one version in the amd64 and the arm64 indexes, since
    it installs on both; a version per architecture in its architecture's),
-   read through the index's signed release file. A release file whose
-   `Valid-Until` has passed is refused with that date: a mirror that stopped
-   updating, or an old release file served again, would otherwise pass for
-   the current one. Ubuntu serves arm64 from its ports archive
-   (`ports.ubuntu.com/ubuntu-ports`), signed with the same archive key, so
-   the NVIDIA driver's pins are looked up there for arm64. A flat repository
-   whose one index lists every architecture counts only each architecture's
-   packages (and those of `all`):
+   read through the index's signed release file. Where the release file
+   says `Acquire-By-Hash` (Ubuntu's archives do), the index is fetched by its
+   hash first, as apt does: that copy is the index the release file names,
+   whichever server of a mirror in the middle of an update answers. Only
+   when it cannot be fetched (a server not updated yet) is the index fetched
+   by its name, which can still be of another generation; an index whose
+   hash differs from the one the release file states is an error either way.
+   A release file whose `Valid-Until` has passed is refused with that date:
+   a mirror that stopped updating, or an old release file served again,
+   would otherwise pass for the current one. Ubuntu serves arm64 from its
+   ports archive (`ports.ubuntu.com/ubuntu-ports`), signed with the same
+   archive key, so the NVIDIA driver's pins are looked up there for arm64. A
+   flat repository whose one index lists every architecture counts only each
+   architecture's packages (and those of `all`):
 
     <!-- qa:run env=E0 -->
     ```bash

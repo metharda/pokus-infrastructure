@@ -9,7 +9,7 @@ import lzma
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -82,8 +82,13 @@ class Repo:
         name: str = "Packages.gz",
         extra: str = "",
         arch: str = "",
+        by_hash: bool = False,
     ) -> None:
-        """A release file at ``base`` and one index per prefix (``main/binary-amd64/``)."""
+        """A release file at ``base`` and one index per prefix (``main/binary-amd64/``).
+
+        With ``by_hash``, the release file says ``Acquire-By-Hash: yes`` and
+        every index is served under each of its hashes too.
+        """
         lines: dict[str, list[str]] = {h: [] for h in hashes}
         for prefix, versions in indexes.items():
             raw = packages(versions, arch or arch_of(prefix))
@@ -95,7 +100,11 @@ class Repo:
             for field in hashes:
                 digest = getattr(hashlib, field.lower())(data).hexdigest()
                 lines[field].append(f" {digest} {len(data)} {path}")
+                if by_hash:
+                    self.files[f"{base}/{prefix}by-hash/{field}/{digest}"] = data
         body = f"Origin: test\nX-Test-Key: {fp(key)}\n{extra}"
+        if by_hash:
+            body += "Acquire-By-Hash: yes\n"
         if components:
             body += f"Components: {components}\n"
         for field in hashes:
@@ -605,6 +614,7 @@ def archive(repo: Repo, suite: str, versions: Mapping[str, Mapping[str, list[str
             {f"{part}/binary-{apt_arch}/": v for part, v in versions.items()},
             components=" ".join(ARCHIVE.components),
             name="Packages.xz",
+            by_hash=True,  # as Ubuntu's archives say
         )
 
 
@@ -629,6 +639,14 @@ def index_url(suite: str, part: str, apt_arch: str = "amd64") -> str:
     return f"{uri}/dists/{suite}/{part}/binary-{apt_arch}/Packages.xz"
 
 
+def by_hash_url(repo: Repo, url: str) -> str:
+    """The URL of an index's copy by its SHA256, as the release file next to it states."""
+    directory, _, name = url.rpartition("/")
+    data = repo.files[url]
+    assert name.startswith("Packages")
+    return f"{directory}/by-hash/SHA256/{hashlib.sha256(data).hexdigest()}"
+
+
 def test_a_distribution_pin_is_searched_until_found() -> None:
     repo = network()
     ubuntu_archive(repo, ["580.178.04-0ubuntu0.24.04.1"])
@@ -640,13 +658,14 @@ def test_a_distribution_pin_is_searched_until_found() -> None:
         }
     )
     assert run(lock, repo) == []
+    # The archive's release files say Acquire-By-Hash: every index is fetched by its hash.
     assert repo.fetched == [
         f"{ARCHIVE_URI}/dists/noble-updates/InRelease",
-        index_url("noble-updates", "main"),
-        index_url("noble-updates", "restricted"),
+        by_hash_url(repo, index_url("noble-updates", "main")),
+        by_hash_url(repo, index_url("noble-updates", "restricted")),
         f"{PORTS_URI}/dists/noble-updates/InRelease",
-        index_url("noble-updates", "main", "arm64"),
-        index_url("noble-updates", "restricted", "arm64"),
+        by_hash_url(repo, index_url("noble-updates", "main", "arm64")),
+        by_hash_url(repo, index_url("noble-updates", "restricted", "arm64")),
     ]
 
 
@@ -713,6 +732,254 @@ def test_a_missing_archive_keyring_fails_the_pin() -> None:
         " /usr/share/keyrings/ubuntu-archive-keyring.gpg cannot be read"
     )
     assert found[0].endswith("; install it (Ubuntu's package ubuntu-keyring)")
+
+
+# --- indexes by hash (Acquire-By-Hash) ---------------------------------------------------------
+
+DRIVER_PIN = "580.178.04-0ubuntu0.24.04.1"
+DRIVER_LOCK = doc({"nvidia_driver": {"ubuntu-24.04": {"nvidia-driver-580-open": DRIVER_PIN}}})
+
+
+class Pool(Repo):
+    """Ubuntu's archive behind one name, two servers of it in the middle of an update.
+
+    Each request goes to the server ``pick`` names for its URL, as a
+    round-robin name sends each connection to any server of the pool. The
+    servers differ in the driver's restricted indexes: the new one lists one
+    version more. The new server still serves the old indexes by hash, as an
+    archive keeps them for a while; the old one has not got the new ones.
+    """
+
+    def __init__(self, pick: Callable[[str], str]) -> None:
+        super().__init__()
+        self.servers = {"old": network(), "new": network()}
+        ubuntu_archive(self.servers["old"], [DRIVER_PIN])
+        ubuntu_archive(self.servers["new"], [DRIVER_PIN, "580.178.05-0ubuntu0.24.04.1"])
+        old = self.servers["old"].files
+        self.servers["new"].files.update({u: d for u, d in old.items() if "/by-hash/" in u})
+        self.pick = pick
+        self.served: list[tuple[str, str]] = []
+
+    def fetch(self, url: str) -> bytes:
+        server = self.pick(url)
+        self.served.append((server, url))
+        return self.servers[server].fetch(url)
+
+
+def restricted(apt_arch: str = "amd64") -> str:
+    return index_url("noble-updates", "restricted", apt_arch)
+
+
+def test_the_two_generations_of_the_pool_differ_in_the_restricted_index() -> None:
+    pool = Pool(lambda url: "new")
+    for apt_arch in ("amd64", "arm64"):
+        old, new = (pool.servers[s].files[restricted(apt_arch)] for s in ("old", "new"))
+        assert old != new
+        assert by_hash_url(pool.servers["old"], restricted(apt_arch)) in pool.servers["new"].files
+        assert by_hash_url(pool.servers["new"], restricted(apt_arch)) not in (
+            pool.servers["old"].files
+        )
+
+
+def test_a_release_file_of_the_old_generation_and_the_new_servers_still_match_by_hash() -> None:
+    # The release file from a server not updated yet, every index from an updated one: the
+    # index by its name would be the new one, whose hash the old release file does not state.
+    pool = Pool(lambda url: "old" if url.endswith("/InRelease") else "new")
+    assert run(DRIVER_LOCK, pool) == []
+    old = pool.servers["old"]
+    assert [u for _, u in pool.served] == [
+        f"{ARCHIVE_URI}/dists/noble-updates/InRelease",
+        by_hash_url(old, index_url("noble-updates", "main")),
+        by_hash_url(old, restricted()),
+        f"{PORTS_URI}/dists/noble-updates/InRelease",
+        by_hash_url(old, index_url("noble-updates", "main", "arm64")),
+        by_hash_url(old, restricted("arm64")),
+    ]
+
+
+def test_an_index_whose_copy_by_hash_a_server_lacks_is_fetched_by_its_name() -> None:
+    # The release file of the new generation; its index by hash asked of a server not
+    # updated yet (HTTP 404), then by its name of an updated one, as apt does.
+    pool = Pool(lambda url: "old" if "/by-hash/" in url else "new")
+    assert run(DRIVER_LOCK, pool) == []
+    new = pool.servers["new"]
+    assert pool.served == [
+        ("new", f"{ARCHIVE_URI}/dists/noble-updates/InRelease"),
+        ("old", by_hash_url(new, index_url("noble-updates", "main"))),  # the same in both
+        ("old", by_hash_url(new, restricted())),
+        ("new", restricted()),
+        ("new", f"{PORTS_URI}/dists/noble-updates/InRelease"),
+        ("old", by_hash_url(new, index_url("noble-updates", "main", "arm64"))),
+        ("old", by_hash_url(new, restricted("arm64"))),
+        ("new", restricted("arm64")),
+    ]
+
+
+def test_an_index_of_another_generation_by_its_name_still_fails_naming_its_copy_by_hash() -> None:
+    # The release file of the new generation, both copies of its index from the old server.
+    pool = Pool(lambda url: "new" if url.endswith("/InRelease") else "old")
+    old, new = pool.servers["old"], pool.servers["new"]
+
+    def digest(server: Repo, apt_arch: str) -> str:
+        return hashlib.sha256(server.files[restricted(apt_arch)]).hexdigest()
+
+    assert run(DRIVER_LOCK, pool) == [
+        f"error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin ({arch}):"
+        f" {restricted(apt_arch)} has SHA256 {digest(old, apt_arch)}, InRelease says"
+        f" {digest(new, apt_arch)} (its copy by hash cannot be fetched:"
+        f" {by_hash_url(new, restricted(apt_arch))}: HTTP 404)"
+        for arch, apt_arch in (("x86_64", "amd64"), ("aarch64", "arm64"))
+    ]
+
+
+def test_a_copy_by_hash_whose_hash_differs_fails_and_is_not_fetched_by_its_name() -> None:
+    repo = network()
+    ubuntu_archive(repo, [DRIVER_PIN])
+    copy = by_hash_url(repo, restricted())
+    evil = lzma.compress(packages({"nvidia-driver-580-open": [DRIVER_PIN, "9:evil"]}))
+    repo.files[copy] = evil
+    assert run(DRIVER_LOCK, repo) == [
+        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {restricted()} (its copy by hash {copy}) has SHA256"
+        f" {hashlib.sha256(evil).hexdigest()}, InRelease says {copy.rsplit('/', 1)[1]}"
+    ]
+    assert restricted() not in repo.fetched
+
+
+def test_an_index_that_cannot_be_fetched_by_its_hash_or_its_name_names_both() -> None:
+    repo = network()
+    ubuntu_archive(repo, [DRIVER_PIN])
+    copy = by_hash_url(repo, restricted())
+    del repo.files[copy], repo.files[restricted()]
+    assert run(DRIVER_LOCK, repo) == [
+        "error: packages.nvidia_driver.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {restricted()}: HTTP 404 (its copy by hash cannot be fetched: {copy}: HTTP 404)"
+    ]
+    assert repo.fetched.count(copy) == repo.fetched.count(restricted()) == 1
+
+
+def test_a_transient_error_of_a_copy_by_hash_is_tried_again_before_the_index_by_name() -> None:
+    repo = network()
+    ubuntu_archive(repo, [DRIVER_PIN])
+    copy = by_hash_url(repo, restricted())
+    calls: list[str] = []
+
+    def flaky(url: str) -> bytes:
+        calls.append(url)
+        if url == copy and calls.count(url) == 1:
+            raise net.FetchError(f"{url}: HTTP 503", transient=True)
+        return repo.fetch(url)
+
+    log: list[str] = []
+    found = checks.package_findings(
+        DRIVER_LOCK,
+        SOURCES,
+        CODENAMES,
+        fetch=flaky,
+        verify=repo.verify,
+        read_file=lambda path: UBUNTU,
+        policy=quick(log),
+    )
+    assert found == []
+    assert calls.count(copy) == 2
+    assert restricted() not in calls
+    assert f"download {copy}: attempt 2 of 3" in log
+
+
+def test_an_index_with_sha256_and_sha512_is_fetched_by_its_sha256() -> None:
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{a}/": {"incus": ["1"]} for a in ("amd64", "arm64")},
+        components="main",
+        hashes=("SHA256", "SHA512"),
+        by_hash=True,
+    )
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == []
+    digest = hashlib.sha256(repo.files[NOBLE_INDEX]).hexdigest()
+    assert f"{ZABBLY_NOBLE}/main/binary-amd64/by-hash/SHA256/{digest}" in repo.fetched
+    assert not [u for u in repo.fetched if "/by-hash/SHA512/" in u]
+
+
+@pytest.mark.parametrize("stated", ["../../../../evil", "A" * 64, "abc", "g" * 64])
+def test_a_stated_hash_that_is_not_a_digest_is_never_put_into_a_url(stated: str) -> None:
+    repo = network()
+    zabbly(repo, ["1"])
+    release = f"{ZABBLY_NOBLE}/InRelease"
+    digest = hashlib.sha256(repo.files[NOBLE_INDEX]).hexdigest()
+    repo.files[release] = (
+        repo.files[release]
+        .replace(digest.encode(), stated.encode())
+        .replace(b"Origin: test", b"Origin: test\nAcquire-By-Hash: yes")
+    )
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == [
+        "error: packages.incus.ubuntu-24.04: cannot check the pin (x86_64):"
+        f" {NOBLE_INDEX} has SHA256 {digest}, InRelease says {stated}"
+    ]
+    assert not [u for u in repo.fetched if "/binary-amd64/by-hash/" in u]
+    assert [u for u in repo.fetched if "/binary-arm64/by-hash/" in u]
+
+
+@pytest.mark.parametrize(
+    ("value", "yes"),
+    [
+        ("yes", True),
+        ("Yes", True),
+        ("TRUE", True),
+        ("1", True),
+        ("with", True),
+        ("on", True),
+        ("enable", True),
+        ("no", False),
+        ("0", False),
+        ("false", False),
+        ("", False),
+        ("maybe", False),
+    ],
+)
+def test_acquire_by_hash_is_read_as_apt_reads_it(value: str, yes: bool) -> None:
+    assert aptindex.by_hash(f"Origin: x\nAcquire-By-Hash: {value}\nSHA256:\n x 1 P\n") is yes
+    assert aptindex.by_hash(f"Origin: x\nacquire-by-hash: {value}\n") is yes
+    assert aptindex.by_hash("Origin: x\nSHA256:\n x 1 P\n") is False
+
+
+def test_a_release_file_that_does_not_say_acquire_by_hash_has_its_indexes_fetched_by_name() -> None:
+    repo = network()
+    repo.add(
+        ZABBLY,
+        ZABBLY_NOBLE,
+        {f"main/binary-{a}/": {"incus": ["1"]} for a in ("amd64", "arm64")},
+        components="main",
+        by_hash=True,
+    )
+    release = f"{ZABBLY_NOBLE}/InRelease"
+    repo.files[release] = repo.files[release].replace(
+        b"Acquire-By-Hash: yes", b"Acquire-By-Hash: no"
+    )
+    assert run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo) == []
+    assert repo.fetched[-2:] == [NOBLE_INDEX, NOBLE_ARM64]
+    assert not [u for u in repo.fetched if "/by-hash/" in u]
+
+
+def test_a_flat_repository_by_hash_fetches_the_copy_next_to_its_release_file() -> None:
+    repo = network()
+    for apt_arch in ("amd64", "arm64"):
+        repo.add(
+            CTK,
+            CTK_URI.format(deb_arch=apt_arch),
+            {"": {"tk": ["1"]}},
+            hashes=("SHA512",),
+            name="Packages.xz",
+            arch=apt_arch,
+            by_hash=True,
+        )
+    assert run(doc({"nvidia_container_toolkit": {"ubuntu-24.04": {"tk": "1"}}}), repo) == []
+    for apt_arch in ("amd64", "arm64"):
+        base = CTK_URI.format(deb_arch=apt_arch)
+        digest = hashlib.sha512(repo.files[f"{base}/Packages.xz"]).hexdigest()
+        assert f"{base}/by-hash/SHA512/{digest}" in repo.fetched
+        assert f"{base}/Packages.xz" not in repo.fetched
 
 
 # --- the index reader --------------------------------------------------------------------------

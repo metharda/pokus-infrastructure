@@ -10,7 +10,16 @@ of the release file is the text gpgv verified (its output), never the file
 as downloaded: gpgv accepts unsigned text before and after the signed block.
 A release file whose ``Valid-Until`` has passed is refused: a mirror (or an
 attacker) can serve an old, validly signed release file, and its date is
-the only thing that says so. Two layouts: ``<uri>/dists/<suite>/InRelease``
+the only thing that says so. A release file that says ``Acquire-By-Hash``
+(:func:`by_hash`) also serves each index under its hash
+(``<directory>/by-hash/<field>/<digest>``), a name no update of the
+repository gives to other content: the index is fetched there first, as apt
+does, so that it is the index the release file names, whichever server of a
+mirror pool in the middle of an update answers. When that copy cannot be
+fetched (a server that does not have it yet), the index is fetched by its
+name, as apt does too, and that one can still be of another generation. An
+index whose hash differs is an error either way, never fetched again another
+way. Two layouts: ``<uri>/dists/<suite>/InRelease``
 with the indexes below ``<component>/binary-<arch>/``, and a flat
 repository (suite ``/``) with ``<uri>/InRelease`` and the indexes next to
 it, one index for every architecture unless its URI names one: an index
@@ -36,6 +45,8 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from pinka_lockcheck import net
+
 # The index files a release file may list, in the order they are tried.
 INDEX_FILES: tuple[tuple[str, Callable[[bytes], bytes]], ...] = (
     ("Packages.xz", lzma.decompress),
@@ -44,6 +55,9 @@ INDEX_FILES: tuple[tuple[str, Callable[[bytes], bytes]], ...] = (
 )
 # The hash fields of a release file, in the order they are preferred.
 HASHES = (("SHA256", hashlib.sha256), ("SHA512", hashlib.sha512))
+# The values of Acquire-By-Hash read as yes, without case: apt's StringToBool words and 1.
+# (apt also reads an integer such as 01 or 0x1 as 1; here it is no: the index by its name.)
+BY_HASH_YES = ("1", "yes", "true", "with", "on", "enable")
 
 
 class AptIndexError(RuntimeError):
@@ -155,12 +169,26 @@ def release_hash(release: str, path: str) -> tuple[str, str] | None:
     return None
 
 
+def by_hash(release: str) -> bool:
+    """Whether a release file says its indexes are also served by their hash.
+
+    Args:
+        release: The release file's signed text.
+
+    Returns:
+        True when its ``Acquire-By-Hash`` (the name compared without case) is
+        one of :data:`BY_HASH_YES`.
+    """
+    value = field(next(iter(paragraphs(release)), {}), "Acquire-By-Hash")
+    return value is not None and value.lower() in BY_HASH_YES
+
+
 @dataclass(frozen=True)
 class Index:
     """One package index, read through its signed release file.
 
     Attributes:
-        url: Where the index was read.
+        url: The index's URL by its name, also when it was fetched by its hash.
         versions: ``{package: {version, ...}}``, every version the index lists.
     """
 
@@ -271,7 +299,7 @@ class IndexFile:
     """One package index as read, its hash checked against the release file.
 
     Attributes:
-        url: Where the index was read.
+        url: The index's URL by its name, also when it was fetched by its hash.
         field: The release file's hash field it was checked with (``SHA256``).
         digest: Its hash.
         packages: Its paragraphs, one per package version.
@@ -283,8 +311,20 @@ class IndexFile:
     packages: list[dict[str, str]]
 
 
+def _is_digest(field: str, value: str) -> bool:
+    """Whether a stated hash is a digest of its field: lowercase hex of the field's length."""
+    size = dict(HASHES)[field]().digest_size * 2
+    return len(value) == size and all(c in "0123456789abcdef" for c in value)
+
+
 def read_packages(fetch: Callable[[str], bytes], release: str, repository: Repository) -> IndexFile:
     """Download a package index and check it against its signed release file.
+
+    When the release file says ``Acquire-By-Hash`` (:func:`by_hash`), the
+    index is fetched by its hash first, with the hash field it is checked
+    with, and by its name only when that copy cannot be fetched. A stated
+    hash that is not the field's lowercase hex digest is never put into a
+    URL: the index is then fetched by its name, and its hash cannot match.
 
     Args:
         fetch: ``url -> content``.
@@ -296,13 +336,18 @@ def read_packages(fetch: Callable[[str], bytes], release: str, repository: Repos
 
     Raises:
         AptIndexError: If the release file does not name the component or the
-            index, the index's hash differs from the one it states, or the
-            index cannot be decompressed or decoded.
+            index, the index's hash differs from the one it states (fetched by
+            its hash or by its name), or the index cannot be decompressed or
+            decoded.
+        net.FetchError: If the index cannot be fetched by its name (and, where
+            its copy by hash was tried first, that copy could not be either,
+            which the message then names).
     """
     head = next(iter(paragraphs(release)), {})
     component = repository.component
     if component and component not in head.get("Components", "").split():
         raise AptIndexError(f"{repository.base}/InRelease names no component {component!r}")
+    hashed = by_hash(release)
     for name, opener in INDEX_FILES:
         path = f"{repository.prefix}{name}"
         stated = release_hash(release, path)
@@ -310,18 +355,32 @@ def read_packages(fetch: Callable[[str], bytes], release: str, repository: Repos
             continue
         field, expected = stated
         url = f"{repository.base}/{path}"
-        data = fetch(url)
+        data: bytes | None = None
+        source, missed = url, ""
+        if hashed and _is_digest(field, expected):
+            copy = f"{repository.base}/{repository.prefix}by-hash/{field}/{expected}"
+            try:
+                data, source = fetch(copy), f"{url} (its copy by hash {copy})"
+            except net.FetchError as exc:
+                missed = f" (its copy by hash cannot be fetched: {exc})"
+        if data is None:
+            try:
+                data = fetch(url)
+            except net.FetchError as exc:
+                if not missed:
+                    raise
+                raise net.FetchError(f"{exc}{missed}", transient=exc.transient) from exc
         actual = dict(HASHES)[field](data).hexdigest()
         if actual != expected:
-            raise AptIndexError(f"{url} has {field} {actual}, InRelease says {expected}")
+            raise AptIndexError(f"{source} has {field} {actual}, InRelease says {expected}{missed}")
         try:
             text = opener(data).decode("utf-8")
         except (OSError, EOFError, lzma.LZMAError, zlib.error, UnicodeDecodeError) as exc:
-            raise AptIndexError(f"{url} cannot be read: {exc}") from exc
+            raise AptIndexError(f"{source} cannot be read: {exc}") from exc
         try:
             return IndexFile(url, field, actual, list(paragraphs(text)))
         except AptIndexError as exc:
-            raise AptIndexError(f"{url}: {exc}") from exc
+            raise AptIndexError(f"{source}: {exc}") from exc
     raise AptIndexError(
         f"{repository.base}/InRelease lists no package index in {repository.prefix or './'}"
     )

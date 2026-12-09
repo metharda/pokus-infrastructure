@@ -54,6 +54,10 @@ before it is committed. It covers:
   ``nvidia-driver-<branch>-open``, and its current IDs those of
   ``nvidia-driver-<branch>`` (:mod:`pinka_lockcheck.nvidia_gpus`).
 
+Where a release file says ``Acquire-By-Hash`` (Ubuntu's archives do), each
+index is fetched by its hash first, as apt does, and by its name when that
+copy cannot be fetched (:mod:`pinka_lockcheck.aptindex`).
+
 A section that cannot be pinned prints why and no pins, and the run exits 1.
 """
 

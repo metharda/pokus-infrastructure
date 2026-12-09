@@ -796,7 +796,8 @@ class _Indexes:
         """One architecture's packages of an index, checked through its release file.
 
         The release file's signature and ``Valid-Until`` and the index's hash
-        are checked.
+        are checked (the index fetched by its hash where the release file says
+        ``Acquire-By-Hash``).
 
         Both are kept per keyring too, so a release file is never trusted on
         another key's check, and per architecture, so a flat repository's one
@@ -1025,8 +1026,9 @@ def package_findings(
     its ports archive), a version per architecture in the indexes of its
     architecture; a flat repository's one index answers only with the
     packages of the architecture asked. A release file whose ``Valid-Until``
-    has passed is refused. A download is tried again after a transport
-    error.
+    has passed is refused. An index is fetched by its hash where its release
+    file says ``Acquire-By-Hash``, as apt does, and by its name when that copy
+    cannot be fetched. A download is tried again after a transport error.
 
     Args:
         doc: Lock document.

@@ -31,9 +31,10 @@ and changes no file. It covers:
   Zabbly and Tailscale keys above, Docker's and the Toolkit's as the lock
   pins them, their fingerprints checked), name the components the layout
   uses, and list each package index with the hash it states (SHA256, or
-  SHA512 where only that is stated). Only the text gpgv verified is read,
-  and a release file whose `Valid-Until` has passed is refused, naming the
-  date. The
+  SHA512 where only that is stated; fetched by its hash first where the
+  release file says `Acquire-By-Hash`, as apt does). Only the text gpgv
+  verified is read, and a release file whose `Valid-Until` has passed is
+  refused, naming the date. The
   newest version of each package the component installs is read for x86_64
   and aarch64, from every component the layout names (the Toolkit's flat
   repository has one release file per architecture; a flat repository with
