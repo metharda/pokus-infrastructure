@@ -1225,6 +1225,48 @@ host reachable from the target (the run ACL `pinka-run-default` and the
 firewall; run bootstrap with `--tags incus,firewall`). `<blueprint>` is the
 blueprint's name.
 
+## `selinux.avc`: SELinux denied something during the smoke test {#check-selinux-avc}
+
+On an SELinux host, the last check of `--smoke` reads the audit log for AVC
+denials (`AVC` and `USER_AVC` records) since the first throwaway target was
+started. Every denial in that window counts, whichever process it names,
+and a permissive one too (it is what enforcing mode would block).
+The detail names each kind of denial: the denied subject's context type
+(with its process for a kernel record), the denied permissions, the
+object's class and type, and for a userspace record the object manager that
+checked it (such as systemd). Non-printable characters from a record or
+from `ausearch` are shown escaped, and long values and lines are cut. The
+contexts and the class are the record's own, except in a userspace record
+whose long command line pushed them out (the record holds 1024 bytes): the
+detail then shows `?` or what that command line held, so read the record
+itself (step 1).
+
+1. Read the denials of the test window in full, as the check reads them:
+
+    <!-- qa:skip reason="the start time comes from the doctor output" -->
+    ```bash
+    sudo env LC_ALL=C TZ=UTC ausearch -m AVC,USER_AVC -ts <MM/DD/YY> <HH:MM:SS> -i
+    ```
+
+    `<MM/DD/YY> <HH:MM:SS>` is the start the detail names, in UTC: for
+    `since 2026-01-01T12:00:00Z`, `-ts 01/01/26 12:00:00`.
+
+2. A denial on a path below the research space usually means a file that
+   lost its label: run `sudo restorecon -R -v /srv/pinka` and run
+   `sudo pinka doctor --smoke` again. Any other denial of a lab component
+   is a defect of the lab's SELinux setup; report it with the `ausearch`
+   output. A denial of a process that is not the lab's (it ran on the host
+   during the test) fails the check too; run the smoke test again when the
+   host is quiet.
+
+Never set SELinux to permissive or disabled to make the check pass. The
+check also fails when `auditd` is not active (start it with
+`sudo systemctl enable --now auditd`), when `ausearch` is missing (it comes
+with the package `audit`, `auditd` on Debian and Ubuntu), fails or prints a
+warning or an error (such as a log it cannot open, which the detail names),
+and when its output cannot be read. It is skipped on a host without SELinux
+and when no throwaway target was started.
+
 ## Verify the fix
 
 1. Run doctor again:

@@ -139,7 +139,7 @@ class MainTest(unittest.TestCase):
         self.assertEqual(report["machine"], "pinka-lab")
         ids = [c["id"] for c in report["checks"]]
         self.assertIn("preflight.outcome", ids)
-        self.assertEqual(ids[-2:], ["smoke.base", "smoke.web-nginx-flask"])
+        self.assertEqual(ids[-3:], ["smoke.base", "smoke.web-nginx-flask", "selinux.avc"])
         code, text, _ = call(["doctor"], configured())
         self.assertEqual(code, 2)
         self.assertRegex(text.splitlines()[-1], r"^doctor: \d+ passed, \d+ failed, \d+ skipped$")

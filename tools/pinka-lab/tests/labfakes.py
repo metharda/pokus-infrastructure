@@ -293,6 +293,8 @@ class FakeSystem(System):
         self.docs_calls: list[tuple[Any, ...]] = []
         self.docs_error: Exception | None = None
         self.calls: list[list[str]] = []
+        # The environment each command was given (None: the default), by call.
+        self.run_envs: list[dict[str, str] | None] = []
         self.interactive_calls: list[tuple[list[str], dict[str, str]]] = []
         self.http_calls: list[tuple[str, str, bytes | None]] = []
         self.http_timeouts: list[float] = []
@@ -324,6 +326,7 @@ class FakeSystem(System):
         env: dict[str, str] | None = None,
     ) -> Result:
         self.calls.append(list(argv))
+        self.run_envs.append(dict(env) if env is not None else None)
         answer = self._lookup(self.commands, " ".join(argv))
         if callable(answer):
             answer = answer(argv)

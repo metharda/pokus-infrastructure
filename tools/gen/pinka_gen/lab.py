@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from pinka_lab.checks import CHECKS
 from pinka_lab.cli import EPILOG, build_parser
 from pinka_lab.doctor import EXIT_FAILURES, EXIT_OK, EXIT_WARNINGS
+from pinka_lab.smoke import AVC_CHECK
 
 from pinka_gen.pages import front_matter, table, usage
 
@@ -191,7 +192,16 @@ def checks_page() -> str:
             "lab's ports. The target and its network are deleted afterwards, also on failure. "
             "VM blueprints are skipped. See "
             "[How to fix a failed doctor check](../how-to/fix-doctor-checks.md#check-smoke) "
-            "when one fails.\n",
+            "when one fails.\n\n",
+            f"After them, `{AVC_CHECK}` (severity `error`) fails on every SELinux AVC "
+            "denial (`AVC` and `USER_AVC` records) that the audit log recorded since the first "
+            "throwaway target was started, naming each kind of denial. It fails too when "
+            "`auditd` is not active, when `ausearch` cannot be run, fails or prints a warning "
+            "or an error, when "
+            "it reports a match but prints no record it can read, and when a line of its output "
+            "names a denial it cannot read as a record; it is skipped on a "
+            "host without SELinux and when no target was started. See "
+            f"[How to fix {AVC_CHECK}](../how-to/fix-doctor-checks.md#{anchor(AVC_CHECK)}).\n",
         ]
     )
 
@@ -237,6 +247,15 @@ def reference_entries() -> list[tuple[str, str, str]]:
     entries += [
         (f"troubleshooting section for doctor check {c.id}", FIX_PAGE, f"{{#{anchor(c.id)}}}")
         for c in CHECKS
+    ]
+    entries += [
+        (f"doctor check {AVC_CHECK}", CHECKS_PAGE, f"`{AVC_CHECK}`"),
+        (
+            f"troubleshooting section for doctor check {AVC_CHECK}",
+            FIX_PAGE,
+            f"{{#{anchor(AVC_CHECK)}}}",
+        ),
+        ("troubleshooting section for the smoke checks", FIX_PAGE, "{#check-smoke}"),
     ]
     entries += [
         (

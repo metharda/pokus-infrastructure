@@ -112,6 +112,10 @@ and `services/` read-only for containers) and relabels it.
     Report denials that name a pinka path or container; files you copied into
     the research space by hand may need `sudo restorecon -R /srv/pinka`.
 
+    `sudo pinka doctor --smoke` fails on every denial recorded since its
+    first throwaway target was started (the check
+    [`selinux.avc`](fix-doctor-checks.md#check-selinux-avc)).
+
 ## Verify the policy
 
 From another device in the tailnet, SSH to the host's tailnet name works;
