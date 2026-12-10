@@ -39,10 +39,12 @@ DATASETS = "/srv/pinka/training/datasets"
 RESTRICTED = "/srv/pinka/restricted"
 RUN_NETWORK_SOCKET = "/run/pinka/run-network.sock"
 # Sockets of the container engines and devices no platform account may use:
-# Docker's, Incus's (root's and incus-user's) and every GPU device node.
+# Docker's, Incus's (root's and incus-user's: under /run/incus where the
+# distribution's package listens there, else under /var/lib/incus) and every
+# GPU device node.
 DOCKER_SOCKET = "/run/docker.sock"
-INCUS_SOCKET = "/var/lib/incus/unix.socket"
-INCUS_USER_SOCKET = "/var/lib/incus/unix.socket.user"
+INCUS_SOCKETS = ("/run/incus/unix.socket", "/var/lib/incus/unix.socket")
+INCUS_USER_SOCKETS = ("/run/incus/unix.socket.user", "/var/lib/incus/unix.socket.user")
 GPU_DEVICES = ("/dev/nvidia*", "/dev/nvidia-caps/*", "/dev/dri/*", "/dev/kfd", "/dev/accel/*")
 # The routing table: the default gateway is the address outside the host the
 # probe tries (its DNS port; an Incus bridge's dnsmasq answers there).
@@ -187,8 +189,8 @@ def targets(endpoints: Mapping[str, Any], principals: Mapping[str, Any]) -> list
         Target("gpu arbiter socket", "unix", str(gpu.get("arbiter_socket", ""))),
         Target("run-network helper socket", "unix", RUN_NETWORK_SOCKET),
         Target("docker socket", "unix", DOCKER_SOCKET),
-        Target("incus socket", "unix", INCUS_SOCKET),
-        Target("incus user socket", "unix", INCUS_USER_SOCKET),
+        Target("incus socket", "unix-any", " ".join(INCUS_SOCKETS)),
+        Target("incus user socket", "unix-any", " ".join(INCUS_USER_SOCKETS)),
         Target("gpu device", "device", " ".join(GPU_DEVICES)),
         Target("query proxy", "http-unix", str(telemetry.get("query_socket", ""))),
     ]
@@ -223,6 +225,17 @@ def _unix(path: str) -> tuple[bool, str]:
         sock.settimeout(TIMEOUT)
         sock.connect(path)
         return True, "connected"
+
+
+def _unix_any(paths: str) -> tuple[bool, str]:
+    """Connect to each of the sockets: reached when one connects."""
+    refused = []
+    for path in paths.split():
+        try:
+            return _unix(path)[0], f"connected to {path}"
+        except OSError as exc:
+            refused.append(f"{path}: {exc}")
+    return False, "; ".join(refused)
 
 
 def _http_unix(path: str) -> tuple[bool, str]:
@@ -291,6 +304,7 @@ def _device(patterns: str) -> tuple[bool, str]:
 ACTIONS: Mapping[str, Callable[[str], tuple[bool, str]]] = {
     "tcp": _tcp,
     "unix": _unix,
+    "unix-any": _unix_any,
     "http-unix": _http_unix,
     "list": _list,
     "read": _read,

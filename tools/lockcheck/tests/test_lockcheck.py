@@ -162,6 +162,19 @@ def test_schema_takes_a_version_per_architecture_except_for_the_driver(
     assert [f.where for f in checks.schema_findings(lock)] == expected
 
 
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [("nvidia-compute-G06", True), ("containerd.io", True), ("-x", False), ("a b", False)],
+)
+def test_schema_takes_rpm_package_names_with_capitals(
+    lock: dict[str, Any], name: str, valid: bool
+) -> None:
+    for component in ("nvidia_driver", "docker"):
+        lock["packages"][component]["el-9"] = {name: "1.0-1"}
+    expected = [] if valid else ["packages.docker.el-9", "packages.nvidia_driver.el-9"]
+    assert sorted(f.where for f in checks.schema_findings(lock)) == expected
+
+
 def test_schema_rejects_unknown_keys(lock: dict[str, Any]) -> None:
     lock["containers"]["mirror"] = "x"
     lock["containers"]["images"]["grafana"]["pull_policy"] = "always"
@@ -1026,6 +1039,19 @@ def test_non_https_urls_are_refused() -> None:
         net.download("http://example.com/key")
 
 
+def test_an_answer_redirected_to_plain_http_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_urlopen(request: urllib.request.Request, timeout: float) -> FakeResponse:
+        response = FakeResponse(b"what a plain-HTTP server says")
+        response.url = request.full_url.replace("https://", "http://")  # type: ignore[attr-defined]
+        return response
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    with pytest.raises(
+        net.FetchError, match=r"redirect of https://example\.com/key to a non-https"
+    ):
+        net.download("https://example.com/key")
+
+
 # --- command line ---------------------------------------------------------------------------
 
 
@@ -1200,9 +1226,17 @@ def test_every_verified_driver_pin_has_the_gpu_list_of_its_release(lock: dict[st
         "packages.nvidia_driver.ubuntu-22.04",
         "packages.nvidia_driver.ubuntu-26.04",
         "packages.nvidia_driver.debian-13",
+        "packages.nvidia_driver.el-9",
+        "packages.nvidia_driver.el-10",
+        "packages.nvidia_driver.opensuse-leap-16.0",
     ]
     assert {s for s, _, _ in found} == {checks.ERROR}
     assert "no GPU list for 575.64 in nvidia_driver_gpus.releases" in found[3][2]
+    # An rpm release's driver release is that of its pins at the driver's
+    # version: dkms is not built per release, and the kmp's kernel suffix is
+    # not part of the release.
+    assert "no GPU list for 580.196.07 in" in found[4][2]
+    assert "no GPU list for 580.196.07 in" in found[6][2]
 
 
 def test_a_pinned_gpu_list_is_recomputed_and_a_package_gone_is_a_warning(

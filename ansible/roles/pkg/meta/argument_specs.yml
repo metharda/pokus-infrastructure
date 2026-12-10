@@ -12,6 +12,13 @@ argument_specs:
         type: dict
         default: {}
         description: Pinned versions by package name, from versions.lock.yml.
+      pkg_exclude:
+        type: list
+        elements: str
+        default: []
+        description: >-
+          Package names or globs dnf may not install or upgrade in this transaction (dnf only), so it
+          fails rather than add them.
       pkg_deb_arches:
         type: dict
         default: {x86_64: amd64, aarch64: arm64}
@@ -27,6 +34,10 @@ argument_specs:
         type: dict
         default: {x86_64: amd64, aarch64: arm64}
         description: Debian architecture names for ansible_facts.architecture.
+      pkg_cuda_arches:
+        type: dict
+        default: {x86_64: x86_64, aarch64: sbsa}
+        description: NVIDIA's names of ansible_facts.architecture in its CUDA repositories.
   hold:
     short_description: Hold packages at their installed versions.
     options:

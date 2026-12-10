@@ -642,6 +642,54 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(named(purged, "lab_root"), {})
         self.assertNotIn(mod.KEPT_FOLLOW_UP, purged["follow_ups"])
 
+    def persistenced(self, *, pinkas: bool, component: bool = True) -> dict[str, Any]:
+        """A full install with the account nvidia-persistenced's package created."""
+        full_install(self.fake)
+        path = self.fake.root / "var/lib/pinka/install-record.json"
+        data = json.loads(path.read_text())
+        data["added"]["components"]["nvidia_driver"] = component
+        if pinkas:
+            data["added"]["packages"].append("nvidia-persistenced")
+        path.write_text(json.dumps(data))
+        for name, line in (
+            (
+                "etc/passwd",
+                "nvidia-persistenced:x:977:977::/var/run/nvidia-persistenced:/sbin/nologin\n",
+            ),
+            ("etc/group", "nvidia-persistenced:x:977:\n"),
+            ("etc/shadow", "nvidia-persistenced:!!:20000::::::\n"),
+        ):
+            target = self.fake.root / name
+            target.write_text(target.read_text() + line)
+        return plan_of(self.fake, purge_data=True)
+
+    def test_the_account_a_pinka_package_created_goes_with_it(self) -> None:
+        plan = self.persistenced(pinkas=True)
+        account = named(plan, "account")["nvidia-persistenced"]
+        self.assertEqual(account["action"], "remove")
+        self.assertTrue(
+            account["reason"].startswith(
+                "its package nvidia-persistenced created it; pinka installed the package"
+            ),
+            account["reason"],
+        )
+        self.assertEqual(named(plan, "group")["nvidia-persistenced"]["action"], "remove")
+        # After the packages: the accounts phase comes later.
+        phases = [i["phase"] for i in plan["items"]]
+        self.assertLess(phases.index("packages"), phases.index("accounts"))
+
+    def assert_named_not_removed(self, plan: dict[str, Any]) -> None:
+        account = named(plan, "account")["nvidia-persistenced"]
+        self.assertEqual(account["action"], "keep")
+        self.assertIn("the install record does not name the package", account["reason"])
+        self.assertNotIn("nvidia-persistenced", named(plan, "group"))
+
+    def test_the_account_of_a_package_pinka_did_not_install_is_named_not_removed(self) -> None:
+        self.assert_named_not_removed(self.persistenced(pinkas=False))
+
+    def test_the_account_of_a_driver_that_stays_is_named_not_removed(self) -> None:
+        self.assert_named_not_removed(self.persistenced(pinkas=True, component=False))
+
     def test_drop_ins_and_settings_come_back(self) -> None:
         plan, _items = self.full_plan()
         # Drop-ins: the SSH Match block's file goes, the Include line pinka

@@ -5,6 +5,9 @@ pkg_packages: []
 # Pinned versions by package name (from versions.lock.yml); packages missing
 # here are installed unpinned (rolling releases only).
 pkg_versions: {}
+# Package patterns dnf must not install or upgrade in this transaction (tasks_from: main;
+# dnf only: the role refuses them with another package manager).
+pkg_exclude: []
 # Repository to add (tasks_from: repo): a key of ansible/component-sources.yml repositories.
 pkg_repo_name: ""
 # Packages to hold (tasks_from: hold) and the component name used in markers.
@@ -14,5 +17,10 @@ pkg_hold_name: ""
 pkg_deb_arches:
   x86_64: amd64
   aarch64: arm64
+# NVIDIA's names of ansible_facts.architecture in its CUDA repositories
+# ({cuda_arch}; the lock tools' checks.CUDA_ARCHES is the same table).
+pkg_cuda_arches:
+  x86_64: x86_64
+  aarch64: sbsa
 # dnf plugin that provides `dnf versionlock`.
 pkg_versionlock_package: python3-dnf-plugin-versionlock

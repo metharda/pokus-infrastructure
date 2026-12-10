@@ -95,7 +95,7 @@ Base images of the CI fast lane's systemd containers (the provisioning play in c
 
 ## Repository keys
 
-Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerprinted with gpg and with the lock checker's own OpenPGP parser; the Zabbly and Tailscale keys with make lock-pins at 2026-10-17T22:47:21Z (their comments name the cross-checks)
+Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerprinted with gpg and with the lock checker's own OpenPGP parser; the Zabbly and Tailscale keys with make lock-pins at 2026-10-17T22:47:21Z, the openSUSE, SUSE, Fedora, EPEL and NVIDIA driver keys at 2026-12-10T05:37:45Z (their comments name the cross-checks)
 
 | Name | URLs | Primary key fingerprint |
 | --- | --- | --- |
@@ -104,10 +104,20 @@ Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerp
 | nvidia-container-toolkit | `https://nvidia.github.io/libnvidia-container/gpgkey` | `C95B321B61E88C1809C4F759DDCAE044F796ECB0` |
 | tailscale | `https://pkgs.tailscale.com/stable/ubuntu/noble.asc`, `https://pkgs.tailscale.com/stable/ubuntu/resolute.asc`, `https://pkgs.tailscale.com/stable/ubuntu/jammy.asc`, `https://pkgs.tailscale.com/stable/debian/trixie.asc`, `https://pkgs.tailscale.com/stable/fedora/repo.gpg`, `https://pkgs.tailscale.com/stable/rhel/9/repo.gpg`, `https://pkgs.tailscale.com/stable/rhel/10/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/leap/15.6/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/leap/16.0/repo.gpg`, `https://pkgs.tailscale.com/stable/opensuse/tumbleweed/repo.gpg` | `2596A99EAAB33821893C0A79458CA832957F5868` |
 | zabbly | `https://pkgs.zabbly.com/key.asc` | `4EFC590696CB15B87C73A3AD82CC8797C838DCFD` |
+| opensuse | `https://download.opensuse.org/distribution/leap/16.0/repo/oss/repodata/repomd.xml.key`, `https://download.opensuse.org/distribution/leap/15.6/repo/oss/repodata/repomd.xml.key`, `https://download.opensuse.org/update/leap/15.6/oss/repodata/repomd.xml.key` | `AD485664E901B867051AB15F35A2F86E29B700A4` |
+| suse | `https://download.opensuse.org/update/leap/15.6/sle/repodata/repomd.xml.key` | `7F009157B127B994D5CFBE76F74F09BC3FA1D6CE` |
+| opensuse-backports | `https://download.opensuse.org/update/leap/15.6/backports/repodata/repomd.xml.key` | `F044C2C507A1262B538AAADD8A49EB0325DB7AE0` |
+| fedora-43 | `https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-43-primary`, `https://src.fedoraproject.org/rpms/fedora-repos/raw/f43/f/RPM-GPG-KEY-fedora-43-primary` | `C6E7F081CF80E13146676E88829B606631645531` |
+| fedora-44 | `https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-44-primary`, `https://src.fedoraproject.org/rpms/fedora-repos/raw/f44/f/RPM-GPG-KEY-fedora-44-primary` | `36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6` |
+| epel-9 | `https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9`, `https://src.fedoraproject.org/rpms/epel-release/raw/epel9/f/RPM-GPG-KEY-EPEL-9` | `FF8AD1344597106ECE813B918A3872BF3228467C` |
+| epel-10 | `https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10`, `https://src.fedoraproject.org/rpms/epel-release/raw/epel10/f/RPM-GPG-KEY-EPEL-10` | `7D8D15CBFC4E62688591FB2633D98517E37ED158` |
+| nvidia-cuda-rhel9 | `https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/D42D0685.pub`, `https://developer.download.nvidia.com/compute/cuda/repos/rhel9/sbsa/D42D0685.pub` | `610C7B14E068A878070DA4E99CD0A493D42D0685` |
+| nvidia-cuda-rhel10 | `https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64/CDF6BA43.pub`, `https://developer.download.nvidia.com/compute/cuda/repos/rhel10/sbsa/CDF6BA43.pub` | `327FC5D76A76DC2099AEF71F7ABC4241CDF6BA43` |
+| nvidia-opensuse | `https://download.nvidia.com/opensuse/leap/16.0/repodata/repomd.xml.key`, `https://download.nvidia.com/opensuse/leap/15.6/repodata/repomd.xml.key`, `https://download.nvidia.com/opensuse/tumbleweed/repodata/repomd.xml.key` | `2FB03195DECD49492BD1C17AB1D0D788DB27FD5A` |
 
 ## Packages
 
-Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Docker's and the toolkit's rpm pins were found by make lock-pins at 2026-12-09T16:02:36Z in the primary index of each release's repository for both architectures, with repomd.xml's signature by the pinned key and the index's hash checked. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release's primary index for both architectures, with repomd.xml's signature and the index sha256 checked. verified_on is the oldest of these reads.
+Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Docker's and the toolkit's rpm pins were found by make lock-pins at 2026-12-09T16:02:36Z in the primary index of each release's repository for both architectures, with repomd.xml's signature by the pinned key and the index's hash checked. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release's primary index for both architectures, with repomd.xml's signature and the index sha256 checked. Docker on openSUSE Leap, Incus on Fedora and Leap 15.6 and the NVIDIA driver on the RHEL-compatible releases and Leap 16.0: make lock-pins at 2026-12-10T05:37:45Z, from the repositories of ansible/component-sources.yml for both architectures (openSUSE's, SUSE's and NVIDIA's with repomd.xml's signature by the pinned key, Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states it over HTTPS), each index's hash checked. verified_on is the oldest of these reads.
 
 ### docker
 
@@ -153,8 +163,12 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 | el-10 | containerd.io | `2.3.6-1.el10` |
 | el-10 | docker-buildx-plugin | `0.37.1-1.el10` |
 | el-10 | docker-compose-plugin | `5.6.0-1.el10` |
-| opensuse-leap-15.6 | — | TODO(verify) |
-| opensuse-leap-16.0 | — | TODO(verify) |
+| opensuse-leap-15.6 | docker | `28.5.1_ce-150000.243.1` |
+| opensuse-leap-15.6 | docker-compose | `2.22.0-bp156.1.11` |
+| opensuse-leap-15.6 | docker-buildx | `0.29.0-150000.243.1` |
+| opensuse-leap-16.0 | docker | `29.7.2_ce-160000.8.1` |
+| opensuse-leap-16.0 | docker-compose | `2.33.1-160000.5.1` |
+| opensuse-leap-16.0 | docker-buildx | `0.36.1-160000.8.1` |
 
 ### nvidia_container_toolkit
 
@@ -209,11 +223,11 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 | ubuntu-26.04 | incus | `1:6.0.7-ubuntu26.04-202611302339` (x86_64), `1:6.0.7-ubuntu26.04-202612010450` (aarch64) |
 | ubuntu-22.04 | incus | `1:6.0.7-ubuntu22.04-202611302339` (x86_64), `1:6.0.7-ubuntu22.04-202612010435` (aarch64) |
 | debian-13 | incus | `1:6.0.7-debian13-202611302336` (x86_64), `1:6.0.7-debian13-202612010436` (aarch64) |
-| fedora-43 | — | TODO(verify) |
-| fedora-44 | — | TODO(verify) |
+| fedora-43 | incus | `6.23-3.fc43` |
+| fedora-44 | incus | `6.23-3.fc44` |
 | el-9 | — | TODO(verify) |
 | el-10 | — | TODO(verify) |
-| opensuse-leap-15.6 | — | TODO(verify) |
+| opensuse-leap-15.6 | incus | `6.8-bp156.5.1` |
 | opensuse-leap-16.0 | — | TODO(verify) |
 
 ### nvidia_driver
@@ -226,10 +240,34 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 | debian-13 | — | TODO(verify) |
 | fedora-43 | — | TODO(verify) |
 | fedora-44 | — | TODO(verify) |
-| el-9 | — | TODO(verify) |
-| el-10 | — | TODO(verify) |
+| el-9 | kmod-nvidia-open-dkms | `3:580.196.07-1.el9` |
+| el-9 | nvidia-driver-cuda | `3:580.196.07-1.el9` |
+| el-9 | nvidia-driver-cuda-libs | `3:580.196.07-1.el9` |
+| el-9 | nvidia-kmod-common | `3:580.196.07-1.el9` |
+| el-9 | nvidia-modprobe | `3:580.196.07-1.el9` |
+| el-9 | nvidia-persistenced | `3:580.196.07-1.el9` |
+| el-9 | libnvidia-ml | `3:580.196.07-1.el9` |
+| el-9 | libnvidia-cfg | `3:580.196.07-1.el9` |
+| el-9 | libnvidia-gpucomp | `3:580.196.07-1.el9` |
+| el-9 | dkms | `3.4.4-1.el9` |
+| el-10 | kmod-nvidia-open-dkms | `3:580.196.07-1.el10` |
+| el-10 | nvidia-driver-cuda | `3:580.196.07-1.el10` |
+| el-10 | nvidia-driver-cuda-libs | `3:580.196.07-1.el10` |
+| el-10 | nvidia-kmod-common | `3:580.196.07-1.el10` |
+| el-10 | nvidia-modprobe | `3:580.196.07-1.el10` |
+| el-10 | nvidia-persistenced | `3:580.196.07-1.el10` |
+| el-10 | libnvidia-ml | `3:580.196.07-1.el10` |
+| el-10 | libnvidia-cfg | `3:580.196.07-1.el10` |
+| el-10 | libnvidia-gpucomp | `3:580.196.07-1.el10` |
+| el-10 | dkms | `3.4.4-1.el10_3` |
 | opensuse-leap-15.6 | — | TODO(verify) |
-| opensuse-leap-16.0 | — | TODO(verify) |
+| opensuse-leap-16.0 | nvidia-open-driver-G06-signed-kmp-default | `580.196.07_k6.12.0_160000.41-160000.1.1` |
+| opensuse-leap-16.0 | nvidia-compute-utils-G06 | `580.196.07-lp160.49.1` |
+| opensuse-leap-16.0 | nvidia-compute-G06 | `580.196.07-lp160.49.1` |
+| opensuse-leap-16.0 | nvidia-common-G06 | `580.196.07-lp160.49.1` |
+| opensuse-leap-16.0 | libnvidia-gpucomp-G06 | `580.196.07-lp160.49.1` |
+| opensuse-leap-16.0 | nvidia-modprobe | `580.196.07-lp160.2.1` |
+| opensuse-leap-16.0 | nvidia-persistenced | `580.196.07-lp160.2.1` |
 
 ### tailscale
 
@@ -276,6 +314,17 @@ A driver is installed automatically only for a GPU whose PCI device ID is in the
 | Driver release | File | sha256 | Open-module IDs | Proprietary-only IDs |
 | --- | --- | --- | --- | --- |
 | `580.196.07` | `usr/share/doc/nvidia-kernel-common-580/supported-gpus.json` | `f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e` | 290 | 160 |
+
+## NVIDIA driver kernels
+
+Verified on 2026-12-10. Source: make lock-pins at 2026-12-10T09:07:05Z: openSUSE's distribution/leap/16.0/repo/oss, its repomd.xml signed by the pinned openSUSE key and the primary index's hash checked; the ksym(...) requirements of the pinned nvidia-open-driver-G06-signed-kmp-default against the ksym(...) provides of every kernel-default build there, per architecture, in rpm's order: the oldest build from which on every newer build provides them all.
+
+The oldest kernel build from which on the pinned kernel module package of a release loads into every build; the play stops when the running kernel is older ([SUSE family](../distros/suse.md#nvidia-driver)).
+
+| Release | Kernel package | Architecture | Oldest build |
+| --- | --- | --- | --- |
+| `opensuse-leap-16.0` | `kernel-default` | x86_64 | `6.12.0-160000.6.1` |
+| `opensuse-leap-16.0` | `kernel-default` | aarch64 | `6.12.0-160000.33.1` |
 
 ## GitHub SSH host keys
 

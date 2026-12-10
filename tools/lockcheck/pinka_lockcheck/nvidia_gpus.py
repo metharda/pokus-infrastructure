@@ -74,6 +74,21 @@ class GpuList:
         return tuple(sorted(set(self.current) - set(self.open_module)))
 
 
+# Packages of a driver entry that are not built per driver release (EPEL's
+# dkms beside NVIDIA's CUDA packages): pinned to their newest, never taken
+# for a driver release.
+DRIVER_INDEPENDENT_PACKAGES = frozenset({"dkms"})
+
+
+def driver_release(package_version: str) -> str:
+    """The driver release of a Debian or rpm package version.
+
+    As :func:`upstream_version`, and without openSUSE's kernel suffix
+    (``580.196.07_k6.12.0_160000.41-160000.1.1`` is ``580.196.07``).
+    """
+    return upstream_version(package_version).split("_", 1)[0]
+
+
 def upstream_version(package_version: str) -> str:
     """The driver release of a Debian package version (``580.178.04-0ubuntu0.24.04.1``).
 

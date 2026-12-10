@@ -25,16 +25,32 @@ GPU without a working driver:
 | `manual` | Stop with exit code 77; you install the driver as your distribution documents it, and preflight must then find it loaded. |
 | `skip` | Do nothing; the lab runs without local inference. |
 
-The `auto` methods come from the
-[component source matrix](../reference/component-sources.md#nvidia_driver).
-Only Ubuntu and Debian are `supported`; the other families are `tested` or
-not verified yet, and bootstrap stops with exit code 77 instead of guessing
-where no verified method exists. Fedora's driver comes from RPM Fusion, a
-community repository: it needs `--allow-community-repos`, which is recorded in
-the fingerprint. Before installing, the role blacklists the `nouveau` driver
-and rebuilds the initramfs with the family's tool (`update-initramfs`,
-`dracut` or `mkinitcpio`). The driver packages are held, so automatic updates
-never replace them.
+The `auto` methods come from the [component source
+matrix](../reference/component-sources.md#nvidia_driver). Only Ubuntu and
+Debian are `supported`; the other families are `tested` or not verified yet,
+and bootstrap stops with exit code 77 instead of guessing where no verified
+method exists. On a release with a fixed version, the driver installs only
+where the lock pins its packages: the RHEL-compatible releases 9 and 10 take
+it from NVIDIA's CUDA repository (compute packages only, with `dkms` from
+EPEL), each repository with the key the lock pins; openSUSE Leap 16.0 takes
+openSUSE's signed kernel module from the host's own openSUSE repositories
+and NVIDIA's compute packages from NVIDIA's repository, with the key the
+lock pins; Leap 15.6, whose signed kernel module has no build of the pinned
+driver release, stops with exit code 77, as do SLES and the other
+distributions that take openSUSE's sources, whose own repositories have not
+been read, and Oracle Linux and the other distributions that take the RHEL
+sources, whose kernels the driver's sources do not cover. A rolling release
+installs the newest driver, as it does every component, only where all its
+packages come from one repository (Arch Linux); openSUSE Tumbleweed, whose
+kernel module and NVIDIA's packages come from two repositories, stops with
+exit code 77. Fedora's driver comes from RPM Fusion, a community repository:
+it needs `--allow-community-repos`, which is recorded in the fingerprint,
+and its method is not verified yet. Before installing, the role blacklists
+the `nouveau` driver and rebuilds the initramfs with the family's tool
+(`update-initramfs`, `dracut` or `mkinitcpio`). The driver packages pinka
+pins are held, so automatic updates never replace them (a `dkms` that was
+installed before pinka, and the running kernel's development package, are
+not held).
 
 A loaded driver must also support the CUDA version the pinned vLLM image is
 built on. Preflight compares the CUDA version `nvidia-smi --version` reports

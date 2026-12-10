@@ -22,7 +22,7 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | `debian` | vendor_repo | `docker-deb` | docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin | — | verified |
 | `fedora` | vendor_repo | `docker-rpm-fedora` | docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin | — | verified |
 | `rhel_like` | vendor_repo | `docker-rpm-centos` | docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin | — | verified |
-| `opensuse` | distro | — | docker, docker-compose, docker-buildx | — | unverified: package names |
+| `opensuse` | distro | — | docker, docker-compose, docker-buildx | — | verified on `opensuse-leap`, `opensuse-tumbleweed` only; elsewhere unverified: only openSUSE's own repositories are verified (Leap's read by the lock tools, Tumbleweed's package names checked); another distribution of the group (SLES included) has repositories of its own |
 | `arch` | distro | — | docker, docker-compose, docker-buildx | — | unverified: package names |
 
 ## nvidia_container_toolkit
@@ -41,9 +41,9 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | `default` | distro | — | incus | channel: non_lts | unverified: package name |
 | `ubuntu` | vendor_repo | `zabbly-incus-lts` | incus | channel: lts | verified |
 | `debian` | vendor_repo | `zabbly-incus-lts` | incus | channel: lts | verified |
-| `fedora` | distro | — | incus | channel: non_lts | unverified: package name |
-| `rhel_like` | distro | — | incus | channel: non_lts | unverified: EPEL or COPR |
-| `opensuse` | distro | — | incus | channel: non_lts | unverified: distribution or OBS |
+| `fedora` | distro | — | incus | channel: non_lts | verified |
+| `rhel_like` | distro | — | incus | channel: non_lts | unverified: no Incus build in EPEL or Zabbly for EL 9 and 10 (a known limit) |
+| `opensuse` | distro | — | incus | channel: non_lts | verified on `opensuse-leap`, `opensuse-tumbleweed` only; elsewhere unverified: only openSUSE's own repositories are verified (Leap's read by the lock tools, Tumbleweed's package names checked); another distribution of the group (SLES included) has repositories of its own |
 | `arch` | distro | — | incus | channel: non_lts | unverified: package name |
 
 ## tailscale
@@ -66,8 +66,8 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | `ubuntu` | distro | — | nvidia-driver-580-open | method: dkms, tier: supported | verified |
 | `debian` | distro | — | nvidia-driver | method: dkms, tier: supported | unverified: the non-free component setup per the Debian release documentation |
 | `fedora` | community | — | akmod-nvidia | method: akmods, tier: tested | unverified: RPM Fusion setup |
-| `rhel_like` | vendor_repo | — | — | method: dkms, tier: tested | unverified: NVIDIA's current recommendation and repository |
-| `opensuse` | vendor_repo | — | — | method: kmp, tier: tested | unverified: open kernel module package names and repository |
+| `rhel_like` | vendor_repo | `nvidia-cuda-rhel`, `epel` | kmod-nvidia-open-dkms, nvidia-driver-cuda, nvidia-driver-cuda-libs, nvidia-kmod-common, nvidia-modprobe, nvidia-persistenced, libnvidia-ml, libnvidia-cfg, libnvidia-gpucomp, dkms | method: dkms, tier: tested | verified on `rhel`, `almalinux`, `rocky`, `centos` only; elsewhere unverified: only the kernels of RHEL and its rebuilds are covered; another distribution of the group (Oracle Linux and its UEK included) is not verified |
+| `opensuse` | vendor_repo | `nvidia-opensuse` | nvidia-open-driver-G06-signed-kmp-default (the distribution's), nvidia-compute-utils-G06, nvidia-compute-G06, nvidia-common-G06, libnvidia-gpucomp-G06, nvidia-modprobe, nvidia-persistenced | method: kmp, tier: tested | verified on `opensuse-leap`, `opensuse-tumbleweed` only; elsewhere unverified: only openSUSE's own repositories are verified (Leap's read by the lock tools, Tumbleweed's package names checked); another distribution of the group (SLES included) has repositories of its own |
 | `arch` | distro | — | nvidia-open | method: prebuilt, tier: tested | verified |
 
 ## Repositories
@@ -83,6 +83,9 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | `tailscale-rpm-fedora` | rpm | `https://pkgs.tailscale.com/stable/fedora/$basearch` | `tailscale` | verified |
 | `tailscale-rpm-rhel` | rpm | `https://pkgs.tailscale.com/stable/rhel/{major}/$basearch` | `tailscale` | verified |
 | `tailscale-rpm-opensuse` | rpm | `https://pkgs.tailscale.com/stable/opensuse/{opensuse_release}/$basearch` | `tailscale` | verified |
+| `nvidia-cuda-rhel` | rpm | `https://developer.download.nvidia.com/compute/cuda/repos/rhel{major}/{cuda_arch}` | `nvidia-cuda-rhel{major}` | verified |
+| `epel` | rpm | metalink `https://mirrors.fedoraproject.org/metalink?repo=epel-{major}&arch=$basearch` | `epel-{major}` | verified |
+| `nvidia-opensuse` | rpm | `https://download.nvidia.com/opensuse/{opensuse_release}` | `nvidia-opensuse` | verified |
 | `zabbly-incus-lts` | apt | `https://pkgs.zabbly.com/incus/lts-6.0` suite `{codename}` components `main` | `zabbly` | verified |
 
-Placeholders: `{distro}` is the distribution ID (the parent's for derivatives), `{codename}` the parent release codename, `{major}` the major release, `{opensuse_release}` `leap/<version>` on openSUSE Leap and SLES and `tumbleweed` on openSUSE Tumbleweed, `{deb_arch}` `amd64` or `arm64`; `$basearch` is expanded by dnf and zypper.
+Placeholders: `{distro}` is the distribution ID (the parent's for derivatives), `{codename}` the parent release codename, `{major}` the major release, `{opensuse_release}` `leap/<version>` on openSUSE Leap and SLES and `tumbleweed` on openSUSE Tumbleweed, `{deb_arch}` `amd64` or `arm64`, `{cuda_arch}` `x86_64` or `sbsa` (NVIDIA's name of aarch64); `$basearch` is expanded by dnf and zypper. A key's `{major}` is the major release. A metalink repository (dnf only) is checked through Fedora's metalink, which states the hash of its `repomd.xml` over HTTPS: weaker than a signature of the repository, though dnf still checks each package's signature.

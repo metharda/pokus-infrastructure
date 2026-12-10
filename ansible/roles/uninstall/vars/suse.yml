@@ -14,6 +14,13 @@ uninstall_family:
   remove_keeping_config: [rpm, -e]
   # Never purges (remove equals remove_keeping_config): no configuration files to check.
   conffiles: []
+  # The removal scripts of openSUSE's docker, docker-buildx, docker-compose
+  # and incus, its signed NVIDIA kmp and NVIDIA's userspace packages (read on
+  # 2026-12-10) stop and disable their units and delete no data path and
+  # mask no unit; Leap 16.0's docker removes its SELinux module (semodule
+  # -r), nvidia-common-G06 takes rd.driver.blacklist=nouveau off the boot
+  # loader's options (pbl) with its tmpfiles file, and the kmp regenerates
+  # the initrd.
   purge_deletes: {}
   masked_on_remove: {}
   blocked: '^\s+(?P<capability>\S+).* is needed by \(installed\)'

@@ -123,17 +123,23 @@ def release_identity(profile: Mapping[str, Any], codenames: Mapping[str, Any]) -
     }
 
 
-def component_source(matrix: Mapping[str, Any], component: str, group: str) -> dict[str, Any]:
+def component_source(
+    matrix: Mapping[str, Any], component: str, group: str, distro: str = ""
+) -> dict[str, Any]:
     """Return the source of a component for a source group.
 
     Args:
         matrix: ``components`` of ansible/component-sources.yml.
         component: Component name, for example ``docker``.
         group: Source group from ``release_identity``.
+        distro: The distribution's ID from ``release_identity``: an entry
+            with ``distros`` is verified only on those IDs of its group.
 
     Returns:
         The entry for the group, else the component's ``default`` entry. An
-        entry with a ``verify`` key is not verified yet; callers refuse it.
+        entry with a ``verify`` key (or, for a ``distro`` its ``distros``
+        does not list, its ``other_distros`` text as ``verify``) is not
+        verified yet; callers refuse it.
 
     Raises:
         PinkaFilterError: If the component is unknown.
@@ -141,7 +147,12 @@ def component_source(matrix: Mapping[str, Any], component: str, group: str) -> d
     if component not in matrix:
         raise PinkaFilterError(f"unknown component {component!r}")
     entries = matrix[component]
-    return dict(entries.get(group) or entries["default"])
+    entry = dict(entries.get(group) or entries["default"])
+    distros = entry.pop("distros", None)
+    other = entry.pop("other_distros", None)
+    if distros is not None and distro not in distros and "verify" not in entry:
+        entry["verify"] = other or "TODO(verify): not verified on this distribution"
+    return entry
 
 
 def component_packages(components: Iterable[str], matrix: Mapping[str, Any]) -> list[str]:
@@ -172,6 +183,9 @@ def component_packages(components: Iterable[str], matrix: Mapping[str, Any]) -> 
 def component_repos(components: Iterable[str], matrix: Mapping[str, Any]) -> list[str]:
     """Every vendor repository of some components, whatever the source group.
 
+    A component's ``repo`` and its ``extra_repos`` (EPEL beside NVIDIA's CUDA
+    repository).
+
     Uninstall keeps a component's repository (``pinka-<repo>`` files) when the
     component stays because it holds kept data.
 
@@ -192,6 +206,7 @@ def component_repos(components: Iterable[str], matrix: Mapping[str, Any]) -> lis
         for entry in matrix[component].values():
             if (entry or {}).get("repo"):
                 found.add(str(entry["repo"]))
+            found.update(str(r) for r in (entry or {}).get("extra_repos") or [])
     return sorted(found)
 
 
@@ -220,8 +235,9 @@ def lock_packages(
     if not release_key:
         return {}
     unverified = PinkaFilterError(
-        f"versions.lock.yml has no verified pins for {component} on {release_key}; "
-        "verify them (docs/how-to/update-versions.md) before provisioning this release"
+        f"versions.lock.yml has no verified pins for {component} on {release_key}: pinka"
+        " installs it on this release only once they are verified; the lock's comment on the"
+        " component says why they are not (docs/how-to/update-versions.md)"
     )
     entry = (packages.get(component) or {}).get(release_key)
     if not isinstance(entry, Mapping):
@@ -241,6 +257,138 @@ def lock_packages(
     if any(MARKER in v for v in versions.values()):
         raise unverified
     return versions
+
+
+def lock_pinned(packages: Mapping[str, Any], component: str, release_key: str) -> bool:
+    """Whether the lock has verified pins of a component for a release.
+
+    Args:
+        packages: ``packages`` section of versions.lock.yml.
+        component: Component name.
+        release_key: Release key from ``release_identity`` (``""`` for rolling releases).
+
+    Returns:
+        False for a rolling release, a release the lock does not name, and one
+        it leaves as (or with) ``TODO(verify)``.
+    """
+    if not release_key:
+        return False
+    entry = (packages.get(component) or {}).get(release_key)
+    if not isinstance(entry, Mapping) or not entry:
+        return False
+    return not any(MARKER in str(v) for v in entry.values())
+
+
+def _rpm_segment(text: str, start: int, digits: bool) -> int:
+    end = start
+    while (
+        end < len(text)
+        and text[end].isascii()
+        and (text[end].isdigit() if digits else text[end].isalpha())
+    ):
+        end += 1
+    return end
+
+
+def _rpm_vercmp(left: str, right: str) -> int:  # noqa: PLR0911, PLR0912 - rpm's rpmvercmp
+    """Compare two version or release strings as rpm's ``rpmvercmp`` does (-1, 0, 1)."""
+    if left == right:
+        return 0
+
+    def plain(char: str) -> bool:
+        return not (char.isascii() and char.isalnum()) and char not in "~^"
+
+    i = j = 0
+    while i < len(left) or j < len(right):
+        while i < len(left) and plain(left[i]):
+            i += 1
+        while j < len(right) and plain(right[j]):
+            j += 1
+        a = left[i] if i < len(left) else ""
+        b = right[j] if j < len(right) else ""
+        if a == "~" or b == "~":
+            if a != "~":
+                return 1
+            if b != "~":
+                return -1
+            i, j = i + 1, j + 1
+            continue
+        if a == "^" or b == "^":
+            if not a:
+                return -1
+            if not b:
+                return 1
+            if a != "^":
+                return 1
+            if b != "^":
+                return -1
+            i, j = i + 1, j + 1
+            continue
+        if not (a and b):
+            break
+        digits = a.isdigit()
+        end_i, end_j = _rpm_segment(left, i, digits), _rpm_segment(right, j, digits)
+        one, two = left[i:end_i], right[j:end_j]
+        i, j = end_i, end_j
+        if not two:
+            return 1 if digits else -1
+        if digits:
+            one, two = one.lstrip("0"), two.lstrip("0")
+            if len(one) != len(two):
+                return 1 if len(one) > len(two) else -1
+        if one != two:
+            return 1 if one > two else -1
+    if i >= len(left) and j >= len(right):
+        return 0
+    return -1 if i >= len(left) else 1
+
+
+def rpm_version_compare(left: str, right: str) -> int:
+    """Compare two ``[epoch:]version-release`` strings as rpm does: epoch, version, release.
+
+    Args:
+        left: A package version (no epoch is 0).
+        right: Another.
+
+    Returns:
+        -1, 0 or 1 as ``left`` is older than, the same as or newer than ``right``.
+    """
+
+    def split(text: str) -> tuple[int, str, str]:
+        epoch, colon, rest = text.partition(":")
+        if not colon:
+            epoch, rest = "0", text
+        version, _, release = rest.rpartition("-") if "-" in rest else (rest, "", "")
+        return int(epoch or "0"), version, release
+
+    one, two = split(str(left)), split(str(right))
+    if one[0] != two[0]:
+        return 1 if one[0] > two[0] else -1
+    return _rpm_vercmp(one[1], two[1]) or _rpm_vercmp(one[2], two[2])
+
+
+def kernel_devel(variants: Mapping[str, str], kernel: str, architecture: str) -> dict[str, str]:
+    """The development package of the running kernel, at its version.
+
+    Args:
+        variants: A driver source's ``kernel_devel``: the development package
+            by the kernel release's variant suffix (``""``, ``+64k``, ...).
+        kernel: The running kernel's release (``uname -r``,
+            ``ansible_facts.kernel``), for example
+            ``5.14.0-570.12.1.el9_6.aarch64+64k``.
+        architecture: ``ansible_facts.architecture``.
+
+    Returns:
+        ``{"name": ..., "version": ...}``; empty when the kernel's variant has
+        no development package listed or its release does not end in the
+        architecture, so the caller stops instead of guessing.
+    """
+    base, plus, variant = kernel.partition("+")
+    suffix = f".{architecture}"
+    name = variants.get(plus + variant)
+    if not name or not base.endswith(suffix) or len(base) == len(suffix):
+        return {}
+    return {"name": name, "version": base[: -len(suffix)]}
 
 
 def driver_supports_gpu(
@@ -1667,6 +1815,9 @@ class FilterModule:
             "pinka_component_packages": component_packages,
             "pinka_component_repos": component_repos,
             "pinka_driver_supports_gpu": driver_supports_gpu,
+            "pinka_lock_pinned": lock_pinned,
+            "pinka_kernel_devel": kernel_devel,
+            "pinka_rpm_version_compare": rpm_version_compare,
             "pinka_package_specs": package_specs,
             "pinka_repo_url": repo_url,
             "pinka_apt_pin_block": apt_pin_block,

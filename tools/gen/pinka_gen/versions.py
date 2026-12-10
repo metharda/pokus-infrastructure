@@ -234,6 +234,25 @@ def _gpu_lists(lock: dict[str, Any]) -> list[str]:
     ]
 
 
+def _kernel_floors(lock: dict[str, Any]) -> list[str]:
+    section = lock["nvidia_driver_kernels"]
+    rows = [
+        [_code(release), _code(kernel), arch, _code(floor)]
+        for release, kernels in section["releases"].items()
+        for kernel, by_arch in kernels.items()
+        for arch, floor in by_arch.items()
+    ]
+    return [
+        "\n## NVIDIA driver kernels\n\n",
+        _section_note(section),
+        "The oldest kernel build from which on the pinned kernel module package of a release "
+        "loads into every build; "
+        "the play stops when the running kernel is older "
+        "([SUSE family](../distros/suse.md#nvidia-driver)).\n\n",
+        pages.table(["Release", "Kernel package", "Architecture", "Oldest build"], rows),
+    ]
+
+
 def _ssh_keys(lock: dict[str, Any]) -> list[str]:
     section = lock["github_ssh_host_keys"]
     rows = [[kind, _code(e["fingerprint"])] for kind, e in section["keys"].items()]
@@ -269,5 +288,5 @@ def versions_page(root: Path) -> str:
     ]
     for build in (_binaries, _python, _containers, _keys, _packages, _collections):
         parts += build(lock)
-    parts += _base_images(lock) + _gpu_lists(lock) + _ssh_keys(lock)
+    parts += _base_images(lock) + _gpu_lists(lock) + _kernel_floors(lock) + _ssh_keys(lock)
     return "".join(parts)

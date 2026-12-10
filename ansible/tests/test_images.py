@@ -112,7 +112,12 @@ def test_blueprint_matches_its_schema(name: str) -> None:
 # (cmd/incus/utils.go lines 164-202), whose CreateImageAlias posts it to
 # /1.0/images/aliases (client/incus_images.go lines 1038-1046), that is to
 # imageAliasesPost.
-INCUS_RULE_VERSION = "6.0.7"
+# The other versions the lock pins (read on 2026-12-10): Incus 6.23 (Fedora;
+# tag v6.23.0) applies IsAPIName in imageAliasesPost too, with one change: its
+# ends pattern ^[a-zA-Z0-9]+.*[a-zA-Z0-9]+$ refuses a one-character name;
+# Incus 6.8 (openSUSE Leap 15.6; tag v6.8.0) has no IsAPIName and refuses only
+# an empty alias ("name and target are required").
+INCUS_RULE_VERSIONS = ("6.0.7", "6.8", "6.23")
 # unicode.IsSpace (Go): the Latin-1 white space, then Unicode's White_Space.
 GO_SPACE = frozenset(
     "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
@@ -120,10 +125,16 @@ GO_SPACE = frozenset(
 )
 INCUS_RESERVED = ("$", "?", "&", "+", '"', "'", "`", "*")
 INCUS_ENDS = re.compile(r"[a-zA-Z0-9]+(.*[a-zA-Z0-9]+)?")
+INCUS_ENDS_6_23 = re.compile(r"[a-zA-Z0-9]+.*[a-zA-Z0-9]+")
 
 
-def incus_api_name_error(value: str, allow_slashes: bool) -> str | None:
-    """Incus 6.0.7's IsAPIName: the error it returns for VALUE, or None."""
+def incus_api_name_error(value: str, allow_slashes: bool, version: str = "6.0.7") -> str | None:
+    """Incus's IsAPIName (6.0.7's, or 6.23's): the error it returns for VALUE, or None.
+
+    Incus 6.8 has none: its imageAliasesPost refuses only an empty name.
+    """
+    if version == "6.8":
+        return "name and target are required" if not value else None
     if len(value.encode("utf-8")) > 64:  # Go's len() counts bytes
         return "Maximum name length is 64 characters"
     if any(c in GO_SPACE for c in value):
@@ -134,7 +145,7 @@ def incus_api_name_error(value: str, allow_slashes: bool) -> str | None:
             # Go's %q; json.dumps quotes each of these characters the same way.
             return f"Name contains invalid character {json.dumps(char)}"
     # Go's regexp: ^...$ match the whole text and `.` matches no newline.
-    if not INCUS_ENDS.fullmatch(value):
+    if not (INCUS_ENDS_6_23 if version == "6.23" else INCUS_ENDS).fullmatch(value):
         return "Names must start and end with an alphanumeric character"
     return None
 
@@ -201,19 +212,24 @@ def test_the_incus_rule_without_slashes() -> None:
 
 
 def test_the_alias_rule_is_the_pinned_incus_version() -> None:
-    # The alias rule above and the instance name rule below are read from this version's
-    # source: read them again when the pin moves.
+    # The alias rule above and the instance name rule below are read from these versions'
+    # source: read them again when a pin moves to another upstream version.
     pins = [p for p in LOCK["packages"]["incus"].values() if isinstance(p, dict)]
     assert pins
-    # A Debian version: an optional epoch, the upstream version, a revision.
-    version = rf"([0-9]+:)?{re.escape(INCUS_RULE_VERSION)}([-~+].+)?"
+    # A Debian or rpm version: an optional epoch, the upstream version, a revision.
+    version = r"([0-9]+:)?(?P<upstream>[0-9]+(\.[0-9]+)*)([-~+].+)?"
+    found = set()
     for pin in pins:
         # One version, or a version per architecture: each of them.
         pinned = pin["incus"]
         if isinstance(pinned, dict):
             assert set(pinned) == {"x86_64", "aarch64"}, pin
         for value in pinned.values() if isinstance(pinned, dict) else [pinned]:
-            assert re.fullmatch(version, value), pin
+            match = re.fullmatch(version, value)
+            assert match, pin
+            assert match["upstream"] in INCUS_RULE_VERSIONS, pin
+            found.add(match["upstream"])
+    assert found == set(INCUS_RULE_VERSIONS)  # a version no pin names any more: drop it
 
 
 def role_alias(name: str) -> str:
@@ -236,13 +252,30 @@ def test_the_role_s_alias_is_blueprint_slash_version(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", BLUEPRINTS)
-def test_the_blueprint_s_alias_passes_incus_s_name_rule(name: str) -> None:
+@pytest.mark.parametrize("version", INCUS_RULE_VERSIONS)
+def test_the_blueprint_s_alias_passes_incus_s_name_rule(name: str, version: str) -> None:
     alias = role_alias(name)
-    assert incus_api_name_error(alias, True) is None, alias
+    assert incus_api_name_error(alias, True, version) is None, alias
+
+
+@pytest.mark.parametrize(
+    ("version", "value", "error"),
+    [
+        ("6.0.7", "a", None),
+        ("6.23", "a", "Names must start and end with an alphanumeric character"),
+        ("6.23", "a/1", None),
+        ("6.8", "a b/$", None),
+        ("6.8", "", "name and target are required"),
+    ],
+)
+def test_the_alias_rule_of_each_pinned_version(version: str, value: str, error: str | None) -> None:
+    assert incus_api_name_error(value, True, version) == error
 
 
 # Incus's rule for an instance name, as Incus 6.0.7 applies it (the version above;
-# tag v6.0.7, commit 7678ccc46b2d0b8092b2b9419ab6255e3ca98f00):
+# tag v6.0.7, commit 7678ccc46b2d0b8092b2b9419ab6255e3ca98f00; ValidName and
+# IsHostname of v6.8.0 and v6.23.0 return the same errors for the same names,
+# read on 2026-12-10):
 # instance.ValidName(name, false), internal/server/instance/instance_utils.go
 # lines 669-693: the snapshot delimiter "/" (internal/instance/snapshot.go line 8)
 # is refused, then validate.IsHostname, shared/validate/validate.go lines 810-841.
@@ -1836,9 +1869,31 @@ def test_every_version_is_put_back() -> None:
         "status_code": 200,
         "use_proxy": False,
     }
-    assert load_yaml(ROLES / "images" / "vars" / "main.yml")["images_incus_socket"] == (
-        "/var/lib/incus/unix.socket"
-    )
+    # Where Incus's own client looks: /run/incus/unix.socket where it exists
+    # (Fedora's and openSUSE's packages), else /var/lib/incus/unix.socket.
+    variables = load_yaml(ROLES / "images" / "vars" / "main.yml")
+    assert variables["images_incus_sockets"] == [
+        "/run/incus/unix.socket",
+        "/var/lib/incus/unix.socket",
+    ]
+    look = task("blueprint.yml", "Look for Incus's socket under /run")["ansible.builtin.stat"]
+    assert look == {
+        "path": "{{ images_incus_sockets[0] }}",
+        "follow": False,
+        "get_checksum": False,
+    }
+    for exists, chosen in (
+        (True, "/run/incus/unix.socket"),
+        (False, "/var/lib/incus/unix.socket"),
+    ):
+        socket = template_value(
+            variables["images_incus_socket"],
+            {
+                "images_incus_sockets": variables["images_incus_sockets"],
+                "images_incus_socket_stat": {"stat": {"exists": exists}},
+            },
+        )
+        assert socket == chosen, exists
     # The listing the body's profiles come from is the default project's, the
     # PUT's own, whatever project root's client is switched to.
     for file in ("blueprint.yml", "restore_one.yml"):
@@ -1854,11 +1909,12 @@ def test_every_version_is_put_back() -> None:
         ]
     tasks = [t["name"] for t in load_yaml(TASKS / "blueprint.yml")]
     refuse = tasks.index("Refuse an alias that is not the golden image of its export")
-    assert tasks[refuse + 1 : refuse + 7] == [
+    assert tasks[refuse + 1 : refuse + 8] == [
         exports["name"],
         files["name"],
         "Read the export records of every version of the blueprint",
         find["name"],
+        "Look for Incus's socket under /run",
         put["name"],
         "Report the planned action in check mode",
     ]

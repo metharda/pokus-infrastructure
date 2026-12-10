@@ -89,11 +89,17 @@ def _open(request: urllib.request.Request) -> http.client.HTTPResponse:
         response: http.client.HTTPResponse = urllib.request.urlopen(  # noqa: S310 - https only
             request, timeout=TIMEOUT
         )
-        return response
     except urllib.error.HTTPError:
         raise
     except (urllib.error.URLError, OSError) as exc:
         raise _transport_error(request.full_url, exc) from exc
+    # urllib follows a redirect to any scheme: what a plain-HTTP answer says is
+    # never read.
+    final = str(getattr(response, "url", None) or request.full_url)
+    if not final.startswith("https://"):
+        response.close()
+        raise FetchError(f"refusing a redirect of {request.full_url} to a non-https URL: {final}")
+    return response
 
 
 def download(url: str) -> bytes:

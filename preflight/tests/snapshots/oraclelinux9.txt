@@ -61,5 +61,6 @@ Disabled features
   - gpu_training: No usable GPU for training: no training job gets a GPU; with training: cpu the jobs' CPU-only variant runs.
 
 Notes
+  - No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.
   - Experimental tier: continue only with --accept-experimental or interactive confirmation.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.

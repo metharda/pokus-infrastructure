@@ -21,9 +21,9 @@ details.
 | --- | --- |
 | Docker Engine, Compose, buildx | Docker's rpm repositories: `linux/fedora` on Fedora, `linux/centos` on RHEL-compatible releases |
 | NVIDIA Container Toolkit | NVIDIA's rpm repository |
-| Incus | the distribution (Fedora) or EPEL/COPR (RHEL-compatible; being verified) |
-| Tailscale | Tailscale's rpm repository (being verified) |
-| NVIDIA driver | RPM Fusion `akmod-nvidia` on Fedora (community repository); NVIDIA's repository on RHEL-compatible releases (being verified) |
+| Incus | Fedora: the distribution's repositories (`updates` first); RHEL-compatible releases: none (no Incus build in EPEL or Zabbly for EL 9 and 10), so a full or lab node stops at the Incus role |
+| Tailscale | Tailscale's rpm repository |
+| NVIDIA driver | RHEL-compatible releases: NVIDIA's CUDA repository, compute packages only, with `dkms` from EPEL; Fedora: RPM Fusion `akmod-nvidia` (community repository, not verified yet) |
 
 All RHEL-compatible releases share the release keys `el-9` and `el-10` in
 `versions.lock.yml`. Repository keys are imported with `rpm --import` after
@@ -51,14 +51,43 @@ Details: [Component sources](../reference/component-sources.md).
 
 ## NVIDIA driver
 
-`install_nvidia_driver: auto` is `tested`, not `supported`, on this family. On
-Fedora it uses RPM Fusion's `akmod-nvidia`, which needs
-`--allow-community-repos`; akmods signs the module with its own key, which is
-enrolled with the MOK flow. On RHEL-compatible releases NVIDIA's own
-repository is used once its current recommendation has been verified; until
-then bootstrap stops with exit code 77 and asks you to install the driver
-yourself (`install_nvidia_driver: manual`). The initramfs is rebuilt with
-`dracut`.
+`install_nvidia_driver: auto` is `tested`, not `supported`, on this family.
+
+On the RHEL-compatible releases it installs the open kernel module built by
+DKMS (`kmod-nvidia-open-dkms`) and the CUDA driver without the graphics
+stack (`nvidia-driver-cuda` and the packages it requires) from NVIDIA's CUDA
+repository, and `dkms` from EPEL, each at the version the lock pins; dnf
+takes only these packages from the two repositories (`includepkgs`). DKMS
+builds the module for the running kernel only, so the same dnf transaction
+installs the development package of the running kernel at its version
+(`kernel-devel-matched`, or the variant's: `kernel-64k-devel-matched`,
+`kernel-debug-devel-matched`, `kernel-rt-devel`, `kernel-rt-debug-devel`)
+with the kernel packages excluded: dnf fails rather than install another
+kernel. A kernel of another variant stops with exit code 77. The development
+package is not held, and uninstall removes it with the driver. A `dkms`
+that was installed before pinka stays at its own version, neither pinned
+nor held; dnf fails if it is older than the module needs (3.1.8).
+EPEL's `dkms` requires `kernel-devel-matched` whenever the standard
+`kernel-core` is installed, so on a host that runs another variant and also
+has the standard kernel installed, dnf may add the development package of
+an installed standard kernel as well (never a kernel). Oracle Linux and the
+other distributions that take this family's sources through `ID_LIKE` stop
+with exit code 77 and ask you to install the driver yourself: the
+development packages above are those of the kernels of RHEL and its
+rebuilds, not Oracle Linux's UEK.
+
+On Fedora it would use RPM Fusion's `akmod-nvidia`, which needs
+`--allow-community-repos`; that method is not verified yet, so bootstrap
+stops with exit code 77 and asks you to install the driver yourself
+(`install_nvidia_driver: manual`). The initramfs is rebuilt with `dracut`.
+
+The driver's packages change the boot configuration themselves, and undo it
+when they are removed: `nvidia-kmod-common` runs `nvidia-boot-update`, which
+adds the options that keep `nouveau` from loading to the kernel command line
+of every boot entry. `nvidia-persistenced` creates the system account and
+group `nvidia-persistenced`, which the package's removal leaves; uninstall
+removes them with the driver when the install record names the package as
+pinka's, and otherwise keeps them and names the account in its plan.
 
 ## Known issues
 

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from rpm_testlib import rpm_repo, signature, verify_detached
+from rpm_testlib import metalink, rpm_repo, signature, verify_detached
 
 from pinka_lockcheck import net, rpmindex
 
@@ -301,6 +301,109 @@ def test_a_primary_index_that_is_not_one_is_refused() -> None:
         )
 
 
+def test_every_package_of_a_large_primary_index_is_read_in_order() -> None:
+    # Parsed element by element (Leap 16.0's index is more than a gigabyte of
+    # XML); a source package is not an rpm to install.
+    xml = (
+        b'<metadata xmlns="http://linux.duke.edu/metadata/common">'
+        + b"".join(
+            b'<package type="rpm"><name>p%d</name><arch>noarch</arch>'
+            b'<version epoch="0" ver="1" rel="%d"/></package>' % (i, i)
+            for i in range(3000)
+        )
+        + b'<package type="srpm"><name>s</name></package></metadata>'
+    )
+    found, symbols = rpmindex._packages(xml, "u")
+    assert symbols == {}
+    assert len(found) == 3000
+    assert found[0] == ("p0", "noarch", "1-0")
+    assert found[-1] == ("p2999", "noarch", "1-2999")
+
+
+@pytest.mark.parametrize("xml", [b"", b"<metadata", b"not xml"])
+def test_a_primary_index_that_is_not_xml_is_refused(xml: bytes) -> None:
+    with pytest.raises(rpmindex.RpmIndexError, match="is not XML"):
+        rpmindex._packages(xml, "u")
+
+
+# --- Fedora's metalink --------------------------------------------------------------------------
+
+METALINK = "https://mirrors.example/metalink?repo=updates-released-f44&arch=x86_64"
+MIRROR = "https://mirror{}.example/fedora/updates/44/Everything/x86_64"
+
+
+def fedora(n_mirrors: int = 3) -> tuple[dict[str, bytes], bytes]:
+    """The same repository on ``n_mirrors`` mirrors, and its repomd.xml."""
+    files: dict[str, bytes] = {}
+    for i in range(n_mirrors):
+        files.update(rpm_repo(KEY, MIRROR.format(i), {"incus": ["6.23-3.fc44"]}, "x86_64"))
+    repomd = files[f"{MIRROR.format(0)}/repodata/repomd.xml"]
+    return files, repomd
+
+
+def test_the_metalink_states_sha256_of_the_current_repomd_and_its_alternates() -> None:
+    data = metalink(
+        [b"current", b"older"],
+        [f"{MIRROR.format(0)}/repodata/repomd.xml", "http://plain.example/repodata/repomd.xml"],
+    )
+    hashes, bases = rpmindex.metalink_hashes(data, METALINK)
+    assert hashes == {hashlib.sha256(b"current").hexdigest(), hashlib.sha256(b"older").hexdigest()}
+    # Only HTTPS mirrors count.
+    assert bases == [MIRROR.format(0)]
+
+
+def test_repomd_is_taken_from_the_first_mirror_whose_copy_the_metalink_states() -> None:
+    files, repomd = fedora()
+    files[f"{MIRROR.format(0)}/repodata/repomd.xml"] = b"<repomd>stale</repomd>"
+    del files[f"{MIRROR.format(1)}/repodata/repomd.xml"]
+    files[METALINK] = metalink(
+        [repomd], [f"{MIRROR.format(i)}/repodata/repomd.xml" for i in range(3)]
+    )
+    fetched: list[str] = []
+    data, base = rpmindex.read_metalink_repomd(fetcher(files, fetched), METALINK)
+    assert (data, base) == (repomd, MIRROR.format(2))
+    assert fetched == [METALINK] + [f"{MIRROR.format(i)}/repodata/repomd.xml" for i in range(3)]
+    primary = rpmindex.read_primary(fetcher(files), data, base)
+    assert rpmindex.of_arch(primary.packages, "x86_64") == {"incus": {"6.23-3.fc44"}}
+
+
+def test_an_alternate_the_metalink_still_states_is_accepted() -> None:
+    files, repomd = fedora(1)
+    files[METALINK] = metalink([b"newer", repomd], [f"{MIRROR.format(0)}/repodata/repomd.xml"])
+    assert rpmindex.read_metalink_repomd(fetcher(files), METALINK)[1] == MIRROR.format(0)
+
+
+def test_no_mirror_with_a_stated_repomd_is_refused_naming_each_mirror_tried() -> None:
+    files, _ = fedora(rpmindex.METALINK_MIRRORS + 1)
+    urls = [f"{MIRROR.format(i)}/repodata/repomd.xml" for i in range(rpmindex.METALINK_MIRRORS + 1)]
+    files[METALINK] = metalink([b"what the metalink states"], urls)
+    fetched: list[str] = []
+    with pytest.raises(rpmindex.RpmIndexError, match="no mirror tried serves") as caught:
+        rpmindex.read_metalink_repomd(fetcher(files, fetched), METALINK)
+    # At most METALINK_MIRRORS mirrors are tried, each named with what it served.
+    assert fetched == [METALINK, *urls[: rpmindex.METALINK_MIRRORS]]
+    assert str(caught.value).count("which the metalink does not state") == len(urls) - 1
+
+
+@pytest.mark.parametrize(
+    ("data", "message"),
+    [
+        (b"not xml", "is not XML"),
+        (b'<metalink xmlns="http://www.metalinker.org/"/>', "not a metalink for one repomd.xml"),
+        (
+            metalink([b"x"], ["https://m.example/repodata/repomd.xml"], sha512_only=True),
+            "no sha256",
+        ),
+        (metalink([b"x"], ["http://m.example/repodata/repomd.xml"]), "no HTTPS mirror"),
+    ],
+)
+def test_a_metalink_without_a_sha256_or_an_https_mirror_is_refused(
+    data: bytes, message: str
+) -> None:
+    with pytest.raises(rpmindex.RpmIndexError, match=message):
+        rpmindex.read_metalink_repomd(fetcher({METALINK: data}), METALINK)
+
+
 # --- gpgv, for real -----------------------------------------------------------------------------
 
 
@@ -341,3 +444,159 @@ def test_the_detached_signature_check_runs_gpgv_with_only_the_given_key(
     other = gpg("--local-user", "other@example.com", "--armor", "--detach-sign", data=repomd)
     with pytest.raises(rpmindex.RpmIndexError, match="does not verify"):
         rpmindex.verify_detached(keyring, other, repomd)
+
+
+# --- kernel symbols -----------------------------------------------------------------------------
+
+KMP = "nvidia-open-driver-G06-signed-kmp-default"
+KERNEL = "kernel-default"
+QUERY = rpmindex.SymbolQuery(frozenset({KMP}), frozenset({KERNEL}))
+NEEDS = {"ksym(default:a)": "11111111", "ksym(default:b)": "22222222", "ksym(default:c)": ""}
+
+
+def kernel_repo(query: rpmindex.SymbolQuery | None = QUERY) -> rpmindex.PrimaryFile:
+    """A module build and kernel builds: .3.1 has all, .5.1 lacks b, .6.1 has b at another
+    value, .7.1 on has all."""
+    every = {**NEEDS, "ksym(default:c)": "33333333", "ksym(default:z)": "99999999"}
+    symbols = {
+        (KMP, "x86_64", "580.1_k6.12-1.1"): ("requires", {**NEEDS, "kernel-uname-r": ""}),
+        (KMP, "aarch64", "580.1_k6.12-1.1"): ("requires", {"ksym(default:b)": "22222222"}),
+        (KERNEL, "x86_64", "6.12.0-160000.3.1"): ("provides", every),
+        (KERNEL, "x86_64", "6.12.0-160000.5.1"): ("provides", {"ksym(default:a)": "11111111"}),
+        (KERNEL, "x86_64", "6.12.0-160000.6.1"): ("provides", {**every, "ksym(default:b)": "0"}),
+        (KERNEL, "x86_64", "6.12.0-160000.42.1"): ("provides", every),
+        (KERNEL, "x86_64", "6.12.0-160000.7.1"): ("provides", every),
+        (KERNEL, "aarch64", "6.12.0-160000.5.1"): ("provides", every),
+        ("unrelated", "x86_64", "1-1"): ("provides", every),
+    }
+    packages = {
+        KMP: {"x86_64": ["580.1_k6.12-1.1"], "aarch64": ["580.1_k6.12-1.1"]},
+        KERNEL: {
+            "x86_64": [
+                "6.12.0-160000.3.1",
+                "6.12.0-160000.5.1",
+                "6.12.0-160000.6.1",
+                "6.12.0-160000.42.1",
+                "6.12.0-160000.7.1",
+            ],
+            "aarch64": ["6.12.0-160000.5.1"],
+        },
+        "unrelated": ["1-1"],
+    }
+    files = rpm_repo(KEY, BASE, packages, "x86_64", symbols=symbols)
+    repomd = rpmindex.read_repomd(fetcher(files), verify_detached, KEY, BASE)
+    return rpmindex.read_primary(fetcher(files), repomd, BASE, symbols=query)
+
+
+def test_the_oldest_kernel_from_which_on_every_build_provides_the_modules_symbols() -> None:
+    primary = kernel_repo()
+    module = (KMP, "x86_64", "580.1_k6.12-1.1")
+    # The module's kernel-symbol requirements only; the kernels' provides only of those.
+    assert primary.symbols[module] == NEEDS
+    assert primary.symbols[(KERNEL, "x86_64", "6.12.0-160000.42.1")] == {
+        "ksym(default:a)": "11111111",
+        "ksym(default:b)": "22222222",
+        "ksym(default:c)": "33333333",
+    }
+    assert ("unrelated", "x86_64", "1-1") not in primary.symbols
+    # .5.1 lacks a symbol, .6.1 has one at another value; .7.1 is older than .42.1
+    # in rpm's order. .3.1 provides them all, but a newer build does not.
+    # A requirement without a value takes any.
+    assert rpmindex.kernel_floor(primary.symbols, module, KERNEL) == "6.12.0-160000.7.1"
+    # Only the module's architecture counts: x86_64's .6.1 has b at another value.
+    aarch64 = (KMP, "aarch64", "580.1_k6.12-1.1")
+    assert rpmindex.kernel_floor(primary.symbols, aarch64, KERNEL) == "6.12.0-160000.5.1"
+
+
+def test_no_kernel_build_with_every_symbol_is_none_and_a_module_without_any_refused() -> None:
+    primary = kernel_repo()
+    module = (KMP, "x86_64", "580.1_k6.12-1.1")
+    assert rpmindex.kernel_floor(primary.symbols, module, "kernel-64kb") is None
+    # The newest build lacks one: no build from which on every build loads it.
+    newest_lacks = {
+        module: NEEDS,
+        (KERNEL, "x86_64", "6.12.0-1.1"): NEEDS,
+        (KERNEL, "x86_64", "6.12.0-2.1"): {"ksym(default:a)": "11111111"},
+    }
+    assert rpmindex.kernel_floor(newest_lacks, module, KERNEL) is None
+    # Two listings that differ as text but are one version in rpm's order.
+    twice = {
+        module: NEEDS,
+        (KERNEL, "x86_64", "6.12.0-1.1"): NEEDS,
+        (KERNEL, "x86_64", "6.12.0-01.1"): {},
+    }
+    with pytest.raises(rpmindex.RpmIndexError, match="the same version in rpm's order"):
+        rpmindex.kernel_floor(twice, module, KERNEL)
+    unread = (KMP, "x86_64", "580.2_k6.12-1.1")
+    with pytest.raises(rpmindex.RpmIndexError, match=r"580\.2_k6\.12-1\.1 \(x86_64\) requires no"):
+        rpmindex.kernel_floor(primary.symbols, unread, KERNEL)
+    # Without a query nothing is read.
+    assert kernel_repo(None).symbols == {}
+
+
+def test_the_indexes_of_a_release_must_agree_on_a_builds_symbols() -> None:
+    build = (KERNEL, "x86_64", "6.12.0-1.1")
+    into: dict[rpmindex.PackageKey, dict[str, str]] = {}
+    rpmindex.merge_symbols(into, {build: {"ksym(default:a)": "1"}}, "first")
+    rpmindex.merge_symbols(into, {build: {"ksym(default:a)": "1"}}, "second")
+    assert into == {build: {"ksym(default:a)": "1"}}
+    with pytest.raises(rpmindex.RpmIndexError, match=r"third lists kernel-default 6\.12\.0-1\.1"):
+        rpmindex.merge_symbols(into, {build: {}}, "third")
+
+
+def _hand_package(name: str, version: str, body: str = "") -> str:
+    ver, rel = version.split("-")
+    return (
+        f'<package type="rpm"><name>{name}</name><arch>x86_64</arch>'
+        f'<version epoch="0" ver="{ver}" rel="{rel}"/>{body}</package>'
+    )
+
+
+def _hand_index(*packages: str) -> bytes:
+    return (
+        '<metadata xmlns="http://linux.duke.edu/metadata/common"'
+        ' xmlns:rpm="http://linux.duke.edu/metadata/rpm">' + "".join(packages) + "</metadata>"
+    ).encode()
+
+
+def _ksyms(kind: str, *names: str) -> str:
+    entries = "".join(f'<rpm:entry name="ksym(default:{n})" flags="EQ" ver="1"/>' for n in names)
+    return f"<rpm:{kind}>{entries}</rpm:{kind}>"
+
+
+def test_a_kernels_requirements_and_a_nested_package_are_not_its_provides() -> None:
+    # 6-1 requires b instead of providing it; inside 7-1's format sits a decoy
+    # package 9-1 that provides nothing, which dnf and zypper never see.
+    decoy = _hand_package(KERNEL, "9-1", f"<format>{_ksyms('provides', 'a')}</format>")
+    xml = _hand_index(
+        _hand_package(KMP, "1-1", f"<format>{_ksyms('requires', 'a', 'b')}</format>"),
+        _hand_package(KERNEL, "5-1", f"<format>{_ksyms('provides', 'a', 'b')}</format>"),
+        _hand_package(
+            KERNEL, "6-1", f"<format>{_ksyms('provides', 'a')}{_ksyms('requires', 'b')}</format>"
+        ),
+        _hand_package(KERNEL, "7-1", f"<format>{_ksyms('provides', 'a', 'b')}{decoy}</format>"),
+    )
+    packages, symbols = rpmindex._packages(xml, "u", QUERY)
+    assert (KERNEL, "x86_64", "9-1") not in packages
+    assert (KERNEL, "x86_64", "9-1") not in symbols
+    assert symbols[(KMP, "x86_64", "1-1")] == {"ksym(default:a)": "1", "ksym(default:b)": "1"}
+    assert symbols[(KERNEL, "x86_64", "6-1")] == {"ksym(default:a)": "1"}
+    assert rpmindex.kernel_floor(symbols, (KMP, "x86_64", "1-1"), KERNEL) == "7-1"
+
+
+def test_a_build_listed_twice_with_other_symbols_is_refused() -> None:
+    xml = _hand_index(
+        _hand_package(KMP, "1-1", f"<format>{_ksyms('requires', 'a')}</format>"),
+        _hand_package(KERNEL, "5-1", f"<format>{_ksyms('provides', 'a')}</format>"),
+        _hand_package(KERNEL, "5-1", "<format></format>"),
+    )
+    with pytest.raises(rpmindex.RpmIndexError, match=r"lists kernel-default 5-1 \(x86_64\) twice"):
+        rpmindex._packages(xml, "u", QUERY)
+    # The same listing twice is one build.
+    same = _hand_index(
+        _hand_package(KMP, "1-1", f"<format>{_ksyms('requires', 'a')}</format>"),
+        _hand_package(KERNEL, "5-1", f"<format>{_ksyms('provides', 'a')}</format>"),
+        _hand_package(KERNEL, "5-1", f"<format>{_ksyms('provides', 'a')}</format>"),
+    )
+    _, symbols = rpmindex._packages(same, "u", QUERY)
+    assert symbols[(KERNEL, "x86_64", "5-1")] == {"ksym(default:a)": "1"}

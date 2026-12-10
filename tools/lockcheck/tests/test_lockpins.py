@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import datetime as dt
 import gzip
 import hashlib
@@ -17,9 +18,9 @@ from typing import Any
 
 import pytest
 import yaml
-from rpm_testlib import rpm_repo, verify_detached
+from rpm_testlib import metalink, rpm_repo, verify_detached
 
-from pinka_lockcheck import lockpins, net, nvidia_gpus, openpgp
+from pinka_lockcheck import checks, lockpins, net, nvidia_gpus, openpgp, rpmindex
 
 ROOT = Path(__file__).resolve().parents[3]
 ARMOR = "-----BEGIN PGP PUBLIC" + " KEY BLOCK-----"
@@ -50,6 +51,22 @@ CTK = public_key_packet(b"nvidia container toolkit")
 DOCKER_RPM = public_key_packet(b"docker rpm")
 ZABBLY_FP = openpgp.primary_fingerprints(ZABBLY)[0]
 TAILSCALE_FP = openpgp.primary_fingerprints(TAILSCALE)[0]
+# The distributions' and NVIDIA's driver keys, which the tool pins too.
+MORE_KEYS = {
+    name: public_key_packet(name.encode())
+    for name in (
+        "opensuse",
+        "suse",
+        "opensuse-backports",
+        "fedora-43",
+        "fedora-44",
+        "epel-9",
+        "epel-10",
+        "nvidia-cuda-rhel9",
+        "nvidia-cuda-rhel10",
+        "nvidia-opensuse",
+    )
+}
 
 
 def grouped(fingerprint: str) -> str:
@@ -216,6 +233,31 @@ def extract(deb: bytes, member: str) -> bytes:
     return SUPPORTED_GPUS
 
 
+LEAP160_FLOORS = LOCK["nvidia_driver_kernels"]["releases"]["opensuse-leap-16.0"]["kernel-default"]
+
+
+def leap160_kernels(kmp_version: str) -> tuple[dict[str, list[str]], dict[Any, Any]]:
+    """Leap 16.0's kernel builds per architecture and the kernel symbols of them and the kmp.
+
+    Per architecture: a build older than the lock's oldest that lacks a
+    symbol, the lock's oldest, and a newer one; the kmp requires two symbols.
+    """
+    needs = {"ksym(default:a)": "0000000a", "ksym(default:b)": "0000000b"}
+    builds: dict[str, list[str]] = {}
+    symbols: dict[Any, Any] = {}
+    for arch, floor in LEAP160_FLOORS.items():
+        older, newer = "6.12.0-160000.1.1", "6.12.0-160000.99.1"
+        builds[arch] = [older, floor, newer]
+        symbols[("nvidia-open-driver-G06-signed-kmp-default", arch, kmp_version)] = (
+            "requires",
+            needs,
+        )
+        symbols[("kernel-default", arch, older)] = ("provides", {"ksym(default:a)": "0000000a"})
+        symbols[("kernel-default", arch, floor)] = ("provides", needs)
+        symbols[("kernel-default", arch, newer)] = ("provides", needs)
+    return builds, symbols
+
+
 class World:
     """A fake internet with every source of the tool."""
 
@@ -234,6 +276,9 @@ class World:
         )
         for fp, packet in ((ZABBLY_FP, ZABBLY), (TAILSCALE_FP, TAILSCALE)):
             self.files[lockpins.KEYSERVER.format(fingerprint=fp)] = armored(packet)
+        self.add_more_keys()
+        self.add_distributions()
+        self.add_driver_repositories()
         for name, packet in (
             ("docker-deb", DOCKER),
             ("nvidia-container-toolkit", CTK),
@@ -358,6 +403,135 @@ class World:
         ).encode()
         self.set_docs(ED25519, ECDSA, RSA)
 
+    def add_more_keys(self) -> None:
+        """The distributions' and NVIDIA's driver keys, their keyserver copies and pages."""
+        pages: dict[str, list[str]] = {}
+        for name, packet in MORE_KEYS.items():
+            fp = openpgp.primary_fingerprints(packet)[0]
+            for url in lockpins.KEY_URLS[name]:
+                self.files[url] = armored(packet)
+            self.files[lockpins.KEYSERVER.format(fingerprint=fp)] = armored(packet)
+            for page in lockpins.FINGERPRINT_PAGES.get(name, ()):
+                pages.setdefault(page, []).append(f"{name}: {grouped(fp)}")
+        for page, lines in pages.items():
+            self.files[page] = "\n".join(lines).encode()
+
+    def add_metalink_repo(self, repo: str, arch: str, packages: Mapping[str, list[str]]) -> None:
+        """An unsigned repository and Fedora's metalink for it (its one HTTPS mirror)."""
+        base = f"https://mirror.example/{repo}/{arch}"
+        files = rpm_repo(b"", base, packages, arch, signed=False)
+        self.files.update(files)
+        self.files[checks.FEDORA_METALINK.format(repo=repo, arch=arch)] = metalink(
+            [files[f"{base}/repodata/repomd.xml"]], [f"{base}/repodata/repomd.xml"]
+        )
+
+    def add_distributions(self) -> None:
+        """openSUSE Leap's default repositories (signed) and Fedora's (by metalink).
+
+        Each serves the lock's pins of the components that come from it and an
+        older build, so the pins are the newest; Leap 16.0 has no Incus and Leap
+        15.6's signed kmp is older than the driver the lock pins. Leap 16.0's
+        kernel builds: the lock's oldest that provides the kmp's kernel symbols,
+        an older one that lacks one, a newer one.
+        """
+        pins = LOCK["packages"]
+        leap156, leap160 = (
+            pins["docker"]["opensuse-leap-15.6"],
+            pins["docker"]["opensuse-leap-16.0"],
+        )
+        incus156 = pins["incus"]["opensuse-leap-15.6"]["incus"]
+        driver160 = pins["nvidia_driver"]["opensuse-leap-16.0"]
+        kmp = "nvidia-open-driver-G06-signed-kmp-default"
+        repositories: dict[str, tuple[str, dict[str, list[str]]]] = {
+            "update/leap/15.6/sle": (
+                "suse",
+                {
+                    "docker": ["27.0.1_ce-150000.1.1", leap156["docker"]],
+                    "docker-buildx": [leap156["docker-buildx"]],
+                    kmp: ["580.126.18_k6.4.0_150600.23.87-150600.3.85.1"],
+                },
+            ),
+            "update/leap/15.6/backports": ("opensuse-backports", {"incus": ["6.7-1", incus156]}),
+            "update/leap/15.6/oss": ("opensuse", {"other": ["1-1"]}),
+            "distribution/leap/15.6/repo/oss": (
+                "opensuse",
+                {"docker": ["24.0.7_ce-1"], "docker-compose": [leap156["docker-compose"]]},
+            ),
+            "distribution/leap/16.0/repo/oss": (
+                "opensuse",
+                {
+                    **{p: ["0.1-1", v] for p, v in leap160.items()},
+                    kmp: ["580.1.1_k6.12.0_160000.5-160000.1.1", driver160[kmp]],
+                },
+            ),
+        }
+        for path, (key, listed) in repositories.items():
+            both: dict[str, Any] = {
+                name: dict.fromkeys(lockpins.APT_ARCHES, v) for name, v in listed.items()
+            }
+            symbols: dict[Any, Any] = {}
+            if path == "distribution/leap/16.0/repo/oss":
+                both["kernel-default"], symbols = leap160_kernels(driver160[kmp])
+            self.files.update(
+                rpm_repo(
+                    MORE_KEYS[key],
+                    f"{checks.OPENSUSE}/{path}",
+                    both,
+                    "x86_64",
+                    symbols=symbols,
+                )
+            )
+        for release in ("fedora-43", "fedora-44"):
+            major = release.removeprefix("fedora-")
+            for arch in lockpins.APT_ARCHES:
+                self.add_metalink_repo(
+                    f"updates-released-f{major}", arch, {"incus": [pins["incus"][release]["incus"]]}
+                )
+                self.add_metalink_repo(f"fedora-{major}", arch, {"incus": [f"6.15-2.fc{major}"]})
+
+    def add_driver_repositories(self) -> None:
+        """NVIDIA's CUDA repositories with EPEL, and its openSUSE repository.
+
+        Each driver package has the lock's build of the Ubuntu pins' release, an
+        older release and a newer one of the same branch: the pin is the
+        release's build, not the newest; dkms belongs to no driver release.
+        """
+        newer = f"{DRIVER_VERSION.split('.', 1)[0]}.999.1"
+        pins = LOCK["packages"]["nvidia_driver"]
+        for major in ("9", "10"):
+            pinned = pins[f"el-{major}"]
+            for arch, cuda_arch in checks.CUDA_ARCHES.items():
+                base = (
+                    "https://developer.download.nvidia.com/compute/cuda/repos/"
+                    f"rhel{major}/{cuda_arch}"
+                )
+                listed = {
+                    p: [f"3:575.1.1-1.el{major}", v, f"3:{newer}-1.el{major}"]
+                    for p, v in pinned.items()
+                    if p != "dkms"
+                }
+                self.files.update(
+                    rpm_repo(MORE_KEYS[f"nvidia-cuda-rhel{major}"], base, listed, arch)
+                )
+                self.add_metalink_repo(f"epel-{major}", arch, {"dkms": ["3.0.1-1", pinned["dkms"]]})
+        kmp = "nvidia-open-driver-G06-signed-kmp-default"
+        leap160 = pins["opensuse-leap-16.0"]
+        for version, suffix in (("16.0", "lp160"), ("15.6", "lp156")):
+            userspace = {
+                p: [leap160[p].replace("lp160", suffix), f"{newer}-{suffix}.3.1"]
+                for p in leap160
+                if p != kmp
+            }
+            both = {name: dict.fromkeys(lockpins.APT_ARCHES, v) for name, v in userspace.items()}
+            self.files.update(
+                rpm_repo(
+                    MORE_KEYS["nvidia-opensuse"],
+                    f"https://download.nvidia.com/opensuse/leap/{version}",
+                    both,
+                    "x86_64",
+                )
+            )
+
     def set_docs(self, ed: str, ec: str, rsa: str) -> None:
         self.files[lockpins.GITHUB_DOCS.format(name="known_hosts")] = (
             f"```text\ngithub.com ssh-ed25519 {ed}\ngithub.com ecdsa-sha2-nistp256 {ec}\n"
@@ -452,6 +626,8 @@ def pinned_lock() -> dict[str, Any]:
     keys["docker-deb"]["fingerprint"] = openpgp.primary_fingerprints(DOCKER)[0]
     keys["nvidia-container-toolkit"]["fingerprint"] = openpgp.primary_fingerprints(CTK)[0]
     keys["docker-rpm"]["fingerprint"] = openpgp.primary_fingerprints(DOCKER_RPM)[0]
+    for name, packet in MORE_KEYS.items():
+        keys[name]["fingerprint"] = openpgp.primary_fingerprints(packet)[0]
     pins = lock["packages"]
     for release in ("ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "debian-13"):
         pins["docker"][release] = dict.fromkeys(DOCKER_PACKAGES, "2")
@@ -607,6 +783,18 @@ def test_a_repository_that_does_not_check_out_is_refused(change: str, message: s
         lockpins.pin_packages(world.network(), sources_of("incus", "ubuntu-24.04"), "noble", key)
 
 
+def keys_of(world: World, *names: str) -> Any:
+    """``key_of`` for :func:`lockpins.pin_rpm_packages`: these keys pinned from the world."""
+    pins = {name: lockpins.pin_key(world.network(), name) for name in names}
+
+    def key_of(name: str) -> lockpins.KeyPin:
+        if name not in pins:
+            raise lockpins.PinError(f"the key {name} is not pinned")
+        return pins[name]
+
+    return key_of
+
+
 def rpm_source(component: str, release: str) -> lockpins.RpmSource:
     return next(
         s
@@ -626,20 +814,36 @@ def test_the_rpm_releases_come_from_the_lock_and_the_component_sources() -> None
         "opensuse-leap-15.6": "tailscale-rpm-opensuse",
         "opensuse-leap-16.0": "tailscale-rpm-opensuse",
     }
-    # Docker on openSUSE, Incus and the driver come from the distribution: not read.
+    leap = ("opensuse-leap-15.6", "opensuse-leap-16.0")
+    distro = "the distribution's repositories"
+    # Incus on EL has no source (a verify entry): not read.
     assert found == {
         ("docker", "fedora-43", "docker-rpm-fedora"),
         ("docker", "fedora-44", "docker-rpm-fedora"),
         ("docker", "el-9", "docker-rpm-centos"),
         ("docker", "el-10", "docker-rpm-centos"),
+        *{("docker", r, distro) for r in leap},
+        *{("incus", r, distro) for r in ("fedora-43", "fedora-44", *leap)},
+        *{("nvidia_driver", r, "nvidia-cuda-rhel, epel") for r in ("el-9", "el-10")},
+        *{("nvidia_driver", r, f"nvidia-opensuse and the {distro[4:]}") for r in leap},
         *{("nvidia_container_toolkit", r, "nvidia-container-toolkit-rpm") for r in rpm},
         *{("tailscale", r, repo) for r, repo in tailscale.items()},
     }
+    sources = {(s.component, s.release): s for s in lockpins.rpm_sources(LOCK, SOURCES)}
+    # The lock leaves these as TODO(verify): their failure to pin is noted, not counted.
+    assert {k for k, s in sources.items() if s.marked} == {
+        ("incus", "opensuse-leap-16.0"),
+        ("nvidia_driver", "opensuse-leap-15.6"),
+    }
+    assert sources["nvidia_driver", "opensuse-leap-16.0"].distro_packages == (
+        "nvidia-open-driver-G06-signed-kmp-default",
+    )
+    assert sources["incus", "fedora-43"].distro_packages == ("incus",)
 
 
 def test_the_newest_rpm_version_of_each_architecture_is_read_from_the_signed_repository() -> None:
     world = World()
-    key = lockpins.pin_key(world.network(), "tailscale")
+    key_of = keys_of(world, "tailscale")
     world.files.update(
         rpm_repo(
             TAILSCALE,
@@ -649,15 +853,22 @@ def test_the_newest_rpm_version_of_each_architecture_is_read_from_the_signed_rep
         )
     )
     pin = lockpins.pin_rpm_packages(
-        world.network(), rpm_source("tailscale", "opensuse-leap-15.6"), key
+        world.network(), rpm_source("tailscale", "opensuse-leap-15.6"), key_of
     )
     assert pin.versions == {
         "x86_64": {"tailscale": "1.104.1-1"},
         "aarch64": {"tailscale": "1.106.4-1"},
     }
     base = "https://pkgs.tailscale.com/stable/opensuse/leap/15.6"
-    assert [i.split("/repodata/")[0] for i in pin.index] == [f"{base}/x86_64", f"{base}/aarch64"]
-    assert all(" sha256 " in i for i in pin.index)
+    assert [i.split("; ", 1)[1].split("/repodata/")[0] for i in pin.index] == [
+        f"{base}/x86_64",
+        f"{base}/aarch64",
+    ]
+    assert all(
+        i.startswith(f"repomd.xml of tailscale-rpm-opensuse signed by {TAILSCALE_FP}; ")
+        and " sha256 " in i
+        for i in pin.index
+    )
     assert pin.available["aarch64"]["tailscale"] == {"1.104.1-1", "1.106.4-1"}
 
 
@@ -667,7 +878,7 @@ def test_the_newest_rpm_version_of_each_architecture_is_read_from_the_signed_rep
         ("signature", "repomd.xml: the signature does not verify with the key: BAD"),
         ("unsigned", r"signature cannot be fetched, .*repomd\.xml\.asc: HTTP 404"),
         ("index", "has sha256 .*, repodata/repomd.xml says"),
-        ("package", "has no package tailscale"),
+        ("package", r"tailscale-rpm-rhel \(aarch64\) have no package tailscale"),
     ],
 )
 def test_an_rpm_repository_that_does_not_check_out_is_refused(change: str, message: str) -> None:
@@ -682,9 +893,9 @@ def test_an_rpm_repository_that_does_not_check_out_is_refused(change: str, messa
         world.files[url] += b"\0"
     else:
         world.files.update(rpm_repo(TAILSCALE, base, {"other": ["1-1"]}, "aarch64"))
-    key = lockpins.pin_key(world.network(), "tailscale")
+    key_of = keys_of(world, "tailscale")
     with pytest.raises(lockpins.PinError, match=message):
-        lockpins.pin_rpm_packages(world.network(), rpm_source("tailscale", "el-9"), key)
+        lockpins.pin_rpm_packages(world.network(), rpm_source("tailscale", "el-9"), key_of)
 
 
 def test_rpm_pins_are_printed_with_their_signed_repository() -> None:
@@ -698,9 +909,8 @@ def test_rpm_pins_are_printed_with_their_signed_repository() -> None:
         assert blocks["packages.nvidia_container_toolkit"][release] == dict.fromkeys(
             CTK_PACKAGES, "1.20.1-1"
         )
-    for release in DOCKER_RPM_REPOS:
+    for release in (*DOCKER_RPM_REPOS, "opensuse-leap-15.6", "opensuse-leap-16.0"):
         assert blocks["packages.docker"][release] == LOCK["packages"]["docker"][release]
-    assert "opensuse-leap-15.6" not in blocks["packages.docker"]
     assert (
         f"# repomd.xml of tailscale-rpm-rhel signed by {TAILSCALE_FP};"
         " https://pkgs.tailscale.com/stable/rhel/10/aarch64/repodata/"
@@ -754,17 +964,288 @@ def test_rpm_builds_that_differ_per_architecture_are_printed_per_architecture() 
 
 def test_an_rpm_release_whose_template_needs_another_value_is_not_pinned() -> None:
     world = World()
-    source = rpm_source("tailscale", "el-9")
-    odd = lockpins.RpmSource(
-        source.component,
-        source.release,
-        source.repo_name,
-        {**source.repo, "baseurl": "https://pkgs.tailscale.com/stable/{distro}/$basearch"},
-        source.packages,
+    sources = copy.deepcopy(SOURCES)
+    sources["repositories"]["tailscale-rpm-rhel"]["baseurl"] = (
+        "https://pkgs.tailscale.com/stable/{distro}/$basearch"
     )
-    key = lockpins.pin_key(world.network(), "tailscale")
+    odd = dataclasses.replace(rpm_source("tailscale", "el-9"), sources=sources)
     with pytest.raises(lockpins.PinError, match="no value for placeholder 'distro'"):
-        lockpins.pin_rpm_packages(world.network(), odd, key)
+        lockpins.pin_rpm_packages(world.network(), odd, keys_of(world, "tailscale"))
+
+
+KMP = "nvidia-open-driver-G06-signed-kmp-default"
+
+
+def test_the_driver_is_pinned_to_the_ubuntu_pins_release_and_dkms_to_its_newest() -> None:
+    world = World()
+    world.set_meta()
+    text, failed = run(world)
+    assert failed == []
+    driver = blocks_of(text)["packages.nvidia_driver"]
+    # The fake repositories also offer 580.999.1 and an older release: neither is taken.
+    for release in ("el-9", "el-10", "opensuse-leap-16.0"):
+        assert driver[release] == LOCK["packages"]["nvidia_driver"][release], release
+    assert "dkms" in driver["el-9"]
+    for line in (
+        "# repomd.xml of nvidia-cuda-rhel signed by",
+        "# repomd.xml of epel from https://mirror.example/epel-9/x86_64, its sha256 stated by"
+        f" {checks.FEDORA_METALINK.format(repo='epel-9', arch='x86_64')} over HTTPS"
+        " (no signature); ",
+        "# repomd.xml of nvidia-opensuse signed by",
+        "# repomd.xml of openSUSE distribution/leap/16.0/repo/oss signed by",
+    ):
+        assert line in text, line
+
+
+def test_a_driver_package_without_a_build_of_the_release_is_not_pinned() -> None:
+    world = World()
+    source = rpm_source("nvidia_driver", "el-9")
+    key_of = keys_of(world, "nvidia-cuda-rhel9", "epel-9")
+    pinned = LOCK["packages"]["nvidia_driver"]["el-9"]
+    listed = {p: [v] for p, v in pinned.items() if p != "dkms"}
+    listed["nvidia-modprobe"] = ["3:580.1.1-1.el9", "3:580.999.1-1.el9"]
+    base = "https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64"
+    world.files.update(rpm_repo(MORE_KEYS["nvidia-cuda-rhel9"], base, listed, "x86_64"))
+    with pytest.raises(
+        lockpins.PinError, match=f"nvidia-modprobe has no build of the driver {DRIVER_VERSION}"
+    ):
+        lockpins.pin_rpm_packages(world.network(), source, key_of, driver=DRIVER_VERSION)
+    # Without the driver's release, each package is its newest.
+    pin = lockpins.pin_rpm_packages(world.network(), source, key_of)
+    assert pin.versions["x86_64"]["nvidia-modprobe"] == "3:580.999.1-1.el9"
+
+
+def test_a_driver_package_with_only_other_branches_is_not_pinned() -> None:
+    world = World()
+    pinned = LOCK["packages"]["nvidia_driver"]["el-9"]
+    listed = {p: [v] for p, v in pinned.items() if p != "dkms"}
+    listed["nvidia-modprobe"] = ["3:575.64.05-1.el9", "3:590.48.01-1.el9"]
+    base = "https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64"
+    world.files.update(rpm_repo(MORE_KEYS["nvidia-cuda-rhel9"], base, listed, "x86_64"))
+    with pytest.raises(lockpins.NotBuiltError, match="nvidia-modprobe has no build of the driver"):
+        lockpins.pin_rpm_packages(
+            world.network(),
+            rpm_source("nvidia_driver", "el-9"),
+            keys_of(world, "nvidia-cuda-rhel9", "epel-9"),
+            driver=DRIVER_VERSION,
+        )
+
+
+def test_a_vendor_package_is_taken_from_the_vendor_only() -> None:
+    world = World()
+    pins = LOCK["packages"]["nvidia_driver"]["opensuse-leap-16.0"]
+    leap160 = LOCK["packages"]["docker"]["opensuse-leap-16.0"]
+    newer = f"{DRIVER_VERSION}-lp160.99.1"
+    # The distribution offers a newer build of NVIDIA's userspace package.
+    world.files.update(
+        rpm_repo(
+            MORE_KEYS["opensuse"],
+            f"{checks.OPENSUSE}/distribution/leap/16.0/repo/oss",
+            {
+                **{p: {a: [v] for a in lockpins.APT_ARCHES} for p, v in leap160.items()},
+                KMP: {a: [pins[KMP]] for a in lockpins.APT_ARCHES},
+                "nvidia-compute-G06": {a: [newer] for a in lockpins.APT_ARCHES},
+            },
+            "x86_64",
+        )
+    )
+    pin = lockpins.pin_rpm_packages(
+        world.network(),
+        rpm_source("nvidia_driver", "opensuse-leap-16.0"),
+        keys_of(world, "nvidia-opensuse", "opensuse"),
+        driver=DRIVER_VERSION,
+    )
+    assert pin.versions["x86_64"]["nvidia-compute-G06"] == pins["nvidia-compute-G06"]
+
+
+def test_a_package_outside_a_repositorys_list_is_not_taken_from_it() -> None:
+    world = World()
+    # EPEL lists dkms only: its nvidia-modprobe of the driver's release is not dnf's to take.
+    for arch in lockpins.APT_ARCHES:
+        world.add_metalink_repo(
+            "epel-9",
+            arch,
+            {
+                "dkms": [LOCK["packages"]["nvidia_driver"]["el-9"]["dkms"]],
+                "nvidia-modprobe": [f"3:{DRIVER_VERSION}-9.el9"],
+            },
+        )
+    pin = lockpins.pin_rpm_packages(
+        world.network(),
+        rpm_source("nvidia_driver", "el-9"),
+        keys_of(world, "nvidia-cuda-rhel9", "epel-9"),
+        driver=DRIVER_VERSION,
+    )
+    assert (
+        pin.versions["x86_64"]["nvidia-modprobe"]
+        == LOCK["packages"]["nvidia_driver"]["el-9"]["nvidia-modprobe"]
+    )
+    assert (
+        "nvidia-modprobe" not in pin.available["x86_64"]
+        or f"3:{DRIVER_VERSION}-9.el9" not in (pin.available["x86_64"]["nvidia-modprobe"])
+    )
+
+
+def test_an_index_that_fails_is_read_once_per_run() -> None:
+    world = World()
+    world.set_meta()
+    base = f"{checks.OPENSUSE}/distribution/leap/16.0/repo/oss"
+    world.files[f"{base}/repodata/repomd.xml.asc"] = b"not a signature"
+    asked: list[str] = []
+    download = world.download
+
+    def counting(url: str) -> bytes:
+        asked.append(url)
+        return download(url)
+
+    world.download = counting  # type: ignore[method-assign]
+    _, failed = run(world)
+    # Docker, Incus (a marked release) and the driver read it, for both architectures.
+    assert asked.count(f"{base}/repodata/repomd.xml.asc") == 1
+    assert {f.split(":")[0] for f in failed} >= {
+        "packages.docker.opensuse-leap-16.0",
+        "packages.incus.opensuse-leap-16.0",
+        "packages.nvidia_driver.opensuse-leap-16.0",
+    }
+
+
+def test_a_marked_release_whose_repository_does_not_check_out_is_a_failure() -> None:
+    world = World()
+    world.set_meta()
+    base = "https://download.nvidia.com/opensuse/leap/15.6"
+    world.files[f"{base}/repodata/repomd.xml"] += b"<!-- tampered -->"
+    text, failed = run(world)
+    assert [f.split(":")[0] for f in failed] == ["packages.nvidia_driver.opensuse-leap-15.6"]
+    assert "# opensuse-leap-15.6: NOT PINNED: " in text
+    assert "# opensuse-leap-15.6: STILL NOT PINNABLE" not in text
+
+
+def test_a_distribution_package_is_taken_from_the_distribution_only() -> None:
+    world = World()
+    newer = f"{DRIVER_VERSION}_k6.12.0_160000.99-160000.9.1"
+    world.files.update(
+        rpm_repo(
+            MORE_KEYS["nvidia-opensuse"],
+            "https://download.nvidia.com/opensuse/leap/16.0",
+            {
+                **{
+                    p: {arch: [v] for arch in lockpins.APT_ARCHES}
+                    for p, v in LOCK["packages"]["nvidia_driver"]["opensuse-leap-16.0"].items()
+                },
+                KMP: {arch: [newer] for arch in lockpins.APT_ARCHES},
+            },
+            "x86_64",
+        )
+    )
+    pin = lockpins.pin_rpm_packages(
+        world.network(),
+        rpm_source("nvidia_driver", "opensuse-leap-16.0"),
+        keys_of(world, "nvidia-opensuse", "opensuse"),
+        driver=DRIVER_VERSION,
+    )
+    # NVIDIA's repository's kmp is not openSUSE's signed one: not taken.
+    assert (
+        pin.versions["x86_64"][KMP] == LOCK["packages"]["nvidia_driver"]["opensuse-leap-16.0"][KMP]
+    )
+
+
+def test_a_fedora_repository_is_read_through_the_metalink() -> None:
+    world = World()
+    world.set_meta()
+    text, failed = run(world)
+    assert failed == []
+    assert blocks_of(text)["packages.incus"]["fedora-43"] == LOCK["packages"]["incus"]["fedora-43"]
+    metalink_url = checks.FEDORA_METALINK.format(repo="updates-released-f43", arch="aarch64")
+    assert (
+        "# repomd.xml of Fedora updates-released-f43 from"
+        f" https://mirror.example/updates-released-f43/aarch64, its sha256 stated by"
+        f" {metalink_url} over HTTPS (no signature); "
+    ) in text
+    # A repomd.xml the metalink does not state is refused.
+    repomd = "https://mirror.example/updates-released-f43/aarch64/repodata/repomd.xml"
+    world.files[repomd] += b"<!-- changed -->"
+    text, failed = run(world)
+    assert [f.split(":")[0] for f in failed] == ["packages.incus.fedora-43"]
+
+
+def test_a_release_the_lock_leaves_unverified_that_still_cannot_be_pinned_is_not_a_failure() -> (
+    None
+):
+    world = World()
+    world.set_meta()
+    text, failed = run(world)
+    assert failed == []
+    still = [line for line in text.splitlines() if ": STILL NOT PINNABLE" in line]
+    assert [line.split(":")[0] for line in still] == [
+        "# opensuse-leap-16.0",
+        "# opensuse-leap-15.6",
+    ]
+    assert "have no package incus" in still[0]
+    assert f"has no build of the driver {DRIVER_VERSION}" in still[1]
+    assert (
+        "# 2 release(s) the lock leaves as TODO(verify) still cannot be pinned;"
+        " see the STILL NOT PINNABLE lines"
+    ) in text
+    # Once the distribution has a build of the release, it is pinned like any other.
+    kmp = f"{DRIVER_VERSION}_k6.4.0_150600.23.90-150600.3.90.1"
+    world.files.update(
+        rpm_repo(
+            MORE_KEYS["suse"],
+            f"{checks.OPENSUSE}/update/leap/15.6/sle",
+            {
+                "docker": {
+                    a: [LOCK["packages"]["docker"]["opensuse-leap-15.6"]["docker"]]
+                    for a in lockpins.APT_ARCHES
+                },
+                "docker-buildx": {
+                    a: [LOCK["packages"]["docker"]["opensuse-leap-15.6"]["docker-buildx"]]
+                    for a in lockpins.APT_ARCHES
+                },
+                KMP: {a: [kmp] for a in lockpins.APT_ARCHES},
+                "kernel-default": {a: ["6.4.0-150600.23.90.1"] for a in lockpins.APT_ARCHES},
+            },
+            "x86_64",
+            symbols={
+                **{
+                    (KMP, a, kmp): ("requires", {"ksym(default:a)": "1"})
+                    for a in lockpins.APT_ARCHES
+                },
+                **{
+                    ("kernel-default", a, "6.4.0-150600.23.90.1"): (
+                        "provides",
+                        {"ksym(default:a)": "1"},
+                    )
+                    for a in lockpins.APT_ARCHES
+                },
+            },
+        )
+    )
+    text, failed = run(world)
+    assert failed == []
+    assert blocks_of(text)["packages.nvidia_driver"]["opensuse-leap-15.6"][KMP] == kmp
+    # And so is the oldest kernel its kmp loads into.
+    assert blocks_of(text)["nvidia_driver_kernels.releases"]["opensuse-leap-15.6"] == {
+        "kernel-default": dict.fromkeys(lockpins.APT_ARCHES, "6.4.0-150600.23.90.1")
+    }
+
+
+def test_a_key_that_cannot_be_pinned_fails_the_releases_that_need_it() -> None:
+    world = World()
+    world.set_meta()
+    del world.files[lockpins.KEY_URLS["nvidia-cuda-rhel9"][0]]
+    # EPEL is read through the metalink: its key signs only the packages, which dnf checks.
+    del world.files[lockpins.KEY_URLS["epel-10"][0]]
+    text, failed = run(world)
+    assert [f.split(":")[0] for f in failed] == [
+        "repository_keys.keys.epel-10",
+        "repository_keys.keys.nvidia-cuda-rhel9",
+        "packages.nvidia_driver.el-9",
+    ]
+    assert failed[-1] == "packages.nvidia_driver.el-9: the key nvidia-cuda-rhel9 is not pinned"
+    assert (
+        blocks_of(text)["packages.nvidia_driver"]["el-10"]
+        == LOCK["packages"]["nvidia_driver"]["el-10"]
+    )
 
 
 # --- the DCGM exporter, the base images, GitHub's keys ----------------------------------------
@@ -971,6 +1452,10 @@ def test_the_run_prints_every_section_in_the_lock_format() -> None:
     }
     assert set(blocks["github_ssh_host_keys.keys"]) == set(lockpins.SSH_KEY_TYPES)
     assert blocks["nvidia_driver_gpus.releases"][DRIVER_VERSION]["open_module"] == ["1E04", "2786"]
+    # The oldest kernel build from which on every build provides the pinned kmp's symbols.
+    assert blocks["nvidia_driver_kernels.releases"] == {
+        "opensuse-leap-16.0": {"kernel-default": LEAP160_FLOORS}
+    }
     assert text.startswith("# make lock-pins 2026-10-17T12:00:00Z")
 
 
@@ -1069,7 +1554,7 @@ def test_docker_the_toolkit_and_the_driver_are_pinned_from_their_signed_indexes(
         assert f"{base}/Packages.gz sha256 " in text
     # The driver: the newest version in Ubuntu's restricted pocket, -updates first.
     driver = blocks["packages.nvidia_driver"]
-    assert set(driver) == set(UBUNTU_CODENAMES)
+    assert set(driver) == {*UBUNTU_CODENAMES, "el-9", "el-10", "opensuse-leap-16.0"}
     for release, pinned in DRIVER.items():
         assert driver[release] == pinned
     assert "resolute-security restricted: InRelease signed by the Ubuntu archive keyring" in text
@@ -1187,8 +1672,15 @@ def test_the_driver_is_the_newest_over_its_three_suites() -> None:
         text, failed = run(world)
         driver = blocks_of(text)["packages.nvidia_driver"]["ubuntu-26.04"]
         assert driver == {"nvidia-driver-580-open": "580.999-0"}, suite
-        # Still listed: the lock's version is not gone.
-        assert failed == [], suite
+        # Still listed: the lock's version is not gone. The rpm releases take the Ubuntu
+        # pins' release, and the Ubuntu releases no longer agree on one.
+        assert failed == [
+            f"packages.nvidia_driver.{release}: the rpm releases take the upstream release of"
+            f" the Ubuntu pins, and those pinned ['{DRIVER_VERSION}', '580.999']"
+            # Leap 15.6 too, though the lock leaves it unverified: this is no
+            # missing build but pins that disagree.
+            for release in ("el-9", "el-10", "opensuse-leap-15.6", "opensuse-leap-16.0")
+        ], suite
         assert pinned != "580.999-0"
 
 
@@ -1427,3 +1919,88 @@ def test_a_release_file_naming_a_field_twice_is_not_pinned() -> None:
         f"packages.incus.ubuntu-24.04: {base}/InRelease: a paragraph names the field"
         " 'valid-until' twice"
     ]
+
+
+# --- the oldest kernel of a kmp -----------------------------------------------------------------
+
+
+def test_the_oldest_kernel_is_read_from_the_releases_signed_repositories() -> None:
+    world = World()
+    key_of = keys_of(world, "opensuse", "suse", "opensuse-backports", "nvidia-opensuse")
+    cache: lockpins.PrimaryCache = {}
+    symbols = checks.kernel_symbol_query(SOURCES)
+    assert symbols == rpmindex.SymbolQuery(
+        frozenset({"nvidia-open-driver-G06-signed-kmp-default"}), frozenset({"kernel-default"})
+    )
+    source = rpm_source("nvidia_driver", "opensuse-leap-16.0")
+    pin = lockpins.pin_rpm_packages(
+        world.network(), source, key_of, driver=DRIVER_VERSION, cache=cache, symbols=symbols
+    )
+    floor = lockpins.pin_kernel_floor(
+        world.network(), pin, sources=SOURCES, key_of=key_of, cache=cache, symbols=symbols
+    )
+    assert floor == ("kernel-default", LEAP160_FLOORS)
+    # A source without kernel_symbols, and a kmp no kernel build serves.
+    el = lockpins.PackagePin("nvidia_driver", "el-9", {}, "x", [], {})
+    with pytest.raises(lockpins.PinError, match="el-9 names no kernel_symbols"):
+        lockpins.pin_kernel_floor(
+            world.network(), el, sources=SOURCES, key_of=key_of, cache=cache, symbols=symbols
+        )
+    kmp = "nvidia-open-driver-G06-signed-kmp-default"
+    other = lockpins.PackagePin(
+        "nvidia_driver",
+        "opensuse-leap-16.0",
+        {arch: {kmp: "580.1.1_k6.12.0_160000.5-160000.1.1"} for arch in lockpins.APT_ARCHES},
+        "x",
+        [],
+        {},
+    )
+    with pytest.raises(lockpins.PinError, match="requires no kernel symbol"):
+        lockpins.pin_kernel_floor(
+            world.network(), other, sources=SOURCES, key_of=key_of, cache=cache, symbols=symbols
+        )
+
+
+def test_a_kmp_no_kernel_build_loads_fails_the_run() -> None:
+    world = World()
+    world.set_meta()
+    base = f"{checks.OPENSUSE}/distribution/leap/16.0/repo/oss"
+    pins = LOCK["packages"]
+    kmp = "nvidia-open-driver-G06-signed-kmp-default"
+    driver160 = pins["nvidia_driver"]["opensuse-leap-16.0"]
+
+    def each_arch(version: str) -> dict[str, list[str]]:
+        return {arch: [version] for arch in lockpins.APT_ARCHES}
+
+    listed = {
+        **{p: each_arch(v) for p, v in pins["docker"]["opensuse-leap-16.0"].items()},
+        kmp: each_arch(driver160[kmp]),
+        "kernel-default": each_arch("6.12.0-160000.1.1"),
+    }
+    needs = ("requires", {"ksym(default:a)": "0000000a"})
+    symbols = {(kmp, arch, driver160[kmp]): needs for arch in lockpins.APT_ARCHES}
+    world.files.update(rpm_repo(MORE_KEYS["opensuse"], base, listed, "x86_64", symbols=symbols))
+    text, failed = run(world)
+    assert [f for f in failed if "kernel" in f] == [
+        "nvidia_driver_kernels.releases.opensuse-leap-16.0: the newest kernel-default build"
+        " (x86_64) of opensuse-leap-16.0 does not provide every kernel symbol"
+        f" {kmp} {driver160[kmp]} requires"
+    ]
+    assert "# opensuse-leap-16.0: NOT PINNED: the newest kernel-default build" in text
+
+
+def test_no_oldest_kernel_without_the_kmp_pin_says_why() -> None:
+    world = World()
+    world.set_meta()
+    base = f"{checks.OPENSUSE}/distribution/leap/16.0/repo/oss"
+    docker = LOCK["packages"]["docker"]["opensuse-leap-16.0"]
+    listed = {p: {arch: [v] for arch in lockpins.APT_ARCHES} for p, v in docker.items()}
+    # Leap 16.0's index has no kmp: its driver pin fails, so no floor is computed.
+    world.files.update(rpm_repo(MORE_KEYS["opensuse"], base, listed, "x86_64"))
+    text, failed = run(world)
+    assert [f.split(":")[0] for f in failed] == ["packages.nvidia_driver.opensuse-leap-16.0"]
+    assert blocks_of(text)["nvidia_driver_kernels.releases"] is None
+    assert (
+        "# --- nvidia_driver_kernels.releases\n# none: no release whose driver source names"
+        " kernel_symbols got its driver pins in this run\n"
+    ) in text

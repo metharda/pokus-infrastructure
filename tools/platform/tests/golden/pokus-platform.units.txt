@@ -65,7 +65,7 @@ TemporaryFileSystem=/srv/pinka:ro /etc/pinka:ro /var/lib/pinka:ro /run/pinka:ro
 BindReadOnlyPaths=/srv/pinka/platforms/potka/releases/potka-v1/packages/potka-agent /srv/pinka/platforms/potka/releases/potka-v1/.agent-venvs/agent /run/pinka/platform/orch/agent-session.sock /run/pinka/platform/gw/agent.sock /run/pinka/platform/exec/agent.sock -/run/pinka/otlp/agent.sock
 BindPaths=/run/pinka/platform-runtime/agent
 ReadWritePaths=/run/pinka/platform-runtime/agent
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/run/pinka/postgres -/run/pinka/postgres-reader -/etc/pinka/incus -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/run/pinka/postgres -/run/pinka/postgres-reader -/etc/pinka/incus -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -121,7 +121,7 @@ RuntimeDirectory=pinka/platform-runtime/eval
 RuntimeDirectoryMode=0700
 ReadWritePaths=/srv/pinka/platforms/potka/state/eval/reports
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/incus -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/incus -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -214,7 +214,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=pinka/platform-runtime/exec
 RuntimeDirectoryMode=0700
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -308,7 +308,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=pinka/platform-runtime/gw
 RuntimeDirectoryMode=0700
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/incus -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/incus -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -382,7 +382,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=pinka/platform-runtime/inject
 RuntimeDirectoryMode=0700
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -496,7 +496,7 @@ RuntimeDirectory=pinka/platform-runtime/orch
 RuntimeDirectoryMode=0700
 ReadWritePaths=/srv/pinka/platforms/potka/state/orch/artifacts
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
 
 [Install]
 WantedBy=pinka-platform.target
@@ -551,7 +551,7 @@ TasksMax=512
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ReadWritePaths=/srv/pinka/platforms/potka/state/orch/artifacts
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
 
 [Install]
 WantedBy=pinka-platform.target
@@ -625,7 +625,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=pinka/platform-runtime/verify
 RuntimeDirectoryMode=0700
 ReadOnlyPaths=/srv/pinka/platforms/potka/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target

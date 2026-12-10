@@ -16,9 +16,9 @@ from typing import Any
 import pytest
 import yaml
 from retry_testlib import quick
-from rpm_testlib import rpm_repo, verify_detached
+from rpm_testlib import metalink, rpm_repo, verify_detached
 
-from pinka_lockcheck import aptindex, checks, cli, net, openpgp
+from pinka_lockcheck import aptindex, checks, cli, net, openpgp, rpmindex
 
 ROOT = Path(__file__).resolve().parents[3]
 ZABBLY_URI = "https://pkgs.zabbly.example/incus/lts-6.0"
@@ -1275,19 +1275,428 @@ def test_an_rpm_release_falls_back_to_the_component_s_default_entry() -> None:
     assert run_rpm(doc({"tailscale": {"el-10": {"tailscale": "1-1"}}}), repo) == []
 
 
-def test_an_rpm_release_of_a_distribution_component_or_an_apt_repository_is_an_error() -> None:
+def test_a_source_the_check_does_not_read_or_an_apt_repository_is_an_error() -> None:
     lock = doc(
         {
-            "incus": {"fedora-44": {"incus": "6.0.7-1.fc44"}},
+            # The RHEL-compatible releases' own repositories are not read.
+            "incus": {"el-9": {"incus": "6.0.7-1.el9"}},
+            "nvidia_driver": {"el-9": {"nvidia-driver": "580-1"}},
             "tailscale": {"fedora-43": {"tailscale": "1-1"}},
         }
     )
-    assert run_rpm(lock, network()) == [
-        "error: packages.incus.fedora-44: cannot check the pin: no package index is known for"
-        " source 'distro' on fedora-44 (ansible/component-sources.yml)",
+    sources = {
+        **SOURCES,
+        "components": {
+            **SOURCES["components"],
+            "nvidia_driver": {"default": {"source": "community", "packages": ["nvidia-driver"]}},
+        },
+    }
+    assert [
+        str(f)
+        for f in checks.package_findings(
+            lock, sources, CODENAMES, fetch=network().fetch, policy=quick()
+        )
+    ] == [
+        "error: packages.incus.el-9: cannot check the pin: no package index is known for the"
+        " distribution's repositories of el-9",
+        "error: packages.nvidia_driver.el-9: cannot check the pin: no package index is known for"
+        " source 'community' on el-9 (ansible/component-sources.yml)",
         "error: packages.tailscale.fedora-43: cannot check the pin: repository ts-deb is not an"
         " rpm repository",
     ]
+
+
+# --- rpm releases: the distribution's repositories, metalinks, a vendor beside the distribution --
+
+OPENSUSE_KEY = public_key_packet(b"opensuse")
+SUSE_KEY = public_key_packet(b"suse")
+BACKPORTS_KEY = public_key_packet(b"opensuse backports")
+CUDA9_KEY = public_key_packet(b"cuda rhel9")
+EPEL9_KEY = public_key_packet(b"epel 9")
+NV_SUSE_KEY = public_key_packet(b"nvidia opensuse")
+MORE_KEYS = {
+    "opensuse": OPENSUSE_KEY,
+    "suse": SUSE_KEY,
+    "opensuse-backports": BACKPORTS_KEY,
+    "cuda-9": CUDA9_KEY,
+    "epel-9": EPEL9_KEY,
+    "nv-suse": NV_SUSE_KEY,
+}
+LEAP156 = {
+    "sle": f"{checks.OPENSUSE}/update/leap/15.6/sle",
+    "backports": f"{checks.OPENSUSE}/update/leap/15.6/backports",
+    "update": f"{checks.OPENSUSE}/update/leap/15.6/oss",
+    "oss": f"{checks.OPENSUSE}/distribution/leap/15.6/repo/oss",
+}
+LEAP160 = f"{checks.OPENSUSE}/distribution/leap/16.0/repo/oss"
+CUDA = "https://cuda.example/rhel{major}/{cuda_arch}"
+EPEL_METALINK = checks.METALINK_SERVICE + "repo=epel-{major}&arch=$basearch"
+NV_SUSE = "https://nv.example/opensuse/{opensuse_release}"
+MORE_SOURCES: dict[str, Any] = {
+    "repositories": {
+        **SOURCES["repositories"],
+        "cuda": {"type": "rpm", "key": "cuda-{major}", "baseurl": CUDA},
+        "epel": {"type": "rpm", "key": "epel-{major}", "metalink": EPEL_METALINK},
+        "nv-suse": {"type": "rpm", "key": "nv-suse", "baseurl": NV_SUSE},
+    },
+    "components": {
+        **SOURCES["components"],
+        "docker": {"default": {"source": "distro", "packages": ["docker", "docker-compose"]}},
+        "nvidia_driver": {
+            "default": {"source": "distro", "packages": []},
+            "rhel_like": {
+                "source": "vendor_repo",
+                "repo": "cuda",
+                "extra_repos": ["epel"],
+                "packages": ["kmod-nvidia-open-dkms", "dkms"],
+            },
+            "opensuse": {
+                "source": "vendor_repo",
+                "repo": "nv-suse",
+                "packages": ["kmp", "nvidia-compute-G06"],
+                "distro_packages": ["kmp"],
+            },
+        },
+    },
+}
+
+
+def more_doc(packages_section: Mapping[str, Any]) -> dict[str, Any]:
+    lock = doc(packages_section)
+    for name, key in MORE_KEYS.items():
+        lock["repository_keys"]["keys"][name] = {
+            "urls": [f"https://key.example/{name}.gpg"],
+            "fingerprint": fp(key),
+        }
+    return lock
+
+
+def more_network() -> Repo:
+    repo = network()
+    for name, key in MORE_KEYS.items():
+        repo.files[f"https://key.example/{name}.gpg"] = key
+    return repo
+
+
+def run_more(lock: Mapping[str, Any], repo: Repo) -> list[str]:
+    return [
+        str(f)
+        for f in checks.package_findings(
+            lock,
+            MORE_SOURCES,
+            CODENAMES,
+            fetch=repo.fetch,
+            verify=repo.verify,
+            read_file=lambda path: UBUNTU,
+            policy=quick(),
+            verify_detached=verify_detached,
+        )
+    ]
+
+
+def both(*versions: str) -> dict[str, list[str]]:
+    """A package of one multi-architecture repository: its builds for both architectures."""
+    return {"x86_64": list(versions), "aarch64": list(versions)}
+
+
+def leap156(repo: Repo, *, sle_key: bytes = SUSE_KEY) -> None:
+    repo.files.update(rpm_repo(sle_key, LEAP156["sle"], {"docker": both("28.5.1_ce-1")}, "x"))
+    repo.files.update(rpm_repo(BACKPORTS_KEY, LEAP156["backports"], {"incus": both("6.8-5")}, "x"))
+    repo.files.update(rpm_repo(OPENSUSE_KEY, LEAP156["update"], {"other": both("1-1")}, "x"))
+    repo.files.update(
+        rpm_repo(
+            OPENSUSE_KEY,
+            LEAP156["oss"],
+            {"docker": both("24.0.7_ce-1"), "docker-compose": both("2.22.0-1")},
+            "x",
+        )
+    )
+
+
+def test_a_leap_distribution_pin_is_found_in_its_default_repositories_each_read_once() -> None:
+    repo = more_network()
+    leap156(repo)
+    lock = more_doc(
+        {"docker": {"opensuse-leap-15.6": {"docker": "28.5.1_ce-1", "docker-compose": "2.22.0-1"}}}
+    )
+    assert run_more(lock, repo) == []
+    # One repository serves every architecture: each index is read once, each
+    # repomd.xml checked with the key that signs it.
+    for base in LEAP156.values():
+        assert repo.fetched.count(primary(repo, base)) == 1
+        assert repo.fetched.count(f"{base}/repodata/repomd.xml.asc") == 1
+    assert repo.fetched.count("https://key.example/suse.gpg") == 1
+
+
+def test_a_leap_distribution_pin_in_none_of_its_repositories_names_each_index_read() -> None:
+    repo = more_network()
+    leap156(repo)
+    (x86, arm) = run_more(more_doc({"docker": {"opensuse-leap-15.6": {"docker": "29-1"}}}), repo)
+    read = ", ".join(primary(repo, base) for base in LEAP156.values())
+    assert x86 == (
+        f"error: packages.docker.opensuse-leap-15.6: docker 29-1 is in none of {read},"
+        " so zypper cannot install it; renew the pin (docs/how-to/update-versions.md)"
+    )
+    assert arm.startswith("error: packages.docker.opensuse-leap-15.6: docker (aarch64) 29-1 ")
+
+
+def test_a_leap_repository_signed_with_another_key_than_the_lock_s_cannot_be_checked() -> None:
+    repo = more_network()
+    leap156(repo, sle_key=OPENSUSE_KEY)
+    found = run_more(more_doc({"docker": {"opensuse-leap-15.6": {"docker": "28.5.1_ce-1"}}}), repo)
+    assert found == [
+        "error: packages.docker.opensuse-leap-15.6: cannot check the pin:"
+        f" {LEAP156['sle']}/repodata/repomd.xml: the signature does not verify with the key: BAD"
+    ]
+
+
+def fedora_repo(repo: Repo, name: str, arch: str, versions: list[str], mirrors: int = 2) -> str:
+    """A Fedora repository on ``mirrors`` mirrors with its metalink; the first mirror is stale."""
+    bases = [f"https://mirror{i}.example/{name}/{arch}" for i in range(mirrors)]
+    for base in bases:
+        repo.files.update(rpm_repo(b"unsigned", base, {"incus": versions}, arch, signed=False))
+    current = repo.files[f"{bases[-1]}/repodata/repomd.xml"]
+    repo.files[f"{bases[0]}/repodata/repomd.xml"] = b"<repomd>an older copy</repomd>"
+    url = checks.FEDORA_METALINK.format(repo=name, arch=arch)
+    repo.files[url] = metalink([current], [f"{b}/repodata/repomd.xml" for b in bases])
+    return bases[-1]
+
+
+def test_a_fedora_distribution_pin_is_read_through_the_metalink_updates_first() -> None:
+    repo = more_network()
+    for arch in ("x86_64", "aarch64"):
+        fedora_repo(repo, "updates-released-f44", arch, ["6.23-3.fc44"])
+        fedora_repo(repo, "fedora-44", arch, ["6.19.1-2.fc44"])
+    assert run_more(more_doc({"incus": {"fedora-44": {"incus": "6.23-3.fc44"}}}), repo) == []
+    # Found in the updates: the release repository is not read.
+    assert not any("fedora-44&" in u for u in repo.fetched)
+    assert run_more(more_doc({"incus": {"fedora-44": {"incus": "6.19.1-2.fc44"}}}), repo) == []
+
+
+def test_a_fedora_repository_no_mirror_of_which_the_metalink_states_cannot_be_checked() -> None:
+    repo = more_network()
+    for arch in ("x86_64", "aarch64"):
+        base = fedora_repo(repo, "updates-released-f44", arch, ["6.23-3.fc44"])
+        repo.files[f"{base}/repodata/repomd.xml"] = b"<repomd>tampered</repomd>"
+    found = run_more(more_doc({"incus": {"fedora-44": {"incus": "6.23-3.fc44"}}}), repo)
+    # Each architecture's metalink fails on its own: one finding each.
+    assert [f.split(" (https://mirror", 1)[0] for f in found] == [
+        "error: packages.incus.fedora-44: cannot check the pin (x86_64): "
+        f"{checks.FEDORA_METALINK.format(repo='updates-released-f44', arch='x86_64')}:"
+        " no mirror tried serves a repomd.xml the metalink states",
+        "error: packages.incus.fedora-44: cannot check the pin (aarch64): "
+        f"{checks.FEDORA_METALINK.format(repo='updates-released-f44', arch='aarch64')}:"
+        " no mirror tried serves a repomd.xml the metalink states",
+    ]
+
+
+def test_a_vendor_repository_per_major_release_and_a_metalink_one_beside_it() -> None:
+    repo = more_network()
+    for arch, cuda_arch in (("x86_64", "x86_64"), ("aarch64", "sbsa")):
+        repo.files.update(
+            rpm_repo(
+                CUDA9_KEY,
+                CUDA.format(major=9, cuda_arch=cuda_arch),
+                {"kmod-nvidia-open-dkms": ["3:580.196.07-1.el9"]},
+                arch,
+            )
+        )
+        bases = [f"https://epel.example/9/{arch}"]
+        repo.files.update(rpm_repo(b"unsigned", bases[0], {"dkms": ["3.4.4-1.el9"]}, arch))
+        repo.files[EPEL_METALINK.format(major=9).replace("$basearch", arch)] = metalink(
+            [repo.files[f"{bases[0]}/repodata/repomd.xml"]], [f"{bases[0]}/repodata/repomd.xml"]
+        )
+    pin = {"kmod-nvidia-open-dkms": "3:580.196.07-1.el9", "dkms": "3.4.4-1.el9"}
+    assert run_more(more_doc({"nvidia_driver": {"el-9": pin}}), repo) == []
+    # aarch64 is NVIDIA's sbsa, the key the one of the release's major version.
+    assert f"{CUDA.format(major=9, cuda_arch='sbsa')}/repodata/repomd.xml.asc" in repo.fetched
+    assert "https://key.example/cuda-9.gpg" in repo.fetched
+
+
+def nv_suse(repo: Repo) -> None:
+    repo.files.update(
+        rpm_repo(
+            NV_SUSE_KEY,
+            NV_SUSE.format(opensuse_release="leap/16.0"),
+            {"nvidia-compute-G06": both("580.196.07-1")},
+            "x",
+        )
+    )
+    repo.files.update(rpm_repo(OPENSUSE_KEY, LEAP160, {"kmp": both("580.196.07_k6.12-1")}, "x"))
+
+
+def test_a_vendor_component_with_distribution_packages_reads_the_distribution_after_it() -> None:
+    repo = more_network()
+    nv_suse(repo)
+    pin = {"kmp": "580.196.07_k6.12-1", "nvidia-compute-G06": "580.196.07-1"}
+    assert run_more(more_doc({"nvidia_driver": {"opensuse-leap-16.0": pin}}), repo) == []
+    assert primary(repo, LEAP160) in repo.fetched
+
+
+def test_a_vendor_component_without_distribution_packages_reads_only_its_repositories() -> None:
+    repo = more_network()
+    nv_suse(repo)
+    sources = MORE_SOURCES["components"]["nvidia_driver"]["opensuse"]
+    del sources["distro_packages"]
+    try:
+        found = run_more(
+            more_doc({"nvidia_driver": {"opensuse-leap-16.0": {"kmp": "580.196.07_k6.12-1"}}}),
+            repo,
+        )
+    finally:
+        sources["distro_packages"] = ["kmp"]
+    assert len(found) == 2
+    assert all(" is not in https://nv.example/opensuse/leap/16.0/" in f for f in found), found
+    assert not any(LEAP160 in u for u in repo.fetched)
+
+
+KMP_SOURCES: dict[str, Any] = {
+    **MORE_SOURCES,
+    "components": {
+        **MORE_SOURCES["components"],
+        "nvidia_driver": {
+            **MORE_SOURCES["components"]["nvidia_driver"],
+            "opensuse": {
+                **MORE_SOURCES["components"]["nvidia_driver"]["opensuse"],
+                "kernel_symbols": {"module": "kmp", "kernel": "kernel-default"},
+            },
+        },
+    },
+}
+KMP_PIN = {"kmp": "580.196.07_k6.12-1", "nvidia-compute-G06": "580.196.07-1"}
+
+
+def kmp_world(repo: Repo) -> None:
+    """Leap 16.0's kmp requires two symbols; kernel 6.12-1.1 lacks one, 6.12-5.1 on has both."""
+    nv_suse(repo)
+    needs = {"ksym(default:a)": "0000000a", "ksym(default:b)": "0000000b"}
+    symbols: dict[Any, Any] = {}
+    for arch in ("x86_64", "aarch64"):
+        symbols[("kmp", arch, KMP_PIN["kmp"])] = ("requires", needs)
+        symbols[("kernel-default", arch, "6.12-1.1")] = (
+            "provides",
+            {"ksym(default:a)": "0000000a"},
+        )
+        symbols[("kernel-default", arch, "6.12-5.1")] = ("provides", needs)
+        symbols[("kernel-default", arch, "6.12-9.1")] = ("provides", needs)
+    listed = {
+        "kmp": both(KMP_PIN["kmp"]),
+        "kernel-default": both("6.12-1.1", "6.12-5.1", "6.12-9.1"),
+    }
+    for url in [u for u in repo.files if u.startswith(f"{LEAP160}/repodata/")]:
+        del repo.files[url]
+    repo.files.update(rpm_repo(OPENSUSE_KEY, LEAP160, listed, "x", symbols=symbols))
+
+
+def kmp_lock(floors: Mapping[str, str]) -> dict[str, Any]:
+    lock = more_doc({"nvidia_driver": {"opensuse-leap-16.0": KMP_PIN}})
+    lock[checks.KERNEL_FLOORS] = {
+        "verified_on": "2026-12-10",
+        "source": "test",
+        "releases": {"opensuse-leap-16.0": {"kernel-default": dict(floors)}},
+    }
+    return lock
+
+
+def run_kmp(lock: Mapping[str, Any], repo: Repo) -> list[str]:
+    return [
+        str(f)
+        for f in checks.package_findings(
+            lock,
+            KMP_SOURCES,
+            CODENAMES,
+            fetch=repo.fetch,
+            verify=repo.verify,
+            read_file=lambda path: UBUNTU,
+            policy=quick(),
+            verify_detached=verify_detached,
+        )
+    ]
+
+
+def test_the_oldest_kernel_of_a_kmp_is_recomputed_from_the_signed_index() -> None:
+    repo = more_network()
+    kmp_world(repo)
+    assert run_kmp(kmp_lock({"x86_64": "6.12-5.1", "aarch64": "6.12-5.1"}), repo) == []
+    # The index, which serves both architectures, is read once.
+    assert repo.fetched.count(primary(repo, LEAP160)) == 1
+    found = run_kmp(kmp_lock({"x86_64": "6.12-9.1", "aarch64": "6.12-1.1"}), repo)
+    assert found == [
+        "error: nvidia_driver_kernels.releases.opensuse-leap-16.0.kernel-default.x86_64: the lock"
+        " names 6.12-9.1; the oldest kernel-default build from which on every build"
+        " provides every kernel symbol kmp 580.196.07_k6.12-1 requires is 6.12-5.1",
+        "error: nvidia_driver_kernels.releases.opensuse-leap-16.0.kernel-default.aarch64: the lock"
+        " names 6.12-1.1; the oldest kernel-default build from which on every build"
+        " provides every kernel symbol kmp 580.196.07_k6.12-1 requires is 6.12-5.1",
+    ]
+
+
+def test_an_oldest_kernel_whose_index_cannot_be_read_cannot_be_checked() -> None:
+    repo = more_network()
+    kmp_world(repo)
+    gone = primary(repo, LEAP160)
+    del repo.files[gone]
+    found = run_kmp(kmp_lock({"x86_64": "6.12-5.1", "aarch64": "6.12-5.1"}), repo)
+    kernel = [f for f in found if "nvidia_driver_kernels" in f]
+    assert len(kernel) == 2
+    assert all(": cannot check the oldest kernel: " in f for f in kernel), kernel
+    # The kmp pin and both floors share the index: it was asked for once.
+    assert repo.fetched.count(gone) == 1
+
+
+def test_the_lock_names_an_oldest_kernel_exactly_where_a_kmp_pin_needs_it() -> None:
+    floors = {"x86_64": "6.12-5.1", "aarch64": "6.12-5.1"}
+    assert checks.kernel_floor_coverage_findings(kmp_lock(floors), KMP_SOURCES) == []
+    missing = kmp_lock(floors)
+    del missing[checks.KERNEL_FLOORS]["releases"]["opensuse-leap-16.0"]
+    extra = kmp_lock(floors)
+    extra[checks.KERNEL_FLOORS]["releases"]["opensuse-leap-15.6"] = {"kernel-default": floors}
+    one_arch = kmp_lock({"x86_64": "6.12-5.1"})
+    other_kernel = kmp_lock(floors)
+    other_kernel[checks.KERNEL_FLOORS]["releases"]["opensuse-leap-16.0"] = {"kernel-64kb": floors}
+    marked = kmp_lock(floors)
+    marked["packages"]["nvidia_driver"]["opensuse-leap-16.0"] = "TODO(verify)"
+    where = "nvidia_driver_kernels.releases.opensuse-leap-1"
+    assert [str(f) for f in checks.kernel_floor_coverage_findings(missing, KMP_SOURCES)] == [
+        f"error: {where}6.0: missing: the oldest kernel-default build from which on every build"
+        " provides every kernel symbol the pinned module requires, for x86_64 and aarch64"
+        " (make lock-pins)"
+    ]
+    assert [str(f) for f in checks.kernel_floor_coverage_findings(extra, KMP_SOURCES)] == [
+        f"error: {where}5.6: no verified NVIDIA driver pin of this release comes from a source"
+        " with kernel_symbols (ansible/component-sources.yml); remove it"
+    ]
+    for lock in (one_arch, other_kernel):
+        (finding,) = checks.kernel_floor_coverage_findings(lock, KMP_SOURCES)
+        assert str(finding).startswith(f"error: {where}6.0: must name kernel-default with a")
+    # A release the lock leaves unverified needs none; a source without
+    # kernel_symbols none either.
+    assert [str(f) for f in checks.kernel_floor_coverage_findings(marked, KMP_SOURCES)] == [
+        f"error: {where}6.0: no verified NVIDIA driver pin of this release comes from a source"
+        " with kernel_symbols (ansible/component-sources.yml); remove it"
+    ]
+    assert len(checks.kernel_floor_coverage_findings(kmp_lock(floors), MORE_SOURCES)) == 1
+
+
+def test_an_oldest_kernel_section_of_another_shape_is_missing_not_a_crash(tmp_path: Path) -> None:
+    floors = {"x86_64": "6.12-5.1", "aarch64": "6.12-5.1"}
+    listed_pins = kmp_lock(floors)
+    listed_pins["packages"]["nvidia_driver"] = ["a list"]
+    assert checks.kernel_floor_coverage_findings(listed_pins, KMP_SOURCES)[0].where.endswith("16.0")
+    for shape in (["a list"], {"releases": "text"}, None):
+        lock = kmp_lock(floors)
+        lock[checks.KERNEL_FLOORS] = shape
+        (finding,) = checks.kernel_floor_coverage_findings(lock, KMP_SOURCES)
+        assert "opensuse-leap-16.0: missing: " in str(finding)
+        # Online, nothing to recompute; the coverage finding names it.
+        repo = more_network()
+        kmp_world(repo)
+        assert run_kmp(lock, repo) == []
+    # The CLI blames the sources file only for what fails in it.
+    (finding,) = cli._kernel_floor_coverage(kmp_lock(floors), tmp_path)
+    assert str(finding).startswith(
+        "error: nvidia_driver_kernels: cannot read ansible/component-sources.yml: FileNotFoundError"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1332,8 +1741,14 @@ def test_every_verified_package_pin_of_the_lock_has_an_index_to_check() -> None:
         and isinstance(pin, dict)
         and any(checks.MARKER_RE.search(str(v)) is None for v in pin.values())
     }
+    floors = {
+        f"{checks.KERNEL_FLOORS}.releases.{release}.{kernel}.{arch}"
+        for release, kernels in lock[checks.KERNEL_FLOORS]["releases"].items()
+        for kernel, by_arch in kernels.items()
+        for arch in by_arch
+    }
     # Every one of them reaches a download: none is left without an index.
-    assert {f.where for f in found} == pins
+    assert {f.where for f in found} == pins | floors
     assert all(": offline" in f.message for f in found), [str(f) for f in found]
     assert {
         "packages.incus.ubuntu-24.04",
@@ -1342,6 +1757,7 @@ def test_every_verified_package_pin_of_the_lock_has_an_index_to_check() -> None:
         "packages.nvidia_container_toolkit.opensuse-leap-16.0",
         "packages.tailscale.el-10",
     } <= pins
+    assert f"{checks.KERNEL_FLOORS}.releases.opensuse-leap-16.0.kernel-default.x86_64" in floors
 
 
 def test_the_lock_check_runs_the_package_check_with_the_tree_s_sources(
@@ -1777,3 +2193,13 @@ def test_a_field_name_with_spaces_before_its_colon_counts() -> None:
     )
     (found,) = run(doc({"incus": {"ubuntu-24.04": {"incus": "1"}}}), repo, now=lambda: NOW)
     assert "Valid-Until Thu, 01 Jan 2026 00:00:00 UTC has passed" in found
+
+
+def test_a_metalink_is_read_only_from_fedoras_service() -> None:
+    repo = {"type": "rpm", "key": "k", "metalink": "https://mirrors.example/metalink?repo=x"}
+    with pytest.raises(rpmindex.RpmIndexError, match="a metalink is read only from"):
+        checks.vendor_rpm_repository("odd", repo, "el-9", "x86_64")
+    fedora = {**repo, "metalink": checks.METALINK_SERVICE + "repo=epel-{major}&arch=$basearch"}
+    assert checks.vendor_rpm_repository("epel", fedora, "el-9", "aarch64").metalink == (
+        checks.METALINK_SERVICE + "repo=epel-9&arch=aarch64"
+    )

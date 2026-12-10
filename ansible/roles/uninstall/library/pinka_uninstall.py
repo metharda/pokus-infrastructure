@@ -366,6 +366,13 @@ NAMES: dict[str, Any] = {
     ],
     "account_home_prefix": "/var/lib/pinka/",
     "component_groups": {"docker": ["docker"], "incus": ["incus", "incus-admin"]},
+    # Accounts (each with its group of the same name) that a package creates
+    # and its removal leaves: nvidia-persistenced's (the RHEL-compatible
+    # releases' %pre). Removed with the component when the install record
+    # names the package as pinka's; otherwise named in the report.
+    "package_accounts": {
+        "nvidia-persistenced": {"package": "nvidia-persistenced", "component": "nvidia"}
+    },
     "restored_memberships": ["docker", "incus-admin"],
     "mok_keys": ["/var/lib/shim-signed/mok/MOK.der", "/var/lib/dkms/mok.pub"],
     "dropins": [
@@ -1775,6 +1782,10 @@ def accounts_to_go(ctx: Context) -> dict[str, str]:
     if ctx.usable:
         for name in ctx.added.get("accounts") or []:
             accounts.setdefault(name, "pinka created it")
+        for name, package in package_accounts_to_go(ctx).items():
+            accounts.setdefault(
+                name, f"its package {package} created it; pinka installed the package"
+            )
     else:
         for name in ctx.names["infra_accounts"]:
             home = (ctx.passwd.get(name) or ["", "", "", "", ""])[4]
@@ -1783,6 +1794,22 @@ def accounts_to_go(ctx: Context) -> dict[str, str]:
     for entry in kept_entries(ctx, "accounts"):
         accounts.setdefault(entry["name"], KEPT_EARLIER)
     return accounts
+
+
+def package_accounts_to_go(ctx: Context) -> dict[str, str]:
+    """The accounts a package created that go with it: the record names the package as pinka's.
+
+    Returns:
+        Each account with the package that created it; none without a usable record.
+    """
+    if not ctx.usable:
+        return {}
+    added = set(ctx.added.get("packages") or [])
+    return {
+        name: str(entry["package"])
+        for name, entry in ctx.names["package_accounts"].items()
+        if entry["package"] in added and ctx.removes(str(entry["component"]))
+    }
 
 
 def groups_to_go(ctx: Context) -> dict[str, str]:  # noqa: PLR0912 - one source of pinka's groups each
@@ -1798,6 +1825,11 @@ def groups_to_go(ctx: Context) -> dict[str, str]:  # noqa: PLR0912 - one source 
         for name in ctx.added.get("accounts") or []:
             if name not in before:
                 group_names.setdefault(name, "the primary group of an account pinka created")
+        for name, package in package_accounts_to_go(ctx).items():
+            if name not in before:
+                group_names.setdefault(
+                    name, f"its package {package} created it; pinka installed the package"
+                )
         for component, names in ctx.names["component_groups"].items():
             if ctx.removes(component):
                 for name in names:
@@ -2692,6 +2724,22 @@ def plan_accounts(ctx: Context) -> list[Item]:
             for name in sorted(researchers)
             if name in passwd
         ]
+    # An account a package created whose package the record does not name as
+    # pinka's (or whose component stays) is named, not removed.
+    going = package_accounts_to_go(ctx)
+    for name, entry in sorted(ctx.names["package_accounts"].items()):
+        if name in passwd and name not in going and name not in users_before:
+            accounts.append(
+                item(
+                    "accounts",
+                    "account",
+                    name,
+                    "keep",
+                    f"its package {entry['package']} created it, and the install record does not"
+                    " name the package as pinka's or the component stays; remove it yourself if"
+                    " nothing needs it",
+                )
+            )
     groups = [group_item(ctx, name, why) for name, why in sorted(groups_to_go(ctx).items())]
     kept = [i for i in accounts if "uid" in i] + [i for i in groups if "gid" in i]
     return [

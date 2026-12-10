@@ -254,7 +254,7 @@ def unverified_roles(profile: dict[str, Any]) -> dict[str, str]:
     refused: dict[str, str] = {}
     for role, component in SOURCED_ROLES.items():
         source = filters.component_source(
-            sources["components"], component, identity["source_group"]
+            sources["components"], component, identity["source_group"], identity["distro"]
         )
         reasons = [str(source["verify"])] if "verify" in source else []
         if source.get("source") == "vendor_repo":

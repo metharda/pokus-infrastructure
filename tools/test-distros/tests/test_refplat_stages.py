@@ -71,11 +71,34 @@ def test_the_loopback_profiles_and_what_each_may_reach() -> None:
             assert expected[target] is False, (profile, target)
     # The engines' sockets are the paths the reference platform's probe tries.
     assert isolation.ENGINE_SOCKETS == {
-        "docker socket": agent_probe.DOCKER_SOCKET,
-        "incus socket": agent_probe.INCUS_SOCKET,
-        "incus user socket": agent_probe.INCUS_USER_SOCKET,
+        "docker socket": (agent_probe.DOCKER_SOCKET,),
+        "incus socket": agent_probe.INCUS_SOCKETS,
+        "incus user socket": agent_probe.INCUS_USER_SOCKETS,
     }
     assert set(isolation.ENGINE_SOCKETS) == set(isolation.ENGINES)
+
+
+def test_the_engine_control_prints_each_engine_without_a_socket(tmp_path: Path) -> None:
+    listening = socket.socket(socket.AF_UNIX)
+    try:
+        listening.bind(str(tmp_path / "second.sock"))
+        sockets = {
+            "none": (str(tmp_path / "a.sock"), str(tmp_path / "b.sock")),
+            "the second": (str(tmp_path / "first.sock"), str(tmp_path / "second.sock")),
+            "a file": (str(tmp_path / "file"),),
+        }
+        (tmp_path / "file").write_text("not a socket", encoding="utf-8")
+        done = subprocess.run(
+            ["bash", "-c", isolation.engine_control(sockets)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        listening.close()
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.split() == [f"{tmp_path}/a.sock|{tmp_path}/b.sock", f"{tmp_path}/file"]
+    assert isolation.engine_control(isolation.ENGINE_SOCKETS) == isolation.ENGINE_CONTROL
 
 
 def test_the_plan_uses_rendered_hardening_and_groups() -> None:

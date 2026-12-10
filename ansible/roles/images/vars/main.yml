@@ -10,8 +10,14 @@ images_guest_dir: /var/tmp/image-build
 images_upstream_dir: "{{ images_export_root }}/_upstream"
 # Export helper (fingerprint check, SHA256SUMS, the properties of an export).
 images_files_helper: /usr/local/libexec/pinka/image-files
-# Incus's socket, for a request whose body a command line cannot carry.
-images_incus_socket: /var/lib/incus/unix.socket
+# Incus's socket, for a request whose body a command line cannot carry:
+# /run/incus/unix.socket where the distribution's package has systemd listen
+# there (Fedora's, openSUSE's), else /var/lib/incus/unix.socket, as Incus's
+# own client chooses (images_incus_socket_stat: blueprint.yml).
+images_incus_sockets: [/run/incus/unix.socket, /var/lib/incus/unix.socket]
+images_incus_socket: >-
+  {{ images_incus_sockets[0] if (images_incus_socket_stat.stat.exists | default(false))
+     else images_incus_sockets[1] }}
 # OTLP endpoint of the in-image agent: the proxy device inside a container,
 # the collector's VM listener for a VM (contracts.md#telemetry).
 images_otlp_endpoint:

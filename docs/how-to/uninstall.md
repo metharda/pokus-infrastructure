@@ -51,8 +51,12 @@ Two more differences from the host before pinka stay, also with
 
 - A system account or group (an ID below 1000) that a package pinka
   installed created: distributions keep those when they remove the
-  package, and so does uninstall. pinka's own accounts and groups and the
-  platforms' are kept only as the table says.
+  package, and so does uninstall, except the account and group
+  `nvidia-persistenced` of the NVIDIA driver on the RHEL-compatible
+  releases, which go with the driver as pinka's own accounts do (the table
+  above) when the install record names the package as pinka's; otherwise
+  the plan names the account and keeps it. pinka's own accounts and groups
+  and the platforms' are kept only as the table says.
 - A package that was there before pinka, at another version now, as a
   rule a newer one: uninstall never downgrades a package, so one that a
   distribution update, or a package pinka installed, raised stays at its

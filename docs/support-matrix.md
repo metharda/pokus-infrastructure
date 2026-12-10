@@ -25,7 +25,8 @@ Rules are evaluated top to bottom; the first match wins.
 | `id` = ubuntu; `version_id` = 22.04 | debian | tested | fixed | — | until 2027-06-01 | — |
 | `id` = fedora; `version_id_in` = 43, 44 | redhat | tested | fast | — | see source | — |
 | `id_in` = rhel, almalinux, rocky, centos; `version_major_in` = 9, 10 | redhat | tested | fixed | — | — | — |
-| `id` = opensuse-leap; `version_id_in` = 15.6, 16.0 | suse | tested | fixed | — | — | — |
+| `id` = opensuse-leap; `version_id` = 15.6 | suse | tested | fixed | — | — | — |
+| `id` = opensuse-leap; `version_id` = 16.0 | suse | tested | fixed | — | — | — |
 | `id` = opensuse-tumbleweed | suse | tested | rolling | — | — | — |
 | `id` = sles; `version_major_in` = 15, 16 | suse | experimental | fixed | — | — | — |
 | `id` = arch | archlinux | tested | rolling | — | — | — |

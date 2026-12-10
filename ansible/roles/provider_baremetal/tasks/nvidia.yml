@@ -5,7 +5,7 @@
 # manual. Never on WSL2 (provider_wsl2 has no driver tasks at all).
 - name: Look up the NVIDIA driver source
   ansible.builtin.set_fact:
-    provider_baremetal_driver: "{{ pinka_component_sources | pinka_component_source('nvidia_driver', pinka_source_group) }}"
+    provider_baremetal_driver: "{{ pinka_component_sources | pinka_component_source('nvidia_driver', pinka_source_group, pinka_distro) }}"
     # A driver that existed before pinka is never replaced or removed;
     # preflight has judged it (a driver too old for the vLLM image leaves the
     # GPU unused, with the remediation).
@@ -19,6 +19,16 @@
     provider_baremetal_gpu_supported: >-
       {{ pinka_versions.packages
          | pinka_driver_supports_gpu(pinka_release_key, host_profile.gpu.open_module_drivers | default([])) }}
+    # A verified source installs on a fixed release only where the lock pins
+    # the driver: Leap 15.6 (whose signed kmp stops at an older release) and a
+    # release the lock does not name stop for a manual install, as a release
+    # without a source does. A rolling release installs the newest, as every
+    # component there, but only where every package comes from one repository
+    # (Arch): Tumbleweed's kmp and NVIDIA's userspace move apart, so it stops
+    # for a manual install.
+    provider_baremetal_driver_pinned: >-
+      {{ (pinka_versions.packages | pinka_lock_pinned('nvidia_driver', pinka_release_key))
+         if pinka_release_key else (provider_baremetal_driver.distro_packages | default([]) | length == 0) }}
 
 - name: Install no driver for a GPU the pinned driver does not support
   ansible.builtin.debug:
@@ -46,7 +56,7 @@
     bootstrap_signal_code: 77
     bootstrap_signal_message: >-
       No usable NVIDIA driver is loaded. {{ 'install_nvidia_driver is manual: install' if install_nvidia_driver == 'manual'
-      else 'pinka has no verified installation method for this distribution; install' }} the driver
+      else 'pinka has no verified installation method for this distribution release; install' }} the driver
       following your distribution's documentation, then re-run bootstrap (or set install_nvidia_driver: skip).
       {{ '' if provider_baremetal_gpu_supported else 'The open kernel module of the pinned driver does not
       support this GPU: the lab uses it only with a driver whose compute capability is 7.5 or more.' }}
@@ -55,7 +65,8 @@
     - not provider_baremetal_driver_preexisting
     - >-
       install_nvidia_driver == 'manual' or provider_baremetal_gpu_supported
-      and (provider_baremetal_driver.packages | length == 0 or provider_baremetal_driver.verify is defined)
+      and (provider_baremetal_driver.packages | length == 0 or provider_baremetal_driver.verify is defined
+           or not provider_baremetal_driver_pinned)
 
 - name: Stop when the driver source needs consent to a community repository
   ansible.builtin.include_role:
@@ -72,6 +83,121 @@
     - provider_baremetal_gpu_supported
     - provider_baremetal_driver.source == 'community'
     - not pinka_community_repos_allowed
+
+# dkms builds the module for the running kernel only: its development
+# package goes into the driver's transaction at the running kernel's version,
+# with the kernels excluded, so dnf fails rather than add a kernel; a variant
+# without a listed package stops. A package the source keeps (dkms) that the
+# install record lists as pre-existing stays at its installed version: not
+# pinned to the lock's, not held (dnf fails if it is too old).
+# TODO(verify) on reference hardware: the uname suffix of each kernel variant
+# (+64k, +debug, +rt, +rt-debug), that dnf's exclude leaves the installed
+# kernel to satisfy kernel-devel-matched (if not, dnf fails; it never adds a
+# kernel either way), and whether dkms's (kernel-devel-matched if
+# kernel-core) adds the development package of an installed standard kernel
+# on a host that runs another variant.
+# A kernel module package built for one kernel (openSUSE's signed kmp) loads
+# only into a kernel build that provides every kernel symbol it requires: the
+# running kernel's package (the one that provides its kernel-uname-r) must be
+# the source's kernel package at or above the lock's oldest build from which
+# on every build does, or the play stops before anything is installed.
+- name: Look up the running kernel's development package and the kept packages
+  when:
+    - not host_profile.gpu.usable
+    - not provider_baremetal_driver_preexisting
+    - provider_baremetal_gpu_supported
+    - install_nvidia_driver == 'auto'
+  block:
+    - name: Find the versions of the pre-existing packages kept as they are
+      ansible.builtin.command:
+        argv: [rpm, -q, --qf, "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n", "{{ item }}"]
+      loop: >-
+        {{ provider_baremetal_driver.keep_installed | default([])
+           | intersect((pinka_preexisting | default({})).packages | default({}) | list) }}
+      register: provider_baremetal_kept
+      failed_when: provider_baremetal_kept.rc not in [0, 1]
+      changed_when: false
+      check_mode: false
+
+    - name: Find the running kernel's package
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -q
+          - --qf
+          - "%{NAME} %{EPOCHNUM}:%{VERSION}-%{RELEASE}\n"
+          - --whatprovides
+          - "kernel-uname-r = {{ ansible_facts['kernel'] }}"
+      register: provider_baremetal_running_kernel
+      failed_when: provider_baremetal_running_kernel.rc not in [0, 1]
+      changed_when: false
+      check_mode: false
+      when: provider_baremetal_driver.kernel_symbols is defined
+
+    - name: Pick the running kernel's development package and the kept versions
+      ansible.builtin.set_fact:
+        provider_baremetal_kernel_devel: >-
+          {{ (provider_baremetal_driver.kernel_devel
+              | pinka_kernel_devel(ansible_facts['kernel'], ansible_facts['architecture']))
+             if provider_baremetal_driver.kernel_devel is defined else {} }}
+        provider_baremetal_kept_versions: >-
+          {{ dict(provider_baremetal_kept.results | default([]) | selectattr('rc', 'equalto', 0)
+                  | map(attribute='stdout') | map('regex_replace', ' 0:', ' ') | map('split', ' ')) }}
+        # The running kernel's package and version (one line: the package
+        # that provides its kernel-uname-r; none when rpm finds none, exit 1),
+        # and the lock's oldest build from which on the kmp loads ('' when the
+        # lock names none for this release).
+        provider_baremetal_kernel_package: >-
+          {{ (provider_baremetal_running_kernel.stdout_lines | default([])
+              | map('regex_replace', ' 0:', ' ') | map('split', ' ') | list)
+             if provider_baremetal_driver.kernel_symbols is defined
+                and provider_baremetal_running_kernel.rc == 0 else [] }}
+        provider_baremetal_kernel_floor: >-
+          {{ (((((pinka_versions.nvidia_driver_kernels | default({})).releases | default({}))
+                [pinka_release_key] | default({}))
+               [provider_baremetal_driver.kernel_symbols.kernel] | default({}))
+              [ansible_facts['architecture']] | default(''))
+             if provider_baremetal_driver.kernel_symbols is defined else '' }}
+
+    - name: Stop when the running kernel has no known development package
+      ansible.builtin.include_role:
+        name: bootstrap_signal
+      vars:
+        bootstrap_signal_code: 77
+        bootstrap_signal_message: >-
+          The running kernel {{ ansible_facts['kernel'] }} is a variant pinka lists no development
+          package for, so dkms cannot build the NVIDIA module for it. Boot a kernel of the
+          distribution's standard variants, or install the driver following your distribution's
+          documentation, then re-run bootstrap (or set install_nvidia_driver: skip).
+      when:
+        - provider_baremetal_driver.kernel_devel is defined
+        - provider_baremetal_kernel_devel | length == 0
+
+    - name: Stop when the running kernel is older than the driver's kernel module needs
+      ansible.builtin.include_role:
+        name: bootstrap_signal
+      vars:
+        bootstrap_signal_code: 77
+        bootstrap_signal_message: >-
+          The NVIDIA kernel module package pinned for this release loads only into
+          {{ provider_baremetal_driver.kernel_symbols.kernel }}
+          {{ provider_baremetal_kernel_floor or '(no build the lock names for this release)' }} or later:
+          it needs that build's kernel symbols. The running kernel {{ ansible_facts['kernel'] }} is
+          {{ provider_baremetal_kernel_package | map('join', ' ') | join(', ')
+             or 'of no installed package' }}.
+          {{ ('Boot a ' ~ provider_baremetal_driver.kernel_symbols.kernel ~ ' kernel of that build'
+              ~ ' or later (update it with zypper and reboot into it), then re-run bootstrap')
+             if provider_baremetal_kernel_floor
+             else "Install the driver following your distribution's documentation and set"
+                  ~ ' install_nvidia_driver: manual, then re-run bootstrap' }}
+          (or set install_nvidia_driver: skip).
+      when:
+        - provider_baremetal_driver.kernel_symbols is defined
+        - >-
+          provider_baremetal_kernel_floor | length == 0
+          or provider_baremetal_kernel_package | length != 1
+          or provider_baremetal_kernel_package[0][0] != provider_baremetal_driver.kernel_symbols.kernel
+          or provider_baremetal_kernel_package[0][1] | pinka_rpm_version_compare(provider_baremetal_kernel_floor) < 0
 
 - name: Install the NVIDIA driver
   when:
@@ -97,12 +223,33 @@
         mode: "0644"
       notify: Rebuild the initramfs
 
+    # NVIDIA's repository (and EPEL for dkms on the RHEL-compatible
+    # releases), each with its pinned key; openSUSE's signed kmp comes from
+    # the distribution's own repositories.
+    - name: Add the NVIDIA driver's repositories
+      ansible.builtin.include_role:
+        name: pkg
+        tasks_from: repo
+      vars:
+        pkg_repo_name: "{{ provider_baremetal_driver_repo }}"
+      loop: "{{ [provider_baremetal_driver.repo] + provider_baremetal_driver.extra_repos | default([]) }}"
+      loop_control:
+        loop_var: provider_baremetal_driver_repo
+      when: provider_baremetal_driver.source == 'vendor_repo'
+
     - name: Install the pinned NVIDIA driver packages
       ansible.builtin.include_role:
         name: pkg
       vars:
-        pkg_packages: "{{ provider_baremetal_driver.packages }}"
-        pkg_versions: "{{ pinka_versions.packages | pinka_lock_packages('nvidia_driver', pinka_release_key, ansible_facts['architecture']) }}"
+        pkg_packages: >-
+          {{ provider_baremetal_driver.packages
+             + ([provider_baremetal_kernel_devel.name] if provider_baremetal_kernel_devel | default({}) else []) }}
+        pkg_versions: >-
+          {{ pinka_versions.packages | pinka_lock_packages('nvidia_driver', pinka_release_key, ansible_facts['architecture'])
+             | combine({provider_baremetal_kernel_devel.name: provider_baremetal_kernel_devel.version}
+                       if provider_baremetal_kernel_devel | default({}) else {},
+                       provider_baremetal_kept_versions | default({})) }}
+        pkg_exclude: "{{ provider_baremetal_driver.kernel_exclude | default([]) }}"
 
     - name: Hold the NVIDIA driver packages
       ansible.builtin.include_role:
@@ -110,7 +257,7 @@
         tasks_from: hold
       vars:
         pkg_hold_name: nvidia_driver
-        pkg_hold_packages: "{{ provider_baremetal_driver.packages }}"
+        pkg_hold_packages: "{{ provider_baremetal_driver.packages | difference(provider_baremetal_kept_versions | default({}) | list) }}"
         pkg_versions: "{{ pinka_versions.packages | pinka_lock_packages('nvidia_driver', pinka_release_key, ansible_facts['architecture']) }}"
 
     - name: Rebuild the initramfs now

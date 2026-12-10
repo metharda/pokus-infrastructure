@@ -4,7 +4,7 @@ type: how-to
 audience: [developer]
 applies_to: {infra: ">=0.1"}
 last_verified: {date: null, rc: null, by: null}
-description: As a maintainer, pin the Zabbly and Tailscale repository keys, the apt and rpm packages of the vendor repositories and Ubuntu's NVIDIA driver, the DCGM exporter image, the lab images' sizes, the Incus base images, the GPU list of the NVIDIA driver and GitHub's SSH host keys with make lock-pins, review its output and land the change only after the full gate and CI pass.
+description: As a maintainer, pin the repository keys of Zabbly, Tailscale, openSUSE, Fedora, EPEL and NVIDIA's driver repositories, the apt and rpm packages of the vendor and distribution repositories and of the NVIDIA driver, the DCGM exporter image, the lab images' sizes, the Incus base images, the GPU list of the NVIDIA driver, the oldest kernel of openSUSE's kernel module package and GitHub's SSH host keys with make lock-pins, review its output and land the change only after the full gate and CI pass.
 ---
 
 # How to pin the vendor sources
@@ -23,6 +23,16 @@ and changes no file. It covers:
   keyserver.ubuntu.com returns for that fingerprint (which shows that the
   key was published there, not who owns it). Tailscale publishes its
   fingerprint nowhere apart from the key files, which the output says.
+- **The distributions' and the NVIDIA driver repositories' keys**, in the
+  same way: openSUSE's (Leap's repositories), SUSE's (Leap 15.6's updates
+  from SUSE Linux Enterprise) and openSUSE Backports', Fedora's and EPEL's
+  of each release, and NVIDIA's for its CUDA repositories of RHEL 9 and 10
+  and its openSUSE repository. SUSE's fingerprint is compared with SUSE's
+  security keys page, Fedora's and EPEL's with the Fedora Project's security
+  page. For openSUSE's, openSUSE Backports' and NVIDIA's no publication that
+  the tool can read is known (openSUSE's page of its keys refuses automated
+  reads), which the output says, as it does where keyserver.ubuntu.com
+  holds no copy.
 - **The packages of every apt release the lock pins** whose component comes
   from a vendor repository (Docker, the NVIDIA Container Toolkit, Incus from
   Zabbly, Tailscale), from the repository layout in
@@ -45,18 +55,36 @@ and changes no file. It covers:
   `{x86_64: <version>, aarch64: <version>}`, a version per architecture, of
   which the play installs the host's, and says so.
 - **The packages of every rpm release the lock pins** (`fedora-<n>`,
-  `el-<n>`, `opensuse-leap-<version>`) whose component comes from a vendor
-  repository (Docker, the NVIDIA Container Toolkit, Tailscale), from the
-  repository's `baseurl` in `ansible/component-sources.yml` with `$basearch`
-  set to x86_64 and to aarch64: its `repodata/repomd.xml` must carry a valid
-  detached signature (`repomd.xml.asc`) of the repository's key (checked
-  with `gpgv` and that key alone), and the primary index it names must have
-  the hash `repomd.xml` states for it (SHA256 or SHA512) and, decompressed,
-  the hash it states for the decompressed index where it states one. The
-  newest version of each package, as rpm orders versions, is read from the
-  packages of the architecture and of `noarch`, and printed as for apt
-  (`[epoch:]version-release`, the epoch left out where it is 0). `zstd`
-  must be installed to read a zstd-compressed index (Docker's).
+  `el-<n>`, `opensuse-leap-<version>`), for x86_64 and aarch64
+  (`$basearch`), from the repositories `ansible/component-sources.yml`
+  names: a vendor repository's `baseurl` (Docker, the NVIDIA Container
+  Toolkit, Tailscale, the NVIDIA driver) and its `extra_repos` (EPEL beside
+  NVIDIA's CUDA repository), and the distribution's own repositories for a
+  component that comes from the distribution (Docker on openSUSE, Incus on
+  Fedora and openSUSE Leap) and for a package the entry lists in
+  `distro_packages` (openSUSE's signed kernel module of the driver, which is
+  taken from the distribution's repositories only). The distribution's
+  repositories are openSUSE Leap's default ones and Fedora's `updates` and
+  release repositories. A signed repository's `repodata/repomd.xml` (the
+  vendors' and openSUSE's) must carry a valid detached signature
+  (`repomd.xml.asc`) of the repository's key (checked with `gpgv` and that
+  key alone). Fedora's and EPEL's repositories do not sign `repomd.xml`: its
+  sha256 must be one that Fedora's metalink (`mirrors.fedoraproject.org`,
+  fetched over HTTPS) states, and it is read from the first of the
+  metalink's HTTPS mirrors (of the first five it lists) that serves such a
+  copy; no other metalink service is read. That is weaker than a signature:
+  it rests on the HTTPS connection to Fedora's mirror service (and to any
+  HTTPS host it redirects to; a redirect to plain HTTP is refused), not on a
+  key, and the output marks each such repository `(no signature)`; dnf still
+  checks every package's signature with the pinned key when it installs.
+  Either way, the primary index `repomd.xml` names must have the hash it
+  states for it (SHA256 or SHA512) and, decompressed, the hash it states for
+  the decompressed index where it states one. The newest version of each
+  package, as rpm orders versions, is read from the packages of the
+  architecture and of `noarch`, and printed as for apt
+  (`[epoch:]version-release`, the epoch left out where it is 0). `zstd` must
+  be installed to read a zstd-compressed index (Docker's, Fedora's, EPEL's
+  and some of openSUSE's).
 - **The NVIDIA driver's packages** of every Ubuntu release the lock pins:
   the newest version in Ubuntu's restricted pocket (`-updates`, `-security`
   and the release suite), through the machine's Ubuntu archive keyring, for
@@ -64,7 +92,27 @@ and changes no file. It covers:
   (`ports.ubuntu.com/ubuntu-ports`). The lock pins one driver version for
   every architecture, so each package's pin is the newest version both
   list; a package missing from either, or with no version both list, is not
-  pinned.
+  pinned. The rpm releases' driver packages (RHEL-compatible releases from
+  NVIDIA's CUDA repository, openSUSE Leap from openSUSE's signed kernel
+  module and NVIDIA's repository) take the release the Ubuntu pins name: a
+  package that has builds of that branch is pinned to the newest build of
+  the release (an rpm version equal to it, or for openSUSE's kernel module
+  the release followed by `_` and the kernel), never a newer release; a
+  package that belongs to no driver release (`dkms`, from EPEL) to its
+  newest version; any other package without a build of the release is not
+  pinned. When the Ubuntu pins name more than one release, the rpm
+  releases' driver is not pinned.
+- **The oldest kernel of a kernel module package built for one kernel**
+  (`nvidia_driver_kernels`): for a release whose driver source names
+  `kernel_symbols` in `ansible/component-sources.yml` (openSUSE Leap 16.0's
+  signed kmp), the same signed primary index of the release's own
+  repositories is read for the `ksym(...)` capabilities the pinned module
+  build requires and those each build of the kernel package
+  (`kernel-default`) provides; the oldest build, in rpm's order, from which
+  on every build provides every one at the value the module requires is
+  printed per architecture. When the newest build does not, it prints
+  `NOT PINNED`. The play stops on an older
+  running kernel.
 - **Every pinned package version that is no longer in its index**, for each
   of the above: a package's one version is looked up in the indexes of both
   architectures read (it installs on both; one missing on aarch64 alone is
@@ -73,8 +121,7 @@ and changes no file. It covers:
   it).
   The output names each one gone (`NOT IN THE INDEX`), still prints the new
   pin, and the run exits 1, as `make lock-check` fails on it. A verified pin
-  outside these sources (the NVIDIA driver on Debian, a package an rpm
-  release takes from the distribution, once verified) is not covered.
+  outside these sources (the NVIDIA driver on Debian) is not covered.
 - **The DCGM exporter image.** The newest release tag on nvcr.io, the digest
   of its image index and its platforms; the release's own
   `hack/versions.env` on GitHub must name the same exporter version, and its
@@ -116,6 +163,16 @@ pins; the run then exits 1, and the other sections are still printed. The
 last lines count the sections not pinned and the pinned versions not in
 their index.
 
+A release the lock leaves as `TODO(verify)` whose component has a verified
+source for it (a package with no build to pin yet, such as Incus on
+openSUSE Leap 16.0, which has no Incus package) is read like any other:
+when its repositories check out but still have nothing to pin, it prints
+`STILL NOT PINNABLE` with the reason, which is not a failure, and the last
+lines count those releases; a repository, a key or an index that does not
+check out is a failure as for any release. When it can be pinned, its pins
+are printed, to replace the marker. A release whose source is not verified
+(`verify` in `ansible/component-sources.yml`) is not read.
+
 !!! note "Prerequisites"
     - A development checkout of the repository; the target sets up its own
       Python environment.
@@ -129,8 +186,11 @@ their index.
     - Network access to `download.docker.com`, `nvidia.github.io`,
       `pkgs.zabbly.com`, `pkgs.tailscale.com`, `nvcr.io`,
       `images.linuxcontainers.org`, `archive.ubuntu.com`, `keyserver.ubuntu.com`,
-      `raw.githubusercontent.com`, `api.github.com` and `github.com` on SSH
-      port 22.
+      `raw.githubusercontent.com`, `api.github.com`, `download.opensuse.org`,
+      `www.suse.com`, `fedoraproject.org`, `src.fedoraproject.org`,
+      `dl.fedoraproject.org`, `mirrors.fedoraproject.org` and the HTTPS
+      mirrors its metalink lists, `developer.download.nvidia.com`,
+      `download.nvidia.com`, and `github.com` on SSH port 22.
 
 ## Pin the sources
 
@@ -155,7 +215,8 @@ their index.
 3. Paste each block under the key its header names in `versions.lock.yml`
    (`repository_keys.keys`, `packages.docker`,
    `packages.nvidia_container_toolkit`, `packages.incus`,
-   `packages.tailscale`, `packages.nvidia_driver`, `containers.images`,
+   `packages.tailscale`, `packages.nvidia_driver`,
+   `nvidia_driver_kernels.releases`, `containers.images`,
    each image's `sizes`, `incus_base_images.images`,
    `nvidia_driver_gpus.releases`, `github_ssh_host_keys`),
    set `verified_on` and `source` to the run, and remove the matching
@@ -169,9 +230,9 @@ their index.
 
 The lock check accepts the new pins and re-verifies the keys, the image
 digests and sizes, that every pinned base image is still on its server, that
-every package pin of an apt release, and of an rpm release from a vendor
-repository, is still in its signed index, and the GPU
-list (it downloads the pinned package again and recomputes the list):
+every package pin of an apt or rpm release is still in its index (signed, or
+for Fedora's and EPEL's repositories stated by Fedora's metalink), and the
+GPU list (it downloads the pinned package again and recomputes the list):
 
 <!-- qa:skip reason="needs network access to the vendor sources and the registries" -->
 ```bash

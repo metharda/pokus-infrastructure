@@ -1,8 +1,10 @@
 # Managed by pinka (ansible/roles/incus/vars/redhat.yml). Local changes will be overwritten.
 #
-# TODO(verify): group, unit and path names of the Incus packages of this
-# family (its mirrors are not reachable from the build environment). Upstream
-# Incus (incus-user --group) and the Debian packaging use these names.
+# Group, unit and file names as Fedora packages Incus (verified in Fedora's
+# incus and incus-client 6.23-3.fc43 on 2026-12-10: sysusers.d/incus.conf, the
+# systemd units, /usr/bin/incus in incus-client). Its socket units listen on
+# /run/incus/unix.socket, where Incus's client looks first; the daemon's data
+# stays in /var/lib/incus. The RHEL-compatible releases have no Incus package.
 incus_groups: {user: incus, admin: incus-admin}
 incus_units: {daemon: incus.service, user_socket: incus-user.socket}
 incus_cli: /usr/bin/incus

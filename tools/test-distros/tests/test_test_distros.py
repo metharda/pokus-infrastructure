@@ -966,9 +966,10 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
         ({"leak": ("observer", "docker socket")}, "isolation", "observer reached docker socket"),
         ({"leak": ("controller", "gpu device")}, "isolation", "controller reached gpu device"),
         (
-            {"engines_missing": "/var/lib/incus/unix.socket.user\n"},
+            {"engines_missing": "/run/incus/unix.socket.user|/var/lib/incus/unix.socket.user\n"},
             "isolation",
-            "control: /var/lib/incus/unix.socket.user is not a socket on the VM",
+            "control: /run/incus/unix.socket.user or /var/lib/incus/unix.socket.user is not a"
+            " socket on the VM",
         ),
         (
             {"sandbox": sandbox_report(egress=[{"name": "tried r-aaaaaaaaaaaa", "packets": 1}])},
@@ -1932,7 +1933,7 @@ def test_required_play_is_the_provider_agnostic_roles() -> None:
     assert not set(checkmode.REQUIRED_ROLES) & set(checkmode.SOURCED_ROLES)
 
 
-FEDORA_PROFILE = {
+FEDORA_PROFILE: dict[str, Any] = {
     **PROFILE,
     "family": "redhat",
     "os": {
@@ -1943,11 +1944,17 @@ FEDORA_PROFILE = {
         "arch": "x86_64",
     },
 }
+ALMALINUX_PROFILE = {
+    **FEDORA_PROFILE,
+    "os": {**FEDORA_PROFILE["os"], "id": "almalinux", "version_id": "9.6"},
+}
 
 
 def test_check_mode_extended_skips_nothing_where_every_source_is_verified() -> None:
-    # make lock-pins verified Tailscale and Incus on the apt releases.
+    # make lock-pins verified Tailscale and Incus on the apt releases, every
+    # sourced component on Fedora.
     assert checkmode.unverified_roles(PROFILE) == {}
+    assert checkmode.unverified_roles(FEDORA_PROFILE) == {}
     noble = {"id": "ubuntu", "version_id": "24.04", "codename": "noble"}
     for arch in ("x86_64", "aarch64"):
         assert checkmode.unverified_roles({**PROFILE, "os": {**noble, "arch": arch}}) == {}
@@ -1967,13 +1974,13 @@ def test_check_mode_refuses_a_package_without_a_version_for_the_architecture() -
 @pytest.mark.parametrize("ansible_rc", [0, 2])
 def test_check_mode_extended(tmp_path: Path, ansible_rc: int) -> None:
     """The extended run: the whole play; skipped components are listed as not tested."""
-    fake = FakeDocker(profile=FEDORA_PROFILE, ansible_rc=ansible_rc)
+    fake = FakeDocker(profile=ALMALINUX_PROFILE, ansible_rc=ansible_rc)
     printed: list[str] = []
     step_summary = tmp_path / "step-summary.md"
     step_summary.write_text("earlier step\n")
     out = tmp_path / "out"
     rc = checkmode.main(
-        "fedora_44",
+        "almalinux_9",
         fake,
         out,
         extended=True,
@@ -1986,25 +1993,25 @@ def test_check_mode_extended(tmp_path: Path, ansible_rc: int) -> None:
     play = next(c for c in fake.calls if c[0] == "ansible-playbook")
     assert "--check" in play and play[-1].endswith("ansible/site.yml")
     # The reference platform is enabled as in the test VMs, with placeholder secrets.
-    variables = json.loads((out / "fedora_44-vars.json").read_text())
+    variables = json.loads((out / "almalinux_9-vars.json").read_text())
     assert variables["platform"] == {
         "path": "tests/reference-platform",
         "ref": "0" * 40,
         "repo": "file:///root/pinka",
     }
     assert variables["content"]["cases"]["path"] == "tests/reference-platform-cases"
-    vault = json.loads((out / "fedora_44-vault.json").read_text())
+    vault = json.loads((out / "almalinux_9-vault.json").read_text())
     assert {"refplat_ctl", "refplat_migrator"} <= set(vault["vault_postgres_passwords"])
     assert vault["vault_platform_secrets"] == {"ctl": {"api-token": checkmode.PLACEHOLDER}}
-    refused = checkmode.unverified_roles(FEDORA_PROFILE)
-    assert set(refused) == {"incus"}  # its source is not verified on Fedora yet
+    refused = checkmode.unverified_roles(ALMALINUX_PROFILE)
+    assert set(refused) == {"incus"}  # no Incus build for EL 9 (a known limit)
     skipped = play[play.index("--skip-tags") + 1].split(",")
     assert skipped == sorted(refused)
-    assert printed[0].startswith("== fedora_44 (extended): ")
+    assert printed[0].startswith("== almalinux_9 (extended): ")
     assert [line.split()[2] for line in printed if line.startswith("-- skipping")] == [
         f"{role}," for role in skipped
     ]
-    text = (out / "fedora_44-extended-summary.md").read_text()
+    text = (out / "almalinux_9-extended-summary.md").read_text()
     assert step_summary.read_text() == "earlier step\n" + text + "\n"  # appended
     assert printed[-1] == text
     assert "non-blocking" in text

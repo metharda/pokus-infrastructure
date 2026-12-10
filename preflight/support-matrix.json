@@ -1,5 +1,5 @@
 {
-  "_generated_from": "preflight/support-matrix.yml, ansible/component-sources.yml (nvidia_driver) and tests/distros/results.yml (pending_verification) by tools/gen (make generate); do not edit",
+  "_generated_from": "preflight/support-matrix.yml, ansible/component-sources.yml and versions.lock.yml (nvidia_driver) and tests/distros/results.yml (pending_verification) by tools/gen (make generate); do not edit",
   "schema_version": 1,
   "families": {
     "debian": {
@@ -134,21 +134,31 @@
       "source_group": "rhel_like",
       "tier": "tested",
       "release_model": "fixed",
-      "bootstrap_installs_nvidia_driver": false
+      "note": "No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.",
+      "bootstrap_installs_nvidia_driver": true
     },
     {
       "match": {
         "id": "opensuse-leap",
-        "version_id_in": [
-          "15.6",
-          "16.0"
-        ]
+        "version_id": "15.6"
       },
       "family": "suse",
       "source_group": "opensuse",
       "tier": "tested",
       "release_model": "fixed",
       "bootstrap_installs_nvidia_driver": false
+    },
+    {
+      "match": {
+        "id": "opensuse-leap",
+        "version_id": "16.0"
+      },
+      "family": "suse",
+      "source_group": "opensuse",
+      "tier": "tested",
+      "release_model": "fixed",
+      "note": "openSUSE Leap 16.0 has no Incus package: a full or lab node stops at the Incus role; an inference node installs.",
+      "bootstrap_installs_nvidia_driver": true
     },
     {
       "match": {
@@ -172,6 +182,7 @@
       "source_group": "opensuse",
       "tier": "experimental",
       "release_model": "fixed",
+      "note": "SLES uses openSUSE Leap's release keys for the vendor repositories (Tailscale, the NVIDIA Container Toolkit), but SLES's own repositories are not read: Docker, Incus and the NVIDIA driver, which come from the distribution's repositories there, stop as unverified until they are.",
       "bootstrap_installs_nvidia_driver": false
     },
     {
@@ -265,6 +276,7 @@
       "tier": "experimental",
       "release_model": "fixed",
       "parent_from": "VERSION_ID",
+      "note": "No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.",
       "bootstrap_installs_nvidia_driver": false
     },
     {

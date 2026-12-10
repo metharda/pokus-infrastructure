@@ -426,7 +426,10 @@ LISTEN_WAIT = (
 SANDBOX_PATHS = (
     {"name": "/dev/incus", "patterns": ["/dev/incus"]},
     {"name": "docker socket", "patterns": ["/run/docker.sock", "/var/run/docker.sock"]},
-    {"name": "incus socket", "patterns": ["/var/lib/incus/unix.socket*"]},
+    {
+        "name": "incus socket",
+        "patterns": ["/run/incus/unix.socket*", "/var/lib/incus/unix.socket*"],
+    },
     {"name": "gpu device", "patterns": ["/dev/nvidia*", "/dev/dri", "/dev/kfd", "/dev/accel"]},
 )
 # The limit of a copy, a launch and a probe; every other call has

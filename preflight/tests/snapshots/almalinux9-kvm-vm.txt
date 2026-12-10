@@ -62,6 +62,7 @@ Disabled features
   - vm_targets: No KVM: VM-class scenarios (kernel-level faults) cannot run on this host.
 
 Notes
+  - No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.
   - Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint.
   - Tested tier: full provisioning is tested in VMs; GPU paths are not hardware-tested on this distribution.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.

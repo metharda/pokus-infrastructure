@@ -5,13 +5,15 @@ or upgrading these sources; users and bootstrap never run it. It reads public
 URLs and prints; it installs and changes nothing, and its output is reviewed
 before it is committed. It covers:
 
-* the repository keys of the Zabbly (Incus LTS) and Tailscale repositories:
-  each key file is downloaded and its primary fingerprint computed with
+* the repository keys of :data:`KEY_URLS` (Zabbly's Incus LTS, Tailscale,
+  openSUSE, SUSE, openSUSE Backports, Fedora's and EPEL's per release,
+  NVIDIA's CUDA repositories and its openSUSE repository): each key file is
+  downloaded and its primary fingerprint computed with
   :mod:`pinka_lockcheck.openpgp`; every listed URL must carry the same single
   key. Each fingerprint is printed with where it was taken from, and
   cross-checked against a second source where one exists: the fingerprint the
-  vendor publishes elsewhere (Zabbly's README on GitHub) and the key that
-  keyserver.ubuntu.com returns for that fingerprint;
+  publisher shows elsewhere (Zabbly's README on GitHub, :data:`FINGERPRINT_PAGES`)
+  and the key that keyserver.ubuntu.com returns for that fingerprint;
 * the package versions of every apt release of the lock whose component
   comes from a vendor repository (Docker, the NVIDIA Container Toolkit, Incus
   from Zabbly, Tailscale; Docker's and the Toolkit's keys as the lock pins
@@ -26,14 +28,16 @@ before it is committed. It covers:
   ``{x86_64: <version>, aarch64: <version>}`` (Zabbly builds each
   architecture separately);
 * the package versions of every rpm release of the lock (``fedora-<n>``,
-  ``el-<n>``, ``opensuse-leap-<version>``) whose component comes from a
-  vendor repository (Docker, the NVIDIA Container Toolkit, Tailscale), with
-  the repository's ``baseurl`` of ``ansible/component-sources.yml`` for
-  x86_64 and aarch64 (``$basearch``): ``repodata/repomd.xml`` must carry a
-  valid detached signature (``repomd.xml.asc``) of the repository's key
-  (checked with ``gpgv``), and the primary index it names the hash it states
-  (:mod:`pinka_lockcheck.rpmindex`); the newest version of every package,
-  as rpm orders them, is printed as for apt;
+  ``el-<n>``, ``opensuse-leap-<version>``) whose component's entry is
+  verified, for x86_64 and aarch64 (``$basearch``), from the repositories
+  :func:`pinka_lockcheck.checks.rpm_repositories` names (a vendor's, its
+  ``extra_repos``, the distribution's own): ``repodata/repomd.xml`` must
+  carry a valid detached signature (``repomd.xml.asc``) of the repository's
+  key (checked with ``gpgv``), or for Fedora's and EPEL's repositories a
+  sha256 Fedora's metalink states (weaker), and the primary index it names
+  the hash it states (:mod:`pinka_lockcheck.rpmindex`); the newest version
+  of every package, as rpm orders them, is printed as for apt, the NVIDIA
+  driver's at the release of the Ubuntu pins;
 * the NVIDIA driver's packages of every Ubuntu release of the lock: the
   newest version in Ubuntu's restricted pocket (``-updates``, ``-security``,
   the release), amd64, through the machine's Ubuntu archive keyring;
@@ -61,13 +65,20 @@ before it is committed. It covers:
   device IDs must equal NVIDIA's
   open-gpu-kernel-modules README at the release tag and the ``Modaliases`` of
   ``nvidia-driver-<branch>-open``, and its current IDs those of
-  ``nvidia-driver-<branch>`` (:mod:`pinka_lockcheck.nvidia_gpus`).
+  ``nvidia-driver-<branch>`` (:mod:`pinka_lockcheck.nvidia_gpus`);
+* the oldest kernel of each kernel module package pin built for one kernel
+  (``nvidia_driver_kernels``): from the release's signed index, the oldest
+  build of the kernel package from which on every build provides every
+  kernel symbol the pinned module requires (:func:`pin_kernel_floor`).
 
 Where a release file says ``Acquire-By-Hash`` (Ubuntu's archives do), each
 index is fetched by its hash first, as apt does, and by its name when that
 copy cannot be fetched (:mod:`pinka_lockcheck.aptindex`).
 
-A section that cannot be pinned prints why and no pins, and the run exits 1.
+A section that cannot be pinned prints why and no pins, and the run exits 1;
+a release the lock leaves as ``TODO(verify)`` whose repositories, checked,
+still have nothing to pin prints ``STILL NOT PINNABLE`` instead, which is not
+a failure (:class:`NotBuiltError`).
 """
 
 from __future__ import annotations
@@ -75,6 +86,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import functools
 import hashlib
 import json
 import re
@@ -110,10 +122,59 @@ KEY_URLS: dict[str, tuple[str, ...]] = {
         "https://pkgs.tailscale.com/stable/opensuse/leap/16.0/repo.gpg",
         "https://pkgs.tailscale.com/stable/opensuse/tumbleweed/repo.gpg",
     ),
+    # The distributions' own keys, which sign the repositories lock-pins and
+    # lock-check read: openSUSE's and SUSE's, each repomd.xml's key file;
+    # Fedora's and EPEL's, from Fedora's package sources and its download
+    # server (dnf checks the packages with them; their repositories are read
+    # through the metalink, checks.FEDORA_METALINK).
+    "opensuse": (
+        "https://download.opensuse.org/distribution/leap/16.0/repo/oss/repodata/repomd.xml.key",
+        "https://download.opensuse.org/distribution/leap/15.6/repo/oss/repodata/repomd.xml.key",
+        "https://download.opensuse.org/update/leap/15.6/oss/repodata/repomd.xml.key",
+    ),
+    "suse": ("https://download.opensuse.org/update/leap/15.6/sle/repodata/repomd.xml.key",),
+    "opensuse-backports": (
+        "https://download.opensuse.org/update/leap/15.6/backports/repodata/repomd.xml.key",
+    ),
+    "fedora-43": (
+        "https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-43-primary",
+        "https://src.fedoraproject.org/rpms/fedora-repos/raw/f43/f/RPM-GPG-KEY-fedora-43-primary",
+    ),
+    "fedora-44": (
+        "https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-44-primary",
+        "https://src.fedoraproject.org/rpms/fedora-repos/raw/f44/f/RPM-GPG-KEY-fedora-44-primary",
+    ),
+    "epel-9": (
+        "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9",
+        "https://src.fedoraproject.org/rpms/epel-release/raw/epel9/f/RPM-GPG-KEY-EPEL-9",
+    ),
+    "epel-10": (
+        "https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10",
+        "https://src.fedoraproject.org/rpms/epel-release/raw/epel10/f/RPM-GPG-KEY-EPEL-10",
+    ),
+    # NVIDIA's driver repositories: CUDA's per RHEL major version (one key for
+    # x86_64 and sbsa), and the openSUSE one (one key for every release).
+    "nvidia-cuda-rhel9": (
+        "https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/D42D0685.pub",
+        "https://developer.download.nvidia.com/compute/cuda/repos/rhel9/sbsa/D42D0685.pub",
+    ),
+    "nvidia-cuda-rhel10": (
+        "https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64/CDF6BA43.pub",
+        "https://developer.download.nvidia.com/compute/cuda/repos/rhel10/sbsa/CDF6BA43.pub",
+    ),
+    "nvidia-opensuse": (
+        "https://download.nvidia.com/opensuse/leap/16.0/repodata/repomd.xml.key",
+        "https://download.nvidia.com/opensuse/leap/15.6/repodata/repomd.xml.key",
+        "https://download.nvidia.com/opensuse/tumbleweed/repodata/repomd.xml.key",
+    ),
 }
 # Where a vendor publishes its key's fingerprint apart from the key file.
 FINGERPRINT_PAGES: dict[str, tuple[str, ...]] = {
     "zabbly": ("https://raw.githubusercontent.com/zabbly/incus/daily/README.md",),
+    "suse": ("https://www.suse.com/support/security/keys/",),
+    **dict.fromkeys(
+        ("fedora-43", "fedora-44", "epel-9", "epel-10"), ("https://fedoraproject.org/security/",)
+    ),
 }
 KEYSERVER = "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x{fingerprint}"
 # The lock's architectures and their apt names.
@@ -145,6 +206,15 @@ FINGERPRINT_RE = re.compile(r"\b(?:[0-9A-F]{4} {0,2}){9}[0-9A-F]{4}\b")
 
 class PinError(RuntimeError):
     """A source cannot be pinned; the message says why."""
+
+
+class NotBuiltError(PinError):
+    """The repositories, all checked out, have no build to pin.
+
+    No such package, or no build of the driver's release. A release the lock
+    leaves as ``TODO(verify)`` may still be in this state; any other failure
+    is one.
+    """
 
 
 def _hash_into(url: str, digest: Any) -> None:  # noqa: ANN401 - a hashlib object
@@ -477,87 +547,293 @@ def pin_packages(network: Network, source: AptSource, codename: str, key: KeyPin
     return PackagePin(component, release, versions, repo_name, index, available)
 
 
+# The components whose rpm releases this tool pins: from a vendor repository,
+# the distribution's own (openSUSE's signed ones, Fedora's through its
+# metalink) or both (checks.rpm_repositories); the NVIDIA driver too, at the
+# upstream release of its Ubuntu pins.
+RPM_COMPONENTS = (*COMPONENTS, "nvidia_driver")
+
+
 @dataclass(frozen=True)
 class RpmSource:
-    """One rpm release of a component that comes from a vendor repository.
+    """One rpm release of a component and where it comes from.
 
     Attributes:
         component: The component (``tailscale``).
         release: The release key (``el-9``).
-        repo_name: The repository's name in ``component-sources.yml``.
-        repo: The repository (``baseurl``, ``key``).
+        repo_name: What the output calls its source (the entry's repositories,
+            or the distribution's).
+        sources: ``ansible/component-sources.yml``, from which
+            :func:`pinka_lockcheck.checks.rpm_repositories` names the
+            repositories per architecture.
         packages: The packages the component installs.
+        distro_packages: Those the distribution's repositories provide beside a
+            vendor's (``distro_packages``); every package of a ``distro``
+            source comes from them.
+        marked: The lock leaves the release as ``TODO(verify)``: a release that
+            still cannot be pinned is noted, not a failure.
     """
 
     component: str
     release: str
     repo_name: str
-    repo: Mapping[str, Any]
+    sources: Mapping[str, Any]
     packages: tuple[str, ...]
+    distro_packages: tuple[str, ...] = ()
+    marked: bool = False
 
 
-def pin_rpm_packages(network: Network, source: RpmSource, key: KeyPin) -> PackagePin:
-    """Read the newest versions of a component's packages from a signed rpm repository.
+# (repository base or metalink, keyring) -> the primary index read, or why it
+# could not be: openSUSE's repositories serve both architectures and several
+# components, and one that failed is not downloaded again.
+PrimaryCache = dict[tuple[str, bytes], "tuple[str, rpmindex.PrimaryFile] | PinError"]
 
-    For x86_64 and aarch64 (``$basearch``), ``repomd.xml``'s detached
-    signature must verify with the key and the primary index have the hash it
-    states; only packages of the architecture and ``noarch`` count.
+
+def _rpm_primary(
+    network: Network,
+    repo: checks.RpmRepository,
+    key_of: Callable[[str], KeyPin],
+    cache: PrimaryCache,
+    symbols: rpmindex.SymbolQuery | None = None,
+) -> tuple[str, rpmindex.PrimaryFile]:
+    """Read one repository's primary index, checked, with the line that says how.
+
+    ``symbols`` are the kernel symbols read with it; one run passes the same
+    query to every read, as the cache keeps the first.
+    """
+    if repo.metalink:
+        slot: tuple[str, bytes] = (repo.metalink, b"")
+    else:
+        slot = (repo.base, key_of(repo.key).keyring)
+    if slot not in cache:
+        try:
+            if repo.metalink:
+                repomd, base = rpmindex.read_metalink_repomd(network.download, repo.metalink)
+                how = (
+                    f"repomd.xml of {repo.name} from {base}, its sha256 stated by"
+                    f" {repo.metalink} over HTTPS (no signature)"
+                )
+            else:
+                base = repo.base
+                repomd = rpmindex.read_repomd(
+                    network.download, network.verify_detached, slot[1], base
+                )
+                how = f"repomd.xml of {repo.name} signed by {key_of(repo.key).fingerprint}"
+            primary = rpmindex.read_primary(network.download, repomd, base, network.zstd, symbols)
+        except (rpmindex.RpmIndexError, net.FetchError) as exc:
+            cache[slot] = PinError(str(exc))
+        else:
+            cache[slot] = (f"{how}; {primary.url} {primary.field} {primary.digest}", primary)
+    read = cache[slot]
+    if isinstance(read, PinError):
+        raise read
+    return read
+
+
+def _driver_build(versions: Iterable[str], upstream: str) -> str | None:
+    """The newest build of an NVIDIA driver release among a package's versions.
+
+    A build of ``580.196.07`` has that rpm version, or it followed by ``_``
+    (openSUSE's kmp: ``580.196.07_k6.12.0_160000.41``).
+
+    Returns:
+        None when none is that release.
+    """
+    builds = [
+        v
+        for v in versions
+        if rpmindex.split_evr(v)[1] == upstream
+        or rpmindex.split_evr(v)[1].startswith(f"{upstream}_")
+    ]
+    return rpmindex.newest(builds) if builds else None
+
+
+def _pick(package: str, builds: set[str], driver: str, where: str) -> str:
+    """The version to pin of a package: its newest, or for the driver its release's newest build.
+
+    With ``driver``, every package but those not built per driver release
+    (:data:`pinka_lockcheck.nvidia_gpus.DRIVER_INDEPENDENT_PACKAGES`, which
+    take their newest) takes the newest build of that release, never another
+    release's.
 
     Raises:
-        PinError: If the signature, an index or a package does not check out.
+        NotBuiltError: If a driver package has no build of the driver's release.
     """
-    rpm = checks.rpm_release(source.release)
-    if rpm is None:
+    if not driver or package in nvidia_gpus.DRIVER_INDEPENDENT_PACKAGES:
+        return rpmindex.newest(builds)
+    build = _driver_build(builds, driver)
+    if build is None:
+        raise NotBuiltError(
+            f"{package} has no build of the driver {driver} (the Ubuntu pins' release) in {where}"
+        )
+    return build
+
+
+def pin_rpm_packages(
+    network: Network,
+    source: RpmSource,
+    key_of: Callable[[str], KeyPin],
+    *,
+    driver: str = "",
+    cache: PrimaryCache | None = None,
+    symbols: rpmindex.SymbolQuery | None = None,
+) -> PackagePin:
+    """Read the newest versions of a component's packages from its rpm repositories.
+
+    For x86_64 and aarch64 (``$basearch``), each repository's ``repomd.xml``
+    must verify with its pinned key (a signed repository) or have a sha256
+    Fedora's metalink states over HTTPS (Fedora's and EPEL's, weaker), and its
+    primary index the hash ``repomd.xml`` states; only packages of the
+    architecture and ``noarch`` count. A package of ``distro_packages`` is
+    taken from the distribution's repositories, every other from the vendor's.
+
+    Args:
+        network: The network.
+        source: The release.
+        key_of: A ``repository_keys.keys`` name -> the key (raises :class:`PinError`).
+        driver: For the NVIDIA driver, its upstream release (``580.196.07``):
+            every package is pinned to the newest build of the release, except
+            those not built per release (dkms), pinned to their newest.
+        cache: Primary indexes already read in this run.
+        symbols: The kernel symbols to read with each index (:func:`pin_kernel_floor`).
+
+    Raises:
+        NotBuiltError: If the repositories, which checked out, have no
+            package or no build of the driver's release to pin.
+        PinError: If a repository, an index or a key does not check out.
+    """
+    if checks.rpm_release(source.release) is None:
         raise PinError(f"{source.release} is not an rpm release key")
+    cache = {} if cache is None else cache
     versions: dict[str, dict[str, str]] = {}
     available: dict[str, dict[str, set[str]]] = {}
-    index = []
+    index: list[str] = []
     for arch in APT_ARCHES:
         try:
-            base = str(source.repo["baseurl"]).format(**rpm[1])
+            repositories = checks.rpm_repositories(
+                source.sources, source.component, source.release, arch
+            )
         except KeyError as exc:
             raise PinError(f"{source.repo_name}: no value for placeholder {exc}") from exc
-        base = base.replace("$basearch", arch).rstrip("/")
-        try:
-            repomd = rpmindex.read_repomd(
-                network.download, network.verify_detached, key.keyring, base
-            )
-            primary = rpmindex.read_primary(network.download, repomd, base, network.zstd)
-        except rpmindex.RpmIndexError as exc:
+        except (rpmindex.RpmIndexError, ValueError) as exc:
             raise PinError(str(exc)) from exc
-        index.append(f"{primary.url} {primary.field} {primary.digest}")
-        found = rpmindex.of_arch(primary.packages, arch)
+        own = set(checks.distro_rpm_repositories(source.release, arch))
+        found: dict[str, set[str]] = {}
+        found_in: dict[bool, dict[str, set[str]]] = {True: {}, False: {}}
+        for repo in repositories:
+            line, primary = _rpm_primary(network, repo, key_of, cache, symbols)
+            if line not in index:
+                index.append(line)
+            for name, listed in repo.packages_of(rpmindex.of_arch(primary.packages, arch)).items():
+                found.setdefault(name, set()).update(listed)
+                found_in[repo in own].setdefault(name, set()).update(listed)
+        names = ", ".join(r.name for r in repositories)
         missing = [p for p in source.packages if p not in found]
         if missing:
-            raise PinError(f"{base} ({arch}) has no package {', '.join(missing)}")
-        versions[arch] = {p: rpmindex.newest(found[p]) for p in source.packages}
+            raise NotBuiltError(f"{names} ({arch}) have no package {', '.join(missing)}")
+        picked: dict[str, str] = {}
+        for package in source.packages:
+            from_own = package in source.distro_packages or all(r in own for r in repositories)
+            builds = found_in[from_own].get(package)
+            if not builds:
+                where = "the distribution's" if from_own else "the vendor's"
+                raise NotBuiltError(
+                    f"{package} ({arch}) is in none of {where} repositories ({names})"
+                )
+            picked[package] = _pick(package, builds, driver, f"{names} ({arch})")
+        versions[arch] = picked
         available[arch] = found
     return PackagePin(
         source.component, source.release, versions, source.repo_name, index, available
     )
 
 
-def rpm_sources(lock: Mapping[str, Any], sources: Mapping[str, Any]) -> list[RpmSource]:
-    """The rpm releases of the lock whose component comes from a vendor repository.
+def pin_kernel_floor(
+    network: Network,
+    pin: PackagePin,
+    *,
+    sources: Mapping[str, Any],
+    key_of: Callable[[str], KeyPin],
+    cache: PrimaryCache,
+    symbols: rpmindex.SymbolQuery,
+) -> tuple[str, dict[str, str]]:
+    """The oldest kernel build from which on a release's pinned kernel module package loads.
 
-    A component's source group falls back to its ``default`` entry, as the play's.
+    For a driver source with ``kernel_symbols`` (openSUSE's kmp, built for
+    one kernel): per architecture, the oldest build of the kernel package in
+    the release's own repositories (signed, as :func:`pin_rpm_packages` reads
+    them) from which on every build provides every kernel symbol the pinned
+    module build requires, at its value (:func:`rpmindex.kernel_floor`).
+
+    Returns:
+        The kernel package's name and its oldest build per architecture.
+
+    Raises:
+        PinError: If the source names no ``kernel_symbols``, an index cannot
+            be read, or the newest kernel build does not provide the symbols.
+    """
+    pair = checks.kernel_symbols_of(sources, pin.release)
+    if not pair:
+        raise PinError(f"nvidia_driver of {pin.release} names no kernel_symbols")
+    module, kernel = str(pair["module"]), str(pair["kernel"])
+    floors: dict[str, str] = {}
+    for arch in APT_ARCHES:
+        found: dict[rpmindex.PackageKey, dict[str, str]] = {}
+        for repo in checks.distro_rpm_repositories(pin.release, arch):
+            primary = _rpm_primary(network, repo, key_of, cache, symbols)[1]
+            try:
+                rpmindex.merge_symbols(found, primary.symbols, primary.url)
+            except rpmindex.RpmIndexError as exc:
+                raise PinError(str(exc)) from exc
+        build = (module, arch, pin.versions[arch][module])
+        try:
+            floor = rpmindex.kernel_floor(found, build, kernel)
+        except rpmindex.RpmIndexError as exc:
+            raise PinError(str(exc)) from exc
+        if floor is None:
+            raise PinError(
+                f"the newest {kernel} build ({arch}) of {pin.release} does not provide every"
+                f" kernel symbol {module} {build[2]} requires"
+            )
+        floors[arch] = floor
+    return kernel, floors
+
+
+def rpm_sources(lock: Mapping[str, Any], sources: Mapping[str, Any]) -> list[RpmSource]:
+    """The rpm releases of the lock whose component's entry is verified.
+
+    A component's source group falls back to its ``default`` entry, as the
+    play's; an entry with ``verify`` (no verified source) and an entry
+    without packages (a manual install) are not read.
     """
     found = []
-    for component in COMPONENTS:
-        for release in lock["packages"][component]:
+    for component in RPM_COMPONENTS:
+        for release, pinned in lock["packages"][component].items():
             rpm = checks.rpm_release(str(release))
             if rpm is None:
                 continue
             entries = sources["components"][component]
             entry = entries.get(rpm[0]) or entries.get("default") or {}
-            if entry.get("source") != "vendor_repo":
+            if entry.get("verify") or not entry.get("packages"):
                 continue
-            repo = sources["repositories"][entry["repo"]]
-            if repo.get("type") != "rpm":
-                continue
+            if entry.get("source") == "vendor_repo":
+                repos = [str(entry["repo"]), *(str(r) for r in entry.get("extra_repos") or [])]
+                name = ", ".join(repos)
+                if entry.get("distro_packages"):
+                    name += " and the distribution's repositories"
+            else:
+                name = "the distribution's repositories"
+            packages = tuple(str(p) for p in entry["packages"])
+            own = packages if entry.get("source") == "distro" else ()
             found.append(
                 RpmSource(
-                    component, str(release), str(entry["repo"]), repo, tuple(entry["packages"])
+                    component,
+                    str(release),
+                    name,
+                    sources,
+                    packages,
+                    tuple(str(p) for p in entry.get("distro_packages") or ()) or own,
+                    marked=not isinstance(pinned, Mapping),
                 )
             )
     return found
@@ -580,6 +856,22 @@ def lock_key(network: Network, lock: Mapping[str, Any], name: str) -> KeyPin:
         raise PinError(f"{url} holds {fingerprint}, the lock pins {entry['fingerprint']}")
     sources = [f"the lock's key, taken from {url}, its fingerprint checked"]
     return KeyPin(name, tuple(entry["urls"]), fingerprint, openpgp.key_bytes(data), sources)
+
+
+def _key_of(
+    network: Network, lock: Mapping[str, Any], keys: dict[str, KeyPin], name: str
+) -> KeyPin:
+    """A repository key: one this tool pinned in this run, or the lock's (:func:`lock_key`).
+
+    Raises:
+        PinError: If it is one of this tool's keys that could not be pinned, or
+            the lock's does not check out.
+    """
+    if name not in keys:
+        if name in KEY_URLS:
+            raise PinError(f"the key {name} is not pinned")
+        keys[name] = lock_key(network, lock, name)
+    return keys[name]
 
 
 def apt_sources(lock: Mapping[str, Any], sources: Mapping[str, Any]) -> list[AptSource]:
@@ -1189,13 +1481,8 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
     for source in apt_sources(lock, sources):
         component, release, repo_name = source.component, source.release, source.repo_name
         lines = by_component.setdefault(component, [])
-        key_name = str(source.repo["key"])
         try:
-            if key_name not in keys:
-                if key_name in KEY_URLS:
-                    raise PinError(f"the key {key_name} of {repo_name} is not pinned")
-                keys[key_name] = lock_key(network, lock, key_name)
-            key = keys[key_name]
+            key = _key_of(network, lock, keys, str(source.repo["key"]))
             if release not in codenames:
                 raise PinError(f"no codename for {release} in platform_facts")
             pin = pin_packages(network, source, codenames[release], key)
@@ -1218,50 +1505,8 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
             ],
             "  ",
         )
-    for rpm_source in rpm_sources(lock, sources):
-        component, release, repo_name = (
-            rpm_source.component,
-            rpm_source.release,
-            rpm_source.repo_name,
-        )
-        lines = by_component.setdefault(component, [])
-        key_name = str(rpm_source.repo["key"])
-        try:
-            if key_name not in keys:
-                if key_name in KEY_URLS:
-                    raise PinError(f"the key {key_name} of {repo_name} is not pinned")
-                keys[key_name] = lock_key(network, lock, key_name)
-            key = keys[key_name]
-            pin = pin_rpm_packages(network, rpm_source, key)
-        except (PinError, net.FetchError, OSError, ValueError) as exc:
-            failed.append(f"packages.{component}.{release}: {exc}")
-            lines.append(f"# {release}: NOT PINNED: {exc}")
-            continue
-        lines += _gone(lock, pin, gone)
-        lines.append(f"{release}: {{{render_package_pins(pin.versions)}}}")
-        lines += _comment(
-            [f"repomd.xml of {repo_name} signed by {key.fingerprint}; {i}" for i in pin.index],
-            "  ",
-        )
-        main, other = pin.versions["x86_64"], pin.versions["aarch64"]
-        differ = [p for p, v in main.items() if other[p] != v]
-        lines += _comment(
-            [
-                f"a version per architecture for {', '.join(differ)}: the builds differ"
-                if differ
-                else "the same versions on x86_64 and aarch64"
-            ],
-            "  ",
-        )
-    for component in COMPONENTS:
-        out.append(
-            f"# --- packages.{component} (apt and rpm releases;"
-            " layout: ansible/component-sources.yml)"
-        )
-        out += by_component.get(component) or [
-            "# no release of this component uses a vendor repository"
-        ]
-    out.append("# --- packages.nvidia_driver (Ubuntu releases; Ubuntu's restricted pocket)")
+    driver_lines: list[str] = []
+    driver_versions: set[str] = set()
     for release, pinned in lock["packages"]["nvidia_driver"].items():
         if not str(release).startswith("ubuntu-") or not isinstance(pinned, Mapping):
             continue
@@ -1271,18 +1516,114 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
             driver = pin_driver(network, str(release), codenames[release], list(pinned))
         except (PinError, net.FetchError, OSError, ValueError) as exc:
             failed.append(f"packages.nvidia_driver.{release}: {exc}")
-            out.append(f"# {release}: NOT PINNED: {exc}")
+            driver_lines.append(f"# {release}: NOT PINNED: {exc}")
             continue
-        out += _gone(lock, driver, gone)
+        driver_lines += _gone(lock, driver, gone)
         rendered = ", ".join(f'{p}: "{v}"' for p, v in driver.versions["x86_64"].items())
-        out.append(f"{release}: {{{rendered}}}")
-        out += _comment(
+        driver_lines.append(f"{release}: {{{rendered}}}")
+        driver_lines += _comment(
             [
                 *driver.index,
                 "one version for amd64 and arm64, the newest both list, as the lock pins it",
             ],
             "  ",
         )
+        driver_versions |= {
+            nvidia_gpus.upstream_version(v) for v in driver.versions["x86_64"].values()
+        }
+    key_of = functools.partial(_key_of, network, lock, keys)
+    primaries: PrimaryCache = {}
+    symbols = checks.kernel_symbol_query(sources)
+    kernel_lines: list[str] = []
+    still: list[str] = []
+    for rpm_source in rpm_sources(lock, sources):
+        component, release = rpm_source.component, rpm_source.release
+        lines = by_component.setdefault(component, [])
+        try:
+            upstream = ""
+            if component == "nvidia_driver":
+                if len(driver_versions) != 1:
+                    raise PinError(
+                        "the rpm releases take the upstream release of the Ubuntu pins, and"
+                        f" those pinned {sorted(driver_versions) or 'none'}"
+                    )
+                (upstream,) = driver_versions
+            pin = pin_rpm_packages(
+                network, rpm_source, key_of, driver=upstream, cache=primaries, symbols=symbols
+            )
+        except (PinError, net.FetchError, OSError, ValueError) as exc:
+            if rpm_source.marked and isinstance(exc, NotBuiltError):
+                still.append(f"packages.{component}.{release}: {exc}")
+                lines.append(
+                    f"# {release}: STILL NOT PINNABLE (the lock keeps its TODO(verify)): {exc}"
+                )
+                continue
+            failed.append(f"packages.{component}.{release}: {exc}")
+            lines.append(f"# {release}: NOT PINNED: {exc}")
+            continue
+        lines += _gone(lock, pin, gone)
+        lines.append(f"{release}: {{{render_package_pins(pin.versions)}}}")
+        notes = [*pin.index]
+        if upstream:
+            notes.append(
+                f"the driver {upstream}, the Ubuntu pins' release, newest build;"
+                f" {', '.join(sorted(nvidia_gpus.DRIVER_INDEPENDENT_PACKAGES))}, which no"
+                " driver release names, at its newest"
+            )
+        main, other = pin.versions["x86_64"], pin.versions["aarch64"]
+        differ = [p for p, v in main.items() if other[p] != v]
+        notes.append(
+            f"a version per architecture for {', '.join(differ)}: the builds differ"
+            if differ
+            else "the same versions on x86_64 and aarch64"
+        )
+        lines += _comment(notes, "  ")
+        if component == "nvidia_driver" and checks.kernel_symbols_of(sources, release):
+            try:
+                kernel, floors = pin_kernel_floor(
+                    network,
+                    pin,
+                    sources=sources,
+                    key_of=key_of,
+                    cache=primaries,
+                    symbols=symbols,
+                )
+            except (PinError, net.FetchError) as exc:
+                failed.append(f"{checks.KERNEL_FLOORS}.releases.{release}: {exc}")
+                kernel_lines.append(f"# {release}: NOT PINNED: {exc}")
+                continue
+            rendered = ", ".join(f'{arch}: "{v}"' for arch, v in floors.items())
+            kernel_lines.append(f"{release}: {{{kernel}: {{{rendered}}}}}")
+            kernel_lines += _comment(
+                [
+                    f"the oldest {kernel} build in the release's own repositories from which on"
+                    " every build provides every kernel symbol the pinned module requires, at"
+                    " its value"
+                ],
+                "  ",
+            )
+    for component in COMPONENTS:
+        out.append(
+            f"# --- packages.{component} (apt and rpm releases;"
+            " layout: ansible/component-sources.yml)"
+        )
+        out += by_component.get(component) or [
+            "# no release of this component uses a vendor repository"
+        ]
+    out.append(
+        "# --- packages.nvidia_driver (Ubuntu releases: Ubuntu's restricted pocket; rpm"
+        " releases: ansible/component-sources.yml, at the Ubuntu pins' release)"
+    )
+    out += driver_lines + by_component.get("nvidia_driver", [])
+    out.append(f"# --- {checks.KERNEL_FLOORS}.releases")
+    if not kernel_lines:
+        kernel_lines = [
+            "# no driver source names kernel_symbols"
+            if not symbols.modules
+            else "# none: no release whose driver source names kernel_symbols got its driver"
+            " pins in this run"
+        ]
+    out += kernel_lines
     out.append("# --- containers.images.dcgm_exporter")
     try:
         image = pin_dcgm(network)
@@ -1343,6 +1684,11 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
     if gone:
         out.append(
             f"# {len(gone)} pinned version(s) not in their index; see the NOT IN THE INDEX lines"
+        )
+    if still:
+        out.append(
+            f"# {len(still)} release(s) the lock leaves as TODO(verify) still cannot be pinned;"
+            " see the STILL NOT PINNABLE lines"
         )
     return "\n".join(out) + "\n", [*failed, *gone]
 

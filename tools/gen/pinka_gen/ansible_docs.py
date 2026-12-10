@@ -276,12 +276,17 @@ def component_sources_page(root: Path) -> str:
         rows = []
         for group, entry in groups.items():
             details = {k: v for k, v in entry.items() if k in ("channel", "method", "tier")}
+            repos = [entry["repo"], *entry.get("extra_repos", [])] if entry.get("repo") else []
+            packages = [
+                f"{p} (the distribution's)" if p in entry.get("distro_packages", []) else p
+                for p in entry["packages"]
+            ]
             rows.append(
                 [
                     f"`{group}`",
                     entry["source"],
-                    f"`{entry['repo']}`" if entry.get("repo") else None,
-                    entry["packages"],
+                    ", ".join(f"`{r}`" for r in repos) or None,
+                    packages,
                     details or None,
                     _status(entry),
                 ]
@@ -295,6 +300,8 @@ def component_sources_page(root: Path) -> str:
             where = f"`{repo['uri']}` suite `{repo['suite']}`"
             if repo["components"]:
                 where += " components " + ", ".join(f"`{c}`" for c in repo["components"])
+        elif "metalink" in repo:
+            where = f"metalink `{repo['metalink']}`"
         else:
             where = f"`{repo['baseurl']}`"
         rows.append([f"`{name}`", repo["type"], where, f"`{repo['key']}`", _status(repo)])
@@ -304,16 +311,28 @@ def component_sources_page(root: Path) -> str:
         "`{codename}` the parent release codename, `{major}` the major release, "
         "`{opensuse_release}` `leap/<version>` on openSUSE Leap and SLES and `tumbleweed` on "
         "openSUSE Tumbleweed, "
-        "`{deb_arch}` `amd64` or `arm64`; `$basearch` is expanded by dnf and zypper.\n"
+        "`{deb_arch}` `amd64` or `arm64`, `{cuda_arch}` `x86_64` or `sbsa` (NVIDIA's name "
+        "of aarch64); `$basearch` is expanded by dnf and zypper. A key's `{major}` is the "
+        "major release. A metalink repository (dnf only) is checked through Fedora's "
+        "metalink, which states the hash of its `repomd.xml` over HTTPS: weaker than a "
+        "signature of the repository, though dnf still checks each package's signature.\n"
     )
     return "".join(out)
 
 
 def _status(entry: dict[str, Any]) -> str:
     verify = entry.get("verify")
-    if not verify:
-        return "verified"
-    return "unverified: " + str(verify).split(":", 1)[1].strip()
+    if verify:
+        return "unverified: " + _reason(verify)
+    status = "verified"
+    if "distros" in entry:
+        listed = ", ".join(f"`{d}`" for d in entry["distros"])
+        status += f" on {listed} only; elsewhere unverified: {_reason(entry['other_distros'])}"
+    return status
+
+
+def _reason(text: object) -> str:
+    return str(text).split(":", 1)[1].strip()
 
 
 def accounts_page(root: Path) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from pinka_test_distros import targets as test_targets
 from pinka_test_distros.harness import STAGES as TEST_STAGES
 
 VERSIONS_LOCK_PREFIX = "@versions.lock:"
+# The lock's mark of a value not verified yet (pinka_gen.versions imports this module).
+MARKER = "TODO(verify)"
 
 
 def load_yaml(path: Path) -> Any:  # noqa: ANN401 - YAML document
@@ -85,18 +88,100 @@ def dump_json(data: Any, source: str) -> str:  # noqa: ANN401 - JSON document
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
-def bootstrap_installs_nvidia_driver(drivers: dict[str, Any], group: str) -> bool:
-    """Whether bootstrap installs the NVIDIA driver on a source group.
+# The release keys of each source group's fixed releases, as the play's
+# release identity forms them (ansible/filter_plugins/pinka.py,
+# release_identity): SLES and openSUSE derivatives use Leap's.
+RELEASE_KEY_PREFIXES = {
+    "ubuntu": "ubuntu-",
+    "debian": "debian-",
+    "fedora": "fedora-",
+    "rhel_like": "el-",
+    "opensuse": "opensuse-leap-",
+}
+
+
+def rule_release_keys(rule: dict[str, Any], known: Iterable[str]) -> list[str] | None:
+    """The release keys of the lock an OS rule of the support matrix covers.
+
+    Args:
+        rule: An OS rule with a ``source_group`` (lock references resolved).
+        known: The release keys the lock names (``packages.nvidia_driver``).
+
+    Returns:
+        None for a rolling release (not pinned). The keys the rule's
+        ``version_id`` or ``version_id_in`` name (``version_major_in`` on the
+        RHEL-compatible releases). A derivative that takes its parent's
+        release from a codename (``UBUNTU_CODENAME``, ``DEBIAN_CODENAME``)
+        may be any key of the group the lock names; any other rule, none: a
+        derivative mapped by its version or SLES may map to a key of another
+        release (a Fedora derivative to ``el-<fedora version>``), so
+        preflight cannot say that bootstrap installs a pinned driver there.
+    """
+    if rule.get("release_model") == "rolling":
+        return None
+    group = str(rule["source_group"])
+    prefix = RELEASE_KEY_PREFIXES.get(group)
+    if prefix is None:
+        return []
+    match = rule.get("match") or {}
+    if "version_id" in match:
+        versions = [match["version_id"]]
+    elif "version_id_in" in match:
+        versions = list(match["version_id_in"])
+    elif group == "rhel_like" and "version_major_in" in match:
+        versions = list(match["version_major_in"])
+    elif str(rule.get("parent_from", "")).endswith("_CODENAME"):
+        return sorted(k for k in known if k.startswith(prefix))
+    else:
+        return []
+    return [f"{prefix}{v}" for v in versions]
+
+
+def driver_pinned(lock_drivers: dict[str, Any], release_key: str) -> bool:
+    """Whether the lock has verified driver pins for a release.
+
+    As the play's ``pinka_lock_pinned`` filter decides it.
+    """
+    entry = lock_drivers.get(release_key)
+    if not isinstance(entry, dict) or not entry:
+        return False
+    return not any(MARKER in str(v) for v in entry.values())
+
+
+def rule_distros(rule: dict[str, Any]) -> list[str]:
+    """The distribution IDs a support-matrix rule matches by ``ID`` (none for ``ID_LIKE``)."""
+    match = rule.get("match") or {}
+    if "id" in match:
+        return [str(match["id"])]
+    return [str(d) for d in match.get("id_in") or []]
+
+
+def bootstrap_installs_nvidia_driver(
+    drivers: dict[str, Any],
+    group: str,
+    release_keys: list[str] | None = None,
+    lock_drivers: dict[str, Any] | None = None,
+    distros: Sequence[str] = (),
+) -> bool:
+    """Whether bootstrap installs the NVIDIA driver on a source group's releases.
 
     With ``install_nvidia_driver: auto``.
 
     As provider_baremetal's ``nvidia.yml`` decides it: the group's entry, else
     the ``default`` one; bootstrap installs a driver whose entry names packages
-    and has no ``verify``, and stops for every other.
+    and has no ``verify`` (and, with ``distros``, lists every distribution ID
+    the rule matches; a rule matched by ``ID_LIKE`` names none), on a
+    fixed release only where the lock has verified pins of it, on a rolling
+    release only when every package comes from one repository (no
+    ``distro_packages`` beside a vendor's), and stops for every other.
 
     Args:
         drivers: ``components.nvidia_driver`` of ``ansible/component-sources.yml``.
         group: A source group.
+        release_keys: The fixed releases' keys (:func:`rule_release_keys`), None
+            for a rolling release; bootstrap installs only if it does on each.
+        lock_drivers: ``packages.nvidia_driver`` of the lock.
+        distros: The rule's distribution IDs (:func:`rule_distros`).
 
     Returns:
         True where bootstrap installs it.
@@ -107,14 +192,25 @@ def bootstrap_installs_nvidia_driver(drivers: dict[str, Any], group: str) -> boo
             preflight is not given, so preflight could not tell.
     """
     entry = drivers.get(group) or drivers["default"]
-    installs = bool(entry.get("packages")) and "verify" not in entry
+    listed = entry.get("distros")
+    installs = (
+        bool(entry.get("packages"))
+        and "verify" not in entry
+        and (listed is None or (bool(distros) and set(distros) <= set(listed)))
+    )
     if installs and entry.get("source") == "community":
         raise ValueError(
             f"ansible/component-sources.yml: nvidia_driver of {group} comes from a community "
             "repository: preflight cannot tell whether bootstrap installs it (it is not given "
             "--allow-community-repos); give preflight that consent first"
         )
-    return installs
+    if release_keys is None:
+        return installs and not entry.get("distro_packages")
+    return (
+        installs
+        and bool(release_keys)
+        and all(driver_pinned(lock_drivers or {}, k) for k in release_keys)
+    )
 
 
 def pending_verification(
@@ -195,7 +291,8 @@ def support_matrix_json(root: Path) -> str:
     """Compile ``preflight/support-matrix.yml``.
 
     Each OS rule with a ``source_group`` gets ``bootstrap_installs_nvidia_driver``
-    from that group's ``nvidia_driver`` in ``ansible/component-sources.yml``. A
+    from that group's ``nvidia_driver`` in ``ansible/component-sources.yml`` and,
+    on a fixed release, the lock's driver pins of the rule's release keys. A
     rule marked ``pending_verification`` keeps it only while the latest
     ``make test-distros`` run of its targets has not passed
     (:func:`pending_verification`, from ``tests/distros/results.yml``).
@@ -217,6 +314,7 @@ def support_matrix_json(root: Path) -> str:
     if not isinstance(resolved, dict):
         raise TypeError("support matrix must be a mapping")
     drivers = load_yaml(root / "ansible/component-sources.yml")["components"]["nvidia_driver"]
+    lock_drivers = dict(lock["packages"]["nvidia_driver"])
     targets = test_targets.load(root / "tests/distros/targets.yml")
     latest = test_results.latest(test_results.load(root / "tests/distros/results.yml"))
     for rule in resolved["os"]:
@@ -225,12 +323,16 @@ def support_matrix_json(root: Path) -> str:
         if "source_group" in rule:
             group = str(rule["source_group"])
             rule["bootstrap_installs_nvidia_driver"] = bootstrap_installs_nvidia_driver(
-                drivers, group
+                drivers,
+                group,
+                rule_release_keys(rule, lock_drivers),
+                lock_drivers,
+                rule_distros(rule),
             )
     return dump_json(
         resolved,
-        "preflight/support-matrix.yml, ansible/component-sources.yml (nvidia_driver) and"
-        " tests/distros/results.yml (pending_verification)",
+        "preflight/support-matrix.yml, ansible/component-sources.yml and versions.lock.yml"
+        " (nvidia_driver) and tests/distros/results.yml (pending_verification)",
     )
 
 

@@ -1,8 +1,9 @@
 # Managed by pinka (ansible/roles/incus/vars/suse.yml). Local changes will be overwritten.
 #
-# TODO(verify): group, unit and path names of the Incus packages of this
-# family (its mirrors are not reachable from the build environment). Upstream
-# Incus (incus-user --group) and the Debian packaging use these names.
+# Group, unit and file names as openSUSE packages Incus (verified in Leap
+# 15.6's incus 6.8-bp156.5.1 on 2026-12-10: sysusers.d/incus.conf, the systemd
+# units, /usr/bin/incus). Its socket units listen on /run/incus/unix.socket,
+# where Incus's client looks first; the daemon's data stays in /var/lib/incus.
 incus_groups: {user: incus, admin: incus-admin}
 incus_units: {daemon: incus.service, user_socket: incus-user.socket}
 incus_cli: /usr/bin/incus

@@ -42,6 +42,7 @@ fsmonitor
 getenforce
 gpasswd
 gpgv
+gpucomp
 huggingface
 hyperparameters
 incusbr
@@ -52,6 +53,8 @@ journalctl
 kaplan
 katex
 keyserver
+kmod
+ksym
 libdnf
 libexec
 libnvidia
@@ -64,6 +67,7 @@ lvchange
 lvextend
 lvmthin
 lxcfs
+metalink
 micromamba
 miniplat
 mkinitcpio
@@ -86,6 +90,7 @@ overcommitted
 pacman
 passdown
 peercred
+persistenced
 pgdg
 pgdump
 pgpass

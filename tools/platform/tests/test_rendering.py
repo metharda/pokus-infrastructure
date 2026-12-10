@@ -650,6 +650,7 @@ def test_nothing_outside_the_agents_set_is_visible(fixture: str) -> None:
         f"{layout.VAR_LIB}/git/{p}.git",
         "/var/lib/docker/volumes",
         "/var/lib/incus/unix.socket",
+        "/run/incus/unix.socket",
         "/run/docker.sock",
     ]
     for path in forbidden:

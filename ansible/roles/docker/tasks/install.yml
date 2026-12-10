@@ -6,7 +6,7 @@
 # component before anything is installed.
 - name: Look up the Docker source
   ansible.builtin.set_fact:
-    docker_source: "{{ pinka_component_sources | pinka_component_source('docker', pinka_source_group) }}"
+    docker_source: "{{ pinka_component_sources | pinka_component_source('docker', pinka_source_group, pinka_distro) }}"
     docker_versions: "{{ pinka_versions.packages | pinka_lock_packages('docker', pinka_release_key, ansible_facts['architecture']) }}"
 
 - name: Refuse an unverified Docker source
@@ -15,8 +15,8 @@
       - docker_source.verify is not defined
     fail_msg: >-
       ansible/component-sources.yml marks the Docker source for {{ pinka_source_group }}
-      as unverified ({{ docker_source.verify | default('') }}); verify it first
-      (docs/how-to/update-versions.md).
+      as unverified ({{ docker_source.verify | default('') }}): pinka installs it on
+      this release only once the source is verified (docs/how-to/update-versions.md).
     quiet: true
 
 - name: Record that pinka installs Docker Engine

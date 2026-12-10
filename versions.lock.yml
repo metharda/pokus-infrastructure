@@ -347,7 +347,8 @@ repository_keys:
   source: >-
     Keys downloaded from the listed URLs and fingerprinted with gpg and with
     the lock checker's own OpenPGP parser; the Zabbly and Tailscale keys with
-    make lock-pins at 2026-10-17T22:47:21Z (their comments name the
+    make lock-pins at 2026-10-17T22:47:21Z, the openSUSE, SUSE, Fedora, EPEL
+    and NVIDIA driver keys at 2026-12-10T05:37:45Z (their comments name the
     cross-checks)
   keys:
     docker-deb:
@@ -395,6 +396,82 @@ repository_keys:
       # publishes this fingerprint; keyserver.ubuntu.com holds the same key.
       urls: ["https://pkgs.zabbly.com/key.asc"]
       fingerprint: 4EFC590696CB15B87C73A3AD82CC8797C838DCFD
+    # The distributions' own keys (make lock-pins at 2026-12-10T05:37:45Z,
+    # every URL carrying the one key): make lock-pins and make lock-check check
+    # the openSUSE and SUSE repositories' repomd.xml signatures with them; the
+    # Fedora and EPEL repositories are read through Fedora's metalink, and
+    # dnf checks their packages with these keys. No role installs the
+    # distributions' keys, which their installations carry; EPEL's is
+    # installed with the EPEL repository.
+    opensuse:
+      # Leap 15.6's and 16.0's oss repositories and update/leap/15.6/oss;
+      # keyserver.ubuntu.com holds the same key; openSUSE's wiki page of its
+      # keys could not be read (HTTP 403).
+      urls:
+        - https://download.opensuse.org/distribution/leap/16.0/repo/oss/repodata/repomd.xml.key
+        - https://download.opensuse.org/distribution/leap/15.6/repo/oss/repodata/repomd.xml.key
+        - https://download.opensuse.org/update/leap/15.6/oss/repodata/repomd.xml.key
+      fingerprint: AD485664E901B867051AB15F35A2F86E29B700A4
+    suse:
+      # update/leap/15.6/sle (SUSE's builds for Leap 15.6); SUSE's page of its
+      # signing keys publishes this fingerprint; keyserver.ubuntu.com holds
+      # the same key.
+      urls: ["https://download.opensuse.org/update/leap/15.6/sle/repodata/repomd.xml.key"]
+      fingerprint: 7F009157B127B994D5CFBE76F74F09BC3FA1D6CE
+    opensuse-backports:
+      # update/leap/15.6/backports; keyserver.ubuntu.com holds the same key.
+      urls: ["https://download.opensuse.org/update/leap/15.6/backports/repodata/repomd.xml.key"]
+      fingerprint: F044C2C507A1262B538AAADD8A49EB0325DB7AE0
+    fedora-43:
+      # fedora-repos' sources (rawhide and f43); fedoraproject.org/security
+      # publishes this fingerprint; keyserver.ubuntu.com holds the same key.
+      urls:
+        - https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-43-primary
+        - https://src.fedoraproject.org/rpms/fedora-repos/raw/f43/f/RPM-GPG-KEY-fedora-43-primary
+      fingerprint: C6E7F081CF80E13146676E88829B606631645531
+    fedora-44:
+      # As fedora-43's (rawhide and f44).
+      urls:
+        - https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-44-primary
+        - https://src.fedoraproject.org/rpms/fedora-repos/raw/f44/f/RPM-GPG-KEY-fedora-44-primary
+      fingerprint: 36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6
+    epel-9:
+      # EPEL's download server and epel-release's sources (epel9);
+      # fedoraproject.org/security publishes this fingerprint;
+      # keyserver.ubuntu.com holds the same key.
+      urls:
+        - https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
+        - https://src.fedoraproject.org/rpms/epel-release/raw/epel9/f/RPM-GPG-KEY-EPEL-9
+      fingerprint: FF8AD1344597106ECE813B918A3872BF3228467C
+    epel-10:
+      # As epel-9's (epel10); keyserver.ubuntu.com does not hold it (HTTP 404).
+      urls:
+        - https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10
+        - https://src.fedoraproject.org/rpms/epel-release/raw/epel10/f/RPM-GPG-KEY-EPEL-10
+      fingerprint: 7D8D15CBFC4E62688591FB2633D98517E37ED158
+    # NVIDIA's driver repositories (make lock-pins at 2026-12-10T05:37:45Z).
+    # NVIDIA publishes the fingerprints nowhere apart from the key files.
+    nvidia-cuda-rhel9:
+      # The CUDA repository of RHEL 9 (x86_64 and sbsa: one key);
+      # keyserver.ubuntu.com does not hold it (HTTP 404).
+      urls:
+        - https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/D42D0685.pub
+        - https://developer.download.nvidia.com/compute/cuda/repos/rhel9/sbsa/D42D0685.pub
+      fingerprint: 610C7B14E068A878070DA4E99CD0A493D42D0685
+    nvidia-cuda-rhel10:
+      # As nvidia-cuda-rhel9's, for RHEL 10.
+      urls:
+        - https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64/CDF6BA43.pub
+        - https://developer.download.nvidia.com/compute/cuda/repos/rhel10/sbsa/CDF6BA43.pub
+      fingerprint: 327FC5D76A76DC2099AEF71F7ABC4241CDF6BA43
+    nvidia-opensuse:
+      # NVIDIA's openSUSE repository (Leap 16.0, 15.6 and Tumbleweed: one
+      # key); keyserver.ubuntu.com holds the same key.
+      urls:
+        - https://download.nvidia.com/opensuse/leap/16.0/repodata/repomd.xml.key
+        - https://download.nvidia.com/opensuse/leap/15.6/repodata/repomd.xml.key
+        - https://download.nvidia.com/opensuse/tumbleweed/repodata/repomd.xml.key
+      fingerprint: 2FB03195DECD49492BD1C17AB1D0D788DB27FD5A
 
 packages:
   # Package versions per component and distribution release
@@ -424,6 +501,13 @@ packages:
     Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z,
     the version of the apt releases in each release's primary index for both
     architectures, with repomd.xml's signature and the index sha256 checked.
+    Docker on openSUSE Leap, Incus on Fedora and Leap 15.6 and the NVIDIA
+    driver on the RHEL-compatible releases and Leap 16.0: make lock-pins at
+    2026-12-10T05:37:45Z, from the repositories of
+    ansible/component-sources.yml for both architectures (openSUSE's,
+    SUSE's and NVIDIA's with repomd.xml's signature by the pinned key,
+    Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states
+    it over HTTPS), each index's hash checked.
     verified_on is the oldest of these reads.
   docker:
     ubuntu-24.04:
@@ -474,11 +558,20 @@ packages:
       containerd.io: "2.3.6-1.el10"
       docker-buildx-plugin: "0.37.1-1.el10"
       docker-compose-plugin: "5.6.0-1.el10"
-    # openSUSE ships Docker in the distribution; its versions are not pinned
-    # yet (download.opensuse.org answers, but make lock-pins and make
-    # lock-check read only vendor repositories signed with a pinned key).
-    opensuse-leap-15.6: "TODO(verify)"
-    opensuse-leap-16.0: "TODO(verify)"
+    # openSUSE's own Docker, the newest its default repositories hold (make
+    # lock-pins at 2026-12-10T05:37:45Z, the same on x86_64 and aarch64):
+    # Leap 15.6's docker and docker-buildx from update/leap/15.6/sle (SUSE's
+    # key), its docker-compose from the oss repository; Leap 16.0's from its
+    # one repository. Docker 28.5.1 and 29.7.2 enable CDI themselves (28.2
+    # and later).
+    opensuse-leap-15.6:
+      docker: "28.5.1_ce-150000.243.1"
+      docker-compose: "2.22.0-bp156.1.11"
+      docker-buildx: "0.29.0-150000.243.1"
+    opensuse-leap-16.0:
+      docker: "29.7.2_ce-160000.8.1"
+      docker-compose: "2.33.1-160000.5.1"
+      docker-buildx: "0.36.1-160000.8.1"
   nvidia_container_toolkit:
     # One repository for every apt and every rpm distribution.
     ubuntu-24.04: &nvidia_ctk_deb
@@ -511,7 +604,14 @@ packages:
     # being installable once two newer builds are out; make lock-check fails
     # then. Zabbly builds each architecture separately and the version names
     # the build, so each release has a version per architecture.
-    # Fedora, EPEL/COPR and openSUSE repositories are not verified yet.
+    # Fedora and openSUSE Leap 15.6: the distribution's own Incus (not LTS),
+    # the newest their default repositories hold (make lock-pins at
+    # 2026-12-10T05:37:45Z, the same on x86_64 and aarch64): Fedora's updates
+    # build, renewed at each maintenance update (its release build was 6.15
+    # on 43 and 6.19.1 on 44; incus requires incus-client at its own build),
+    # Leap 15.6's from update/leap/15.6/backports. Leap 16.0 has no Incus and
+    # neither EPEL nor Zabbly builds one for the RHEL-compatible releases:
+    # those stay unverified, a known limit (preflight/support-matrix.yml).
     ubuntu-24.04:
       incus: {x86_64: "1:6.0.7-ubuntu24.04-202611302340", aarch64: "1:6.0.7-ubuntu24.04-202612010440"}
     ubuntu-26.04:
@@ -520,11 +620,11 @@ packages:
       incus: {x86_64: "1:6.0.7-ubuntu22.04-202611302339", aarch64: "1:6.0.7-ubuntu22.04-202612010435"}
     debian-13:
       incus: {x86_64: "1:6.0.7-debian13-202611302336", aarch64: "1:6.0.7-debian13-202612010436"}
-    fedora-43: "TODO(verify)"
-    fedora-44: "TODO(verify)"
+    fedora-43: {incus: "6.23-3.fc43"}
+    fedora-44: {incus: "6.23-3.fc44"}
     el-9: "TODO(verify)"
     el-10: "TODO(verify)"
-    opensuse-leap-15.6: "TODO(verify)"
+    opensuse-leap-15.6: {incus: "6.8-bp156.5.1"}
     opensuse-leap-16.0: "TODO(verify)"
   nvidia_driver:
     # Bare-metal and VM hosts with install_nvidia_driver: auto.
@@ -532,8 +632,16 @@ packages:
     # vLLM image needs; Ubuntu's restricted pocket (-updates and -security,
     # amd64 and arm64) read on 2026-12-04, when the versions pinned on
     # 2026-10-05 and 2026-11-12 were no longer in the index; one upstream
-    # release on every Ubuntu release, so one GPU list. The lock's other
-    # releases have no verified driver source yet (ansible/component-sources.yml).
+    # release on every Ubuntu release, so one GPU list. The rpm releases
+    # (make lock-pins at 2026-12-10T05:37:45Z) take the Ubuntu pins' release,
+    # 580.196.07, so the same GPU list holds, the same on x86_64 and aarch64:
+    # on the RHEL-compatible releases NVIDIA's CUDA repository's compute-only
+    # set (epoch 3) and EPEL's dkms, the newest there (kmod-nvidia-open-dkms
+    # requires dkms 3.1.8 or later); on Leap 16.0 openSUSE's signed open kmp,
+    # built for the kernel 6.12.0-160000.41, and NVIDIA's userspace packages.
+    # Leap 15.6's signed kmp stops at 580.126.18 (update/leap/15.6/sle), so
+    # Leap 15.6 stays unverified and its driver is installed by hand, as on
+    # Debian and Fedora, which have no verified driver source.
     ubuntu-24.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.24.04.1"}
     ubuntu-22.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.22.04.1"}
     # After the others: lock-pins reads the GPU list from the first release.
@@ -541,10 +649,37 @@ packages:
     debian-13: "TODO(verify)"
     fedora-43: "TODO(verify)"
     fedora-44: "TODO(verify)"
-    el-9: "TODO(verify)"
-    el-10: "TODO(verify)"
+    el-9:
+      kmod-nvidia-open-dkms: "3:580.196.07-1.el9"
+      nvidia-driver-cuda: "3:580.196.07-1.el9"
+      nvidia-driver-cuda-libs: "3:580.196.07-1.el9"
+      nvidia-kmod-common: "3:580.196.07-1.el9"
+      nvidia-modprobe: "3:580.196.07-1.el9"
+      nvidia-persistenced: "3:580.196.07-1.el9"
+      libnvidia-ml: "3:580.196.07-1.el9"
+      libnvidia-cfg: "3:580.196.07-1.el9"
+      libnvidia-gpucomp: "3:580.196.07-1.el9"
+      dkms: "3.4.4-1.el9"
+    el-10:
+      kmod-nvidia-open-dkms: "3:580.196.07-1.el10"
+      nvidia-driver-cuda: "3:580.196.07-1.el10"
+      nvidia-driver-cuda-libs: "3:580.196.07-1.el10"
+      nvidia-kmod-common: "3:580.196.07-1.el10"
+      nvidia-modprobe: "3:580.196.07-1.el10"
+      nvidia-persistenced: "3:580.196.07-1.el10"
+      libnvidia-ml: "3:580.196.07-1.el10"
+      libnvidia-cfg: "3:580.196.07-1.el10"
+      libnvidia-gpucomp: "3:580.196.07-1.el10"
+      dkms: "3.4.4-1.el10_3"
     opensuse-leap-15.6: "TODO(verify)"
-    opensuse-leap-16.0: "TODO(verify)"
+    opensuse-leap-16.0:
+      nvidia-open-driver-G06-signed-kmp-default: "580.196.07_k6.12.0_160000.41-160000.1.1"
+      nvidia-compute-utils-G06: "580.196.07-lp160.49.1"
+      nvidia-compute-G06: "580.196.07-lp160.49.1"
+      nvidia-common-G06: "580.196.07-lp160.49.1"
+      libnvidia-gpucomp-G06: "580.196.07-lp160.49.1"
+      nvidia-modprobe: "580.196.07-lp160.2.1"
+      nvidia-persistenced: "580.196.07-lp160.2.1"
   tailscale:
     # make lock-pins on 2026-10-17: the newest version in the signed index of
     # each apt release, the same on x86_64 and aarch64 (the upstream release
@@ -641,6 +776,28 @@ nvidia_driver_gpus:
         "1D16", "1D33", "1D34", "1D52", "1D81", "1DB1", "1DB3", "1DB4", "1DB5", "1DB6", "1DB7", "1DB8",
         "1DBA", "1DF0", "1DF2", "1DF6"
       ]
+
+nvidia_driver_kernels:
+  # The oldest build of the kernel package from which on each kernel module
+  # package pin loads into every build, per architecture: openSUSE's signed
+  # kmp is built for one kernel and requires each kernel symbol it uses at
+  # that build's value (ksym(default:<symbol>) = <crc>). With
+  # install_nvidia_driver: auto the play stops when the running kernel (the
+  # package that provides its kernel-uname-r) is another package or an
+  # older build. make lock-pins computes it from the signed primary index
+  # the kmp pin comes from (the release's own repositories); make lock-check
+  # recomputes it.
+  verified_on: 2026-12-10
+  source: >-
+    make lock-pins at 2026-12-10T09:07:05Z: openSUSE's
+    distribution/leap/16.0/repo/oss, its repomd.xml signed by the pinned
+    openSUSE key and the primary index's hash checked; the ksym(...)
+    requirements of the pinned nvidia-open-driver-G06-signed-kmp-default
+    against the ksym(...) provides of every kernel-default build there, per
+    architecture, in rpm's order: the oldest build from which on every
+    newer build provides them all.
+  releases:
+    opensuse-leap-16.0: {kernel-default: {x86_64: "6.12.0-160000.6.1", aarch64: "6.12.0-160000.33.1"}}
 
 ansible_collections:
   # Galaxy's artifact of each version and its sha256 are the only pins.

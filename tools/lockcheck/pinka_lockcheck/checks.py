@@ -641,7 +641,13 @@ def gpu_coverage_findings(doc: Mapping[str, Any]) -> list[Finding]:
     for release, packages in pins.items():
         if not isinstance(packages, Mapping) or not _verified(*packages.values()):
             continue
-        upstream = sorted({nvidia_gpus.upstream_version(str(v)) for v in packages.values()})
+        upstream = sorted(
+            {
+                nvidia_gpus.driver_release(str(v))
+                for name, v in packages.items()
+                if name not in nvidia_gpus.DRIVER_INDEPENDENT_PACKAGES
+            }
+        )
         if not any(version in releases for version in upstream):
             findings.append(
                 Finding(
@@ -766,6 +772,189 @@ def rpm_release(release: str) -> tuple[str, dict[str, str]] | None:
     return None
 
 
+# NVIDIA's CUDA repositories name the 64-bit Arm server architecture sbsa
+# (cuda-rhel<major>.repo: .../rhel<major>/sbsa); the pkg role's
+# pkg_cuda_arches is the same table.
+CUDA_ARCHES = {"x86_64": "x86_64", "aarch64": "sbsa"}
+
+OPENSUSE = "https://download.opensuse.org"
+# The one metalink service whose stated hashes stand in for a signature of
+# repomd.xml (Fedora's and EPEL's repositories, which sign only packages).
+METALINK_SERVICE = "https://mirrors.fedoraproject.org/metalink?"
+FEDORA_METALINK = METALINK_SERVICE + "repo={repo}&arch={arch}"
+
+# The default repositories of each openSUSE Leap release the lock pins, by the
+# key that signs each one's repomd.xml (repository_keys.keys), updates first
+# (read on 2026-12-09: Leap 15.6 enables these four by default
+# (openSUSE-repos-Leap), update/leap/15.6/sle signed by SUSE's key and
+# update/leap/15.6/backports by openSUSE Backports'; Leap 16.0 has one
+# repository, which holds its updates too; update/leap/16.0 does not exist).
+OPENSUSE_REPOSITORIES: dict[str, tuple[tuple[str, str], ...]] = {
+    "15.6": (
+        ("update/leap/15.6/sle", "suse"),
+        ("update/leap/15.6/backports", "opensuse-backports"),
+        ("update/leap/15.6/oss", "opensuse"),
+        ("distribution/leap/15.6/repo/oss", "opensuse"),
+    ),
+    "16.0": (("distribution/leap/16.0/repo/oss", "opensuse"),),
+}
+
+
+@dataclass(frozen=True)
+class RpmRepository:
+    """An rpm repository the lock tools read, for one architecture.
+
+    Attributes:
+        name: What the messages call it (a ``component-sources.yml``
+            repository, or the distribution's).
+        base: Its base URL (where ``repodata/`` is), for a signed repository.
+        key: The ``repository_keys.keys`` entry whose key must sign its
+            ``repomd.xml``; empty for a metalink repository.
+        metalink: Fedora's metalink for it, for a repository without a
+            signature (:func:`pinka_lockcheck.rpmindex.read_metalink_repomd`).
+        include: The only packages dnf takes from it (``includepkgs``);
+            empty for every package.
+    """
+
+    name: str
+    base: str = ""
+    key: str = ""
+    metalink: str = ""
+    include: tuple[str, ...] = ()
+
+    def packages_of(self, packages: Mapping[str, set[str]]) -> dict[str, set[str]]:
+        """Of an index's ``{name: versions}``, those dnf takes from this repository."""
+        return {n: v for n, v in packages.items() if not self.include or n in self.include}
+
+
+def rpm_values(release: str, arch: str) -> dict[str, str]:
+    """The placeholder values of an rpm release's repository URLs and key names, per architecture.
+
+    Args:
+        release: An rpm release key (:func:`rpm_release`).
+        arch: ``x86_64`` or ``aarch64``.
+
+    Raises:
+        ValueError: For a release key that is not of an rpm release.
+    """
+    rpm = rpm_release(release)
+    if rpm is None:
+        raise ValueError(f"{release} is not an rpm release key")
+    return {**rpm[1], "cuda_arch": CUDA_ARCHES.get(arch, arch)}
+
+
+def vendor_rpm_repository(
+    name: str, repo: Mapping[str, Any], release: str, arch: str
+) -> RpmRepository:
+    """A ``component-sources.yml`` rpm repository for one release and architecture.
+
+    ``{major}``, ``{opensuse_release}`` and ``{cuda_arch}`` are filled in its
+    ``baseurl`` or ``metalink`` and its ``key`` name, ``$basearch`` with the
+    architecture, as dnf and zypper do.
+
+    Raises:
+        rpmindex.RpmIndexError: If it is not an rpm repository or has neither a
+            ``baseurl`` nor a ``metalink``.
+        KeyError: For a placeholder without a value.
+    """
+    if repo.get("type") != "rpm":
+        raise rpmindex.RpmIndexError(f"repository {name} is not an rpm repository")
+    values = rpm_values(release, arch)
+    key = str(repo["key"]).format(**values)
+    include = tuple(str(p) for p in repo.get("includepkgs") or ())
+    if repo.get("metalink"):
+        url = str(repo["metalink"]).format(**values).replace("$basearch", arch)
+        if not url.startswith(METALINK_SERVICE):
+            raise rpmindex.RpmIndexError(
+                f"repository {name}: a metalink is read only from {METALINK_SERVICE}, not {url}"
+            )
+        return RpmRepository(name, key=key, metalink=url, include=include)
+    if not repo.get("baseurl"):
+        raise rpmindex.RpmIndexError(f"repository {name} has neither a baseurl nor a metalink")
+    base = str(repo["baseurl"]).format(**values).replace("$basearch", arch).rstrip("/")
+    return RpmRepository(name, base=base, key=key, include=include)
+
+
+def distro_rpm_repositories(release: str, arch: str) -> tuple[RpmRepository, ...]:
+    """The distribution's own repositories of an rpm release, updates first.
+
+    openSUSE Leap's are signed with the keys the lock pins
+    (:data:`OPENSUSE_REPOSITORIES`); Fedora's are not signed and are read
+    through Fedora's metalink: ``updates-released-f<n>``, then ``fedora-<n>``.
+    The RHEL-compatible releases' own repositories are not read (no
+    component of theirs comes from them).
+
+    Args:
+        release: An rpm release key.
+        arch: ``x86_64`` or ``aarch64``.
+
+    Returns:
+        The repositories, none for a release whose are not known.
+    """
+    rpm = rpm_release(release)
+    if rpm is None:
+        return ()
+    group, values = rpm
+    if group == "opensuse":
+        version = values["opensuse_release"].removeprefix("leap/")
+        return tuple(
+            RpmRepository(f"openSUSE {path}", base=f"{OPENSUSE}/{path}", key=key)
+            for path, key in OPENSUSE_REPOSITORIES.get(version, ())
+        )
+    if group == "fedora":
+        major = values["major"]
+        return tuple(
+            RpmRepository(f"Fedora {repo}", metalink=FEDORA_METALINK.format(repo=repo, arch=arch))
+            for repo in (f"updates-released-f{major}", f"fedora-{major}")
+        )
+    return ()
+
+
+def rpm_repositories(
+    sources: Mapping[str, Any], component: str, release: str, arch: str
+) -> list[RpmRepository]:
+    """The repositories an rpm release installs a component's pinned versions from.
+
+    A component from the distribution: the release's own repositories. One
+    from a vendor: its vendor repositories (``repo``, then ``extra_repos``),
+    and the release's own too where the entry names ``distro_packages``
+    (openSUSE's signed kmp beside NVIDIA's userspace): dnf and zypper install
+    a pinned version from any enabled repository.
+
+    Raises:
+        rpmindex.RpmIndexError: For a source the lock tools do not read (a community
+            repository) or a distribution source on a release whose
+            repositories are not known.
+        KeyError: As :func:`vendor_rpm_repository`.
+    """
+    group, _ = rpm_release(release) or ("", {})
+    entries = sources["components"].get(component) or {}
+    entry = entries.get(group) or entries.get("default") or {}
+    found: list[RpmRepository] = []
+    if entry.get("source") == "vendor_repo":
+        for name in [entry["repo"], *(entry.get("extra_repos") or [])]:
+            if name not in sources["repositories"]:
+                raise rpmindex.RpmIndexError(
+                    f"{component}: no repository {name} in ansible/component-sources.yml"
+                )
+            found.append(
+                vendor_rpm_repository(str(name), sources["repositories"][name], release, arch)
+            )
+    elif entry.get("source") != "distro":
+        raise rpmindex.RpmIndexError(
+            f"no package index is known for source {entry.get('source')!r} on {release}"
+            " (ansible/component-sources.yml)"
+        )
+    if entry.get("source") == "vendor_repo" and not entry.get("distro_packages"):
+        return found
+    own = distro_rpm_repositories(release, arch)
+    if not own:
+        raise rpmindex.RpmIndexError(
+            f"no package index is known for the distribution's repositories of {release}"
+        )
+    return found + list(own)
+
+
 def _read_bytes(path: str) -> bytes:
     return Path(path).read_bytes()
 
@@ -785,7 +974,10 @@ class _Indexes:
     now: Callable[[], dt.datetime] = aptindex.utc_now
     verify_detached: Callable[[bytes, bytes, bytes], None] = rpmindex.verify_detached
     zstd: Callable[[bytes], bytes] = rpmindex.unzstd
-    rpm_indexes: dict[tuple[str, bytes, str], aptindex.Index] = field(default_factory=dict)
+    rpm_primaries: dict[tuple[str, bytes], rpmindex.PrimaryFile | Exception] = field(
+        default_factory=dict
+    )
+    symbols: rpmindex.SymbolQuery | None = None
 
     def download(self, url: str) -> bytes:
         return self.policy.run(functools.partial(self.fetch, url), f"download {url}")
@@ -841,19 +1033,212 @@ class _Indexes:
             )
         return self.indexes[key]
 
-    def rpm_index(self, keyring: bytes, base: str, arch: str) -> aptindex.Index:
+    def rpm_index(self, repo: RpmRepository, arch: str) -> aptindex.Index:
         """One architecture's packages of an rpm repository, checked through ``repomd.xml``.
 
-        ``repomd.xml``'s detached signature and the primary index's hashes are
-        checked (:mod:`pinka_lockcheck.rpmindex`); kept per keyring and per
-        architecture, as :meth:`index`.
+        A signed repository's ``repomd.xml`` must verify with the pinned key
+        alone, a metalink repository's have a sha256 Fedora's metalink states;
+        then the primary index has the hashes ``repomd.xml`` states
+        (:mod:`pinka_lockcheck.rpmindex`). The primary index is read once per
+        repository and key and kept, so a repository that serves every
+        architecture (openSUSE's) is read once.
         """
-        key = (base, keyring, arch)
-        if key not in self.rpm_indexes:
-            self.rpm_indexes[key] = rpmindex.read_index(
-                self.download, self.verify_detached, keyring, base, arch, zstd=self.zstd
+        primary = self.rpm_primary(repo)
+        return aptindex.Index(
+            primary.url, repo.packages_of(rpmindex.of_arch(primary.packages, arch))
+        )
+
+    def rpm_primary(self, repo: RpmRepository) -> rpmindex.PrimaryFile:
+        """An rpm repository's primary index, checked as :meth:`rpm_index` says, read once.
+
+        A read that failed is not tried again in the same run: its error is
+        raised again for every component and architecture that shares it.
+        """
+        if repo.metalink:
+            cache: tuple[str, bytes] = (repo.metalink, b"")
+        else:
+            cache = (repo.base, self.vendor_keyring(repo.key))
+        if cache not in self.rpm_primaries:
+            try:
+                if repo.metalink:
+                    repomd, base = rpmindex.read_metalink_repomd(self.download, repo.metalink)
+                else:
+                    base = repo.base
+                    repomd = rpmindex.read_repomd(
+                        self.download, self.verify_detached, cache[1], base
+                    )
+                self.rpm_primaries[cache] = rpmindex.read_primary(
+                    self.download, repomd, base, self.zstd, self.symbols
+                )
+            except (rpmindex.RpmIndexError, net.FetchError) as exc:
+                self.rpm_primaries[cache] = exc
+        found = self.rpm_primaries[cache]
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+
+# The lock's section of the oldest kernel from which on each kernel module package pin loads.
+KERNEL_FLOORS = "nvidia_driver_kernels"
+
+
+def kernel_symbol_query(sources: Mapping[str, Any]) -> rpmindex.SymbolQuery:
+    """The module and kernel packages the sources name in ``kernel_symbols``."""
+    pairs = [
+        entry["kernel_symbols"]
+        for groups in sources["components"].values()
+        for entry in groups.values()
+        if entry.get("kernel_symbols")
+    ]
+    return rpmindex.SymbolQuery(
+        frozenset(str(p["module"]) for p in pairs), frozenset(str(p["kernel"]) for p in pairs)
+    )
+
+
+def _kernel_floors(doc: Mapping[str, Any]) -> Mapping[str, Any]:
+    """``nvidia_driver_kernels.releases``, empty when absent or not a mapping (the schema says)."""
+    section = doc.get(KERNEL_FLOORS)
+    releases = section.get("releases") if isinstance(section, Mapping) else None
+    return releases if isinstance(releases, Mapping) else {}
+
+
+def kernel_symbols_of(sources: Mapping[str, Any], release: str) -> Mapping[str, Any] | None:
+    """The NVIDIA driver source's ``kernel_symbols`` on an rpm release, None without."""
+    rpm = rpm_release(release)
+    if rpm is None:
+        return None
+    entries = sources["components"].get("nvidia_driver") or {}
+    entry = entries.get(rpm[0]) or entries.get("default") or {}
+    found = entry.get("kernel_symbols")
+    return found if isinstance(found, Mapping) else None
+
+
+def _kernel_floor_releases(
+    doc: Mapping[str, Any], sources: Mapping[str, Any]
+) -> dict[str, Mapping[str, Any]]:
+    """The rpm releases whose verified driver pins need the oldest kernel, with their pair."""
+    found: dict[str, Mapping[str, Any]] = {}
+    packages = doc.get("packages")
+    pins = packages.get("nvidia_driver") if isinstance(packages, Mapping) else None
+    for release, pin in (pins if isinstance(pins, Mapping) else {}).items():
+        if not isinstance(pin, Mapping) or MARKER_RE.search(json.dumps(pin)):
+            continue
+        pair = kernel_symbols_of(sources, str(release))
+        if pair:
+            found[str(release)] = pair
+    return found
+
+
+def kernel_floor_coverage_findings(
+    doc: Mapping[str, Any], sources: Mapping[str, Any]
+) -> list[Finding]:
+    """The lock names the oldest kernel exactly where a driver pin needs it.
+
+    Every rpm release whose verified NVIDIA driver pins come from a source
+    naming ``kernel_symbols`` (openSUSE's kmp, built for one kernel) needs the
+    oldest build of that kernel package from which on the module loads into
+    every build, for x86_64
+    and aarch64 (``nvidia_driver_kernels.releases``), which the play
+    compares the running kernel with; no other release may have one.
+
+    Returns:
+        One error per release missing, superfluous or of the wrong shape.
+    """
+    floors = _kernel_floors(doc)
+    wanted = _kernel_floor_releases(doc, sources)
+    findings = []
+    for release in sorted(set(wanted) | set(floors)):
+        where = f"{KERNEL_FLOORS}.releases.{release}"
+        if release not in wanted:
+            findings.append(
+                Finding(
+                    ERROR,
+                    where,
+                    "no verified NVIDIA driver pin of this release comes from a source with"
+                    " kernel_symbols (ansible/component-sources.yml); remove it",
+                )
             )
-        return self.rpm_indexes[key]
+            continue
+        kernel = str(wanted[release]["kernel"])
+        entry = floors.get(release)
+        if not isinstance(entry, Mapping):
+            findings.append(
+                Finding(
+                    ERROR,
+                    where,
+                    f"missing: the oldest {kernel} build from which on every build provides"
+                    " every kernel symbol the pinned module requires, for x86_64 and aarch64"
+                    " (make lock-pins)",
+                )
+            )
+        elif (
+            set(entry) != {kernel}
+            or not isinstance(entry[kernel], Mapping)
+            or (set(entry[kernel]) != set(APT_ARCHES))
+        ):
+            findings.append(
+                Finding(
+                    ERROR,
+                    where,
+                    f"must name {kernel} with a version for x86_64 and aarch64, not"
+                    f" {json.dumps(entry, sort_keys=True)}",
+                )
+            )
+    return findings
+
+
+def kernel_floor_findings(
+    doc: Mapping[str, Any], sources: Mapping[str, Any], reader: _Indexes
+) -> list[Finding]:
+    """Recompute each oldest kernel of ``nvidia_driver_kernels`` from the signed indexes.
+
+    The module package's pinned build and the kernel package's builds are read
+    in the distribution's repositories of the release (their ``repomd.xml``
+    signed with the pinned keys, the primary index's hash checked); the
+    oldest kernel build from which on every build provides every kernel symbol
+    the module requires, at its value (:func:`rpmindex.kernel_floor`), must be
+    the one the lock names.
+
+    Returns:
+        One error per release and architecture that differs or cannot be checked.
+    """
+    floors = _kernel_floors(doc)
+    findings = []
+    for release, pair in _kernel_floor_releases(doc, sources).items():
+        entry = floors.get(release)
+        module, kernel = str(pair["module"]), str(pair["kernel"])
+        if not isinstance(entry, Mapping) or not isinstance(entry.get(kernel), Mapping):
+            continue  # kernel_floor_coverage_findings reports it
+        pin = doc["packages"]["nvidia_driver"][release]
+        for arch in APT_ARCHES:
+            where = f"{KERNEL_FLOORS}.releases.{release}.{kernel}.{arch}"
+            version = pin.get(module)
+            version = version.get(arch) if isinstance(version, Mapping) else version
+            try:
+                if not version:
+                    raise rpmindex.RpmIndexError(
+                        f"packages.nvidia_driver.{release} has no {module}"
+                    )
+                symbols: dict[rpmindex.PackageKey, dict[str, str]] = {}
+                for repo in distro_rpm_repositories(release, arch):
+                    primary = reader.rpm_primary(repo)
+                    rpmindex.merge_symbols(symbols, primary.symbols, primary.url)
+                floor = rpmindex.kernel_floor(symbols, (module, arch, str(version)), kernel)
+            except (rpmindex.RpmIndexError, aptindex.AptIndexError, net.FetchError) as exc:
+                findings.append(Finding(ERROR, where, f"cannot check the oldest kernel: {exc}"))
+                continue
+            locked = str(entry[kernel].get(arch))
+            if floor != locked:
+                findings.append(
+                    Finding(
+                        ERROR,
+                        where,
+                        f"the lock names {locked}; the oldest {kernel} build from which on every"
+                        f" build provides every kernel symbol {module} {version} requires is"
+                        f" {floor or 'none (the newest build lacks one)'}",
+                    )
+                )
+    return findings
 
 
 def _candidates(
@@ -868,18 +1253,12 @@ def _candidates(
     """The indexes a release's component is installed from for one architecture, one by one."""
     apt_arch = APT_ARCHES[arch]
     group, _, version = release.partition("-")
-    rpm = rpm_release(release)
-    if rpm is not None:
-        group = rpm[0]
+    if rpm_release(release) is not None:
+        for repo in rpm_repositories(sources, component, release, arch):
+            yield reader.rpm_index(repo, arch)
+        return
     entries = sources["components"].get(component) or {}
     entry = entries.get(group) or entries.get("default") or {}
-    if entry.get("source") == "vendor_repo" and rpm is not None:
-        repo = sources["repositories"][entry["repo"]]
-        if repo.get("type") != "rpm":
-            raise aptindex.AptIndexError(f"repository {entry['repo']} is not an rpm repository")
-        base = str(repo["baseurl"]).format(**rpm[1]).replace("$basearch", arch).rstrip("/")
-        yield reader.rpm_index(reader.vendor_keyring(str(repo["key"])), base, arch)
-        return
     if entry.get("source") == "vendor_repo":
         repo = sources["repositories"][entry["repo"]]
         if repo.get("type") != "apt":
@@ -1090,14 +1469,18 @@ def package_findings(
     has passed is refused. An index is fetched by its hash where its release
     file says ``Acquire-By-Hash``, as apt does, and by its name when that copy
     cannot be fetched. Every rpm release of the lock (``fedora-<n>``,
-    ``el-<n>``, ``opensuse-leap-<version>``) whose component comes from a
-    vendor repository is looked up in that repository's primary index for
-    the architecture (``$basearch``), through its ``repomd.xml``, whose
-    detached signature (``repomd.xml.asc``) must verify with the pinned key;
-    the pin of an rpm release whose component comes from the distribution
-    cannot be checked yet and is an error (the lock pins none), and so is a
-    verified pin of a release that is neither (``sles-<n>``). A download is
-    tried again after a transport error.
+    ``el-<n>``, ``opensuse-leap-<version>``) is looked up in the primary
+    indexes of the repositories it installs the component from
+    (:func:`rpm_repositories`: the component's vendor repositories, then the
+    release's own), for the architecture (``$basearch``): a signed
+    repository through its ``repomd.xml``, whose detached signature
+    (``repomd.xml.asc``) must verify with the pinned key (vendors', openSUSE's
+    and SUSE's), an unsigned one (Fedora's, EPEL's) through the sha256 of
+    ``repomd.xml`` that Fedora's metalink states over HTTPS, which is weaker.
+    A pin from a source the check does not read (a community repository, the
+    distribution of an RHEL-compatible release) is an error, and so is a
+    verified pin of a release that is neither apt nor rpm (``sles-<n>``). A
+    download is tried again after a transport error.
 
     Args:
         doc: Lock document.
@@ -1118,6 +1501,7 @@ def package_findings(
         one per pin and architecture whose indexes cannot be read or trusted.
     """
     reader = _Indexes(doc, fetch, verify, read_file, policy, {}, {}, {}, now, verify_detached, zstd)
+    reader.symbols = kernel_symbol_query(sources)
     findings: list[Finding] = []
     for component, releases in doc["packages"].items():
         if not isinstance(releases, Mapping):
@@ -1153,4 +1537,4 @@ def package_findings(
                 )
             ]
             findings += _merged(found, where)
-    return findings
+    return findings + kernel_floor_findings(doc, sources, reader)

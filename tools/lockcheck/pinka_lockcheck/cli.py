@@ -73,6 +73,19 @@ def _validate(pairs: Sequence[str]) -> int:
     return 1 if failed else 0
 
 
+def _kernel_floor_coverage(doc: dict[str, Any], root: Path) -> list[checks.Finding]:
+    """The oldest kernels the lock names, against the tree's sources (offline)."""
+    sources = root / "ansible" / "component-sources.yml"
+    try:
+        layout = yaml.safe_load(sources.read_text(encoding="utf-8"))
+        return checks.kernel_floor_coverage_findings(doc, layout)
+    except (OSError, KeyError, TypeError, AttributeError, yaml.YAMLError) as exc:
+        # The lock's section is read whatever its shape (the schema reports
+        # it), so what fails here is the sources file.
+        problem = f"cannot read {sources.relative_to(root)}: {type(exc).__name__}: {exc}"
+        return [checks.Finding(checks.ERROR, checks.KERNEL_FLOORS, problem)]
+
+
 def _package_findings(doc: dict[str, Any], root: Path) -> list[checks.Finding]:
     """Every apt package pin of the lock in its index, with the tree's sources."""
     sources = root / "ansible" / "component-sources.yml"
@@ -99,6 +112,7 @@ def _check(
         findings += checks.marker_findings(lock.read_text(encoding="utf-8"))
     findings += checks.collection_findings(doc)
     findings += checks.gpu_coverage_findings(doc)
+    findings += _kernel_floor_coverage(doc, lock.parent)
     # Inside an unpacked release package: its tree, collections and NOTICE.
     if (lock.parent / bundle.RELEASE_JSON).exists():
         findings += [

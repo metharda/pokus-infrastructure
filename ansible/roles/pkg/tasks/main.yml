@@ -7,6 +7,12 @@
 #
 # The install record notes each package first: the module keeps only
 # those absent at the first install, so uninstall removes exactly pinka's.
+- name: Refuse excluded packages for another package manager than dnf
+  ansible.builtin.assert:
+    that: pkg_exclude | length == 0 or pinka_pkg_manager == 'dnf'
+    fail_msg: pkg_exclude is implemented for dnf only, not for {{ pinka_pkg_manager }}.
+    quiet: true
+
 - name: Record the packages pinka adds ({{ pkg_packages | join(', ') }})
   pinka_install_record:
     state: add

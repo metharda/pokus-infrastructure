@@ -57,6 +57,8 @@ INFRA_INTERNALS = (
     f"{VAR_LIB}/git",
     f"{VAR_LIB}/staging",
     "/var/lib/incus",
+    # Incus's sockets where the distribution's package listens (Fedora's, openSUSE's).
+    "/run/incus",
     "/var/lib/docker",
     "/run/docker.sock",
     "/var/run/docker.sock",

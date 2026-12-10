@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ansible_testlib import ANSIBLE, ROLES, evaluate, fixture_profile, load_yaml
+from ansible_testlib import ANSIBLE, ROLES, evaluate, fixture_profile, load_yaml, template_value
 
 CONSENT = "ubuntu2404-baremetal-nvidia-no-driver-secureboot-consent"
 UBUNTU_SOURCE = {"packages": ["nvidia-driver-580-open"], "source": "distribution"}
@@ -140,7 +140,11 @@ def driver_variables(
         "provider_baremetal_driver": UBUNTU_SOURCE if source is None else source,
     }
     facts = task("provider_baremetal", "Look up the NVIDIA driver source", "nvidia.yml")
-    for name in ("provider_baremetal_driver_preexisting", "provider_baremetal_gpu_supported"):
+    for name in (
+        "provider_baremetal_driver_preexisting",
+        "provider_baremetal_gpu_supported",
+        "provider_baremetal_driver_pinned",
+    ):
         text = facts["ansible.builtin.set_fact"][name]
         variables[name] = evaluate(expression(text), variables)
     return variables
@@ -192,6 +196,38 @@ def test_an_unsupported_gpu_needs_nothing_by_hand_on_any_family() -> None:
     message = task("provider_baremetal", STOP, "nvidia.yml")["vars"]["bootstrap_signal_message"]
     assert "compute capability is 7.5" in evaluate(
         expression(message[message.index("{{ '' if") :]), manual
+    )
+
+
+def test_a_verified_source_installs_only_where_the_lock_pins_the_driver() -> None:
+    # openSUSE's source is verified, but the lock pins the driver on Leap 16.0
+    # only (Leap 15.6's signed kmp stops at an older release): a fixed release
+    # without verified pins stops for a manual install, a rolling one installs.
+    vendor = {
+        "source": "vendor_repo",
+        "repo": "nvidia-opensuse",
+        "packages": ["nvidia-compute-G06"],
+        "method": "kmp",
+    }
+    for release_key, installs in (
+        ("opensuse-leap-16.0", True),
+        ("el-9", True),
+        ("opensuse-leap-15.6", False),
+        ("opensuse-leap-15.7", False),  # SLES 15 SP7: a release the lock does not name
+        (None, True),  # a rolling release whose packages all come from one repository
+    ):
+        variables = driver_variables(
+            "ubuntu2404-baremetal-nvidia-turing", release_key, source=vendor
+        )
+        assert variables["provider_baremetal_driver_pinned"] is installs, release_key
+        assert runs(INSTALL, variables), release_key
+        assert runs(STOP, variables) is not installs, release_key
+    stopped = driver_variables(
+        "ubuntu2404-baremetal-nvidia-turing", "opensuse-leap-15.6", source=vendor
+    )
+    message = task("provider_baremetal", STOP, "nvidia.yml")["vars"]["bootstrap_signal_message"]
+    assert "no verified installation method for this distribution release" in " ".join(
+        str(template_value(message, stopped)).split()
     )
 
 

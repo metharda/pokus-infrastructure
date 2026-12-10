@@ -2,7 +2,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # bootstrap.sh stops when pinka_versions_lock_sha256 is not the sha256 of
 # versions.lock.yml.
-pinka_versions_lock_sha256: "fbdd8cb1ae3313ffe1ff82d29bc5977162574ff031f2439aff4d410b46df348c"
+pinka_versions_lock_sha256: "79609563cb716292cf16270cfd0d0a39fe48ce3cb9cdd7e773db81fd4029224b"
 pinka_versions:
   schema_version: 1
   verified_on: '2026-10-05'
@@ -322,8 +322,9 @@ pinka_versions:
   repository_keys:
     verified_on: '2026-10-05'
     source: Keys downloaded from the listed URLs and fingerprinted with gpg and with the lock checker's
-      own OpenPGP parser; the Zabbly and Tailscale keys with make lock-pins at 2026-10-17T22:47:21Z (their
-      comments name the cross-checks)
+      own OpenPGP parser; the Zabbly and Tailscale keys with make lock-pins at 2026-10-17T22:47:21Z, the
+      openSUSE, SUSE, Fedora, EPEL and NVIDIA driver keys at 2026-12-10T05:37:45Z (their comments name
+      the cross-checks)
     keys:
       docker-deb:
         urls:
@@ -356,6 +357,56 @@ pinka_versions:
         urls:
           - https://pkgs.zabbly.com/key.asc
         fingerprint: 4EFC590696CB15B87C73A3AD82CC8797C838DCFD
+      opensuse:
+        urls:
+          - https://download.opensuse.org/distribution/leap/16.0/repo/oss/repodata/repomd.xml.key
+          - https://download.opensuse.org/distribution/leap/15.6/repo/oss/repodata/repomd.xml.key
+          - https://download.opensuse.org/update/leap/15.6/oss/repodata/repomd.xml.key
+        fingerprint: AD485664E901B867051AB15F35A2F86E29B700A4
+      suse:
+        urls:
+          - https://download.opensuse.org/update/leap/15.6/sle/repodata/repomd.xml.key
+        fingerprint: 7F009157B127B994D5CFBE76F74F09BC3FA1D6CE
+      opensuse-backports:
+        urls:
+          - https://download.opensuse.org/update/leap/15.6/backports/repodata/repomd.xml.key
+        fingerprint: F044C2C507A1262B538AAADD8A49EB0325DB7AE0
+      fedora-43:
+        urls:
+          - https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-43-primary
+          - https://src.fedoraproject.org/rpms/fedora-repos/raw/f43/f/RPM-GPG-KEY-fedora-43-primary
+        fingerprint: C6E7F081CF80E13146676E88829B606631645531
+      fedora-44:
+        urls:
+          - https://src.fedoraproject.org/rpms/fedora-repos/raw/rawhide/f/RPM-GPG-KEY-fedora-44-primary
+          - https://src.fedoraproject.org/rpms/fedora-repos/raw/f44/f/RPM-GPG-KEY-fedora-44-primary
+        fingerprint: 36F612DCF27F7D1A48A835E4DBFCF71C6D9F90A6
+      epel-9:
+        urls:
+          - https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-9
+          - https://src.fedoraproject.org/rpms/epel-release/raw/epel9/f/RPM-GPG-KEY-EPEL-9
+        fingerprint: FF8AD1344597106ECE813B918A3872BF3228467C
+      epel-10:
+        urls:
+          - https://dl.fedoraproject.org/pub/epel/RPM-GPG-KEY-EPEL-10
+          - https://src.fedoraproject.org/rpms/epel-release/raw/epel10/f/RPM-GPG-KEY-EPEL-10
+        fingerprint: 7D8D15CBFC4E62688591FB2633D98517E37ED158
+      nvidia-cuda-rhel9:
+        urls:
+          - https://developer.download.nvidia.com/compute/cuda/repos/rhel9/x86_64/D42D0685.pub
+          - https://developer.download.nvidia.com/compute/cuda/repos/rhel9/sbsa/D42D0685.pub
+        fingerprint: 610C7B14E068A878070DA4E99CD0A493D42D0685
+      nvidia-cuda-rhel10:
+        urls:
+          - https://developer.download.nvidia.com/compute/cuda/repos/rhel10/x86_64/CDF6BA43.pub
+          - https://developer.download.nvidia.com/compute/cuda/repos/rhel10/sbsa/CDF6BA43.pub
+        fingerprint: 327FC5D76A76DC2099AEF71F7ABC4241CDF6BA43
+      nvidia-opensuse:
+        urls:
+          - https://download.nvidia.com/opensuse/leap/16.0/repodata/repomd.xml.key
+          - https://download.nvidia.com/opensuse/leap/15.6/repodata/repomd.xml.key
+          - https://download.nvidia.com/opensuse/tumbleweed/repodata/repomd.xml.key
+        fingerprint: 2FB03195DECD49492BD1C17AB1D0D788DB27FD5A
   packages:
     verified_on: '2026-10-05'
     source: 'Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata
@@ -373,7 +424,11 @@ pinka_versions:
       restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the
       rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release''s
       primary index for both architectures, with repomd.xml''s signature and the index sha256 checked.
-      verified_on is the oldest of these reads.'
+      Docker on openSUSE Leap, Incus on Fedora and Leap 15.6 and the NVIDIA driver on the RHEL-compatible
+      releases and Leap 16.0: make lock-pins at 2026-12-10T05:37:45Z, from the repositories of ansible/component-sources.yml
+      for both architectures (openSUSE''s, SUSE''s and NVIDIA''s with repomd.xml''s signature by the pinned
+      key, Fedora''s and EPEL''s with repomd.xml''s sha256 as Fedora''s metalink states it over HTTPS),
+      each index''s hash checked. verified_on is the oldest of these reads.'
     docker:
       ubuntu-24.04:
         docker-ce: 5:29.8.2-1~ubuntu.24.04~noble
@@ -423,8 +478,14 @@ pinka_versions:
         containerd.io: 2.3.6-1.el10
         docker-buildx-plugin: 0.37.1-1.el10
         docker-compose-plugin: 5.6.0-1.el10
-      opensuse-leap-15.6: TODO(verify)
-      opensuse-leap-16.0: TODO(verify)
+      opensuse-leap-15.6:
+        docker: 28.5.1_ce-150000.243.1
+        docker-compose: 2.22.0-bp156.1.11
+        docker-buildx: 0.29.0-150000.243.1
+      opensuse-leap-16.0:
+        docker: 29.7.2_ce-160000.8.1
+        docker-compose: 2.33.1-160000.5.1
+        docker-buildx: 0.36.1-160000.8.1
     nvidia_container_toolkit:
       ubuntu-24.04:
         nvidia-container-toolkit: 1.20.1-1
@@ -493,11 +554,14 @@ pinka_versions:
         incus:
           x86_64: 1:6.0.7-debian13-202611302336
           aarch64: 1:6.0.7-debian13-202612010436
-      fedora-43: TODO(verify)
-      fedora-44: TODO(verify)
+      fedora-43:
+        incus: 6.23-3.fc43
+      fedora-44:
+        incus: 6.23-3.fc44
       el-9: TODO(verify)
       el-10: TODO(verify)
-      opensuse-leap-15.6: TODO(verify)
+      opensuse-leap-15.6:
+        incus: 6.8-bp156.5.1
       opensuse-leap-16.0: TODO(verify)
     nvidia_driver:
       ubuntu-24.04:
@@ -509,10 +573,37 @@ pinka_versions:
       debian-13: TODO(verify)
       fedora-43: TODO(verify)
       fedora-44: TODO(verify)
-      el-9: TODO(verify)
-      el-10: TODO(verify)
+      el-9:
+        kmod-nvidia-open-dkms: 3:580.196.07-1.el9
+        nvidia-driver-cuda: 3:580.196.07-1.el9
+        nvidia-driver-cuda-libs: 3:580.196.07-1.el9
+        nvidia-kmod-common: 3:580.196.07-1.el9
+        nvidia-modprobe: 3:580.196.07-1.el9
+        nvidia-persistenced: 3:580.196.07-1.el9
+        libnvidia-ml: 3:580.196.07-1.el9
+        libnvidia-cfg: 3:580.196.07-1.el9
+        libnvidia-gpucomp: 3:580.196.07-1.el9
+        dkms: 3.4.4-1.el9
+      el-10:
+        kmod-nvidia-open-dkms: 3:580.196.07-1.el10
+        nvidia-driver-cuda: 3:580.196.07-1.el10
+        nvidia-driver-cuda-libs: 3:580.196.07-1.el10
+        nvidia-kmod-common: 3:580.196.07-1.el10
+        nvidia-modprobe: 3:580.196.07-1.el10
+        nvidia-persistenced: 3:580.196.07-1.el10
+        libnvidia-ml: 3:580.196.07-1.el10
+        libnvidia-cfg: 3:580.196.07-1.el10
+        libnvidia-gpucomp: 3:580.196.07-1.el10
+        dkms: 3.4.4-1.el10_3
       opensuse-leap-15.6: TODO(verify)
-      opensuse-leap-16.0: TODO(verify)
+      opensuse-leap-16.0:
+        nvidia-open-driver-G06-signed-kmp-default: 580.196.07_k6.12.0_160000.41-160000.1.1
+        nvidia-compute-utils-G06: 580.196.07-lp160.49.1
+        nvidia-compute-G06: 580.196.07-lp160.49.1
+        nvidia-common-G06: 580.196.07-lp160.49.1
+        libnvidia-gpucomp-G06: 580.196.07-lp160.49.1
+        nvidia-modprobe: 580.196.07-lp160.2.1
+        nvidia-persistenced: 580.196.07-lp160.2.1
     tailscale:
       ubuntu-24.04:
         tailscale: 1.104.1
@@ -996,6 +1087,18 @@ pinka_versions:
           - 1DF0
           - 1DF2
           - 1DF6
+  nvidia_driver_kernels:
+    verified_on: '2026-12-10'
+    source: 'make lock-pins at 2026-12-10T09:07:05Z: openSUSE''s distribution/leap/16.0/repo/oss, its
+      repomd.xml signed by the pinned openSUSE key and the primary index''s hash checked; the ksym(...)
+      requirements of the pinned nvidia-open-driver-G06-signed-kmp-default against the ksym(...) provides
+      of every kernel-default build there, per architecture, in rpm''s order: the oldest build from which
+      on every newer build provides them all.'
+    releases:
+      opensuse-leap-16.0:
+        kernel-default:
+          x86_64: 6.12.0-160000.6.1
+          aarch64: 6.12.0-160000.33.1
   ansible_collections:
     verified_on: '2026-10-15'
     source: 'ansible-community/ansible-build-data 14/ansible-14.4.0.deps; each collection''s git tag and

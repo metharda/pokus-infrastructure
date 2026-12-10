@@ -14,6 +14,7 @@
     "repository_keys",
     "packages",
     "nvidia_driver_gpus",
+    "nvidia_driver_kernels",
     "ansible_collections",
     "incus_base_images",
     "github_ssh_host_keys"
@@ -335,6 +336,45 @@
         }
       }
     },
+    "nvidia_driver_kernels": {
+      "$ref": "#/$defs/section",
+      "description": "Per rpm release whose NVIDIA driver pins come from a kernel module package built for one kernel (openSUSE's signed kmp), the oldest build of the kernel package from which on every build provides every kernel symbol the pinned module requires, per architecture; the play stops on an older running kernel.",
+      "required": [
+        "releases"
+      ],
+      "properties": {
+        "releases": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^opensuse-leap-[0-9]+\\.[0-9]+$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "minProperties": 1,
+            "maxProperties": 1,
+            "propertyNames": {
+              "pattern": "^[a-z0-9][a-z0-9+._-]*$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "x86_64",
+                "aarch64"
+              ],
+              "properties": {
+                "x86_64": {
+                  "$ref": "#/$defs/package_version"
+                },
+                "aarch64": {
+                  "$ref": "#/$defs/package_version"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "ansible_collections": {
       "$ref": "#/$defs/section",
       "required": [
@@ -574,7 +614,7 @@
             "type": "object",
             "minProperties": 1,
             "propertyNames": {
-              "pattern": "^[a-z0-9][a-z0-9.+-]*$"
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]*$"
             },
             "additionalProperties": {
               "oneOf": [
@@ -597,7 +637,7 @@
       }
     },
     "package_pins_one_version": {
-      "description": "Package pins with one version for every architecture: the NVIDIA driver's, whose GPU list belongs to one version and which lock-pins reads for amd64 only.",
+      "description": "Package pins with one version for every architecture: the NVIDIA driver's, whose GPU list belongs to one version (rpm package names may hold capitals: openSUSE's nvidia-compute-G06).",
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
@@ -609,7 +649,7 @@
             "type": "object",
             "minProperties": 1,
             "propertyNames": {
-              "pattern": "^[a-z0-9][a-z0-9.+-]*$"
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]*$"
             },
             "additionalProperties": {
               "oneOf": [

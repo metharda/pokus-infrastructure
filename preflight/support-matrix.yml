@@ -49,7 +49,8 @@ lifecycle_sources:
 # source_group: the group of ansible/component-sources.yml whose sources the play
 # uses on the release (platform_facts' release identity; a test keeps the two
 # equal). make generate adds bootstrap_installs_nvidia_driver to each rule from
-# the group's nvidia_driver entry.
+# the group's nvidia_driver entry and, on a fixed release, the lock's driver
+# pins of the release keys the rule covers (tools/gen, sources.py).
 os:  # first match wins
   # supported: full provisioning tested in VMs on every release AND on the reference GPU hardware
   - match: {id: ubuntu, version_id: "24.04"}
@@ -92,12 +93,23 @@ os:  # first match wins
     source_group: rhel_like
     tier: tested
     release_model: fixed
+    note: &incus_limit_el >-
+      No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly
+      builds one): a full or lab node stops at the Incus role; an inference node installs.
   # TODO(verify): openSUSE Leap 15.6 end of support; drop the row if it has ended.
-  - match: {id: opensuse-leap, version_id_in: ["15.6", "16.0"]}
+  - match: {id: opensuse-leap, version_id: "15.6"}
     family: suse
     source_group: opensuse
     tier: tested
     release_model: fixed
+  - match: {id: opensuse-leap, version_id: "16.0"}
+    family: suse
+    source_group: opensuse
+    tier: tested
+    release_model: fixed
+    note: >-
+      openSUSE Leap 16.0 has no Incus package: a full or lab node stops at the Incus role; an
+      inference node installs.
   - match: {id: opensuse-tumbleweed}
     family: suse
     source_group: opensuse
@@ -108,6 +120,11 @@ os:  # first match wins
     source_group: opensuse
     tier: experimental
     release_model: fixed
+    note: >-
+      SLES uses openSUSE Leap's release keys for the vendor repositories (Tailscale, the NVIDIA
+      Container Toolkit), but SLES's own repositories are not read: Docker, Incus and the NVIDIA
+      driver, which come from the distribution's repositories there, stop as unverified until
+      they are.
   - match: {id: arch}
     family: archlinux
     source_group: arch
@@ -156,6 +173,7 @@ os:  # first match wins
     tier: experimental
     release_model: fixed
     parent_from: VERSION_ID
+    note: *incus_limit_el
   - match: {id_like_contains: suse}
     family: suse
     source_group: opensuse

@@ -65,6 +65,25 @@ def settings(tmp_path: Path) -> helper.Settings:
     return helper.Settings(log=tmp_path / "run-networks" / "operations.jsonl")
 
 
+def test_the_incus_socket_is_the_one_incus_s_client_would_use(tmp_path: Path) -> None:
+    # /run/incus/unix.socket where the package listens there (Fedora's,
+    # openSUSE's), else /var/lib/incus/unix.socket, which need not exist yet.
+    run, var = tmp_path / "run.socket", tmp_path / "var.socket"
+    assert helper.incus_socket((run, var)) == var
+    run.symlink_to(tmp_path / "absent")  # a dangling link counts, as Incus's Lstat
+    assert helper.incus_socket((run, var)) == run
+    assert (
+        Path("/run/incus/unix.socket"),
+        Path("/var/lib/incus/unix.socket"),
+    ) == helper.INCUS_SOCKETS
+
+
+def test_the_settings_take_the_incus_socket_when_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    chosen = Path("/chosen/unix.socket")
+    monkeypatch.setattr(helper, "incus_socket", lambda: chosen)
+    assert helper.Settings().incus_socket == chosen
+
+
 def serve(
     settings: helper.Settings, incus: FakeIncus, line: str, uid: int = CONTROLLER
 ) -> tuple[int, dict[str, Any], str]:

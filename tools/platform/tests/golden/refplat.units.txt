@@ -65,7 +65,7 @@ TemporaryFileSystem=/srv/pinka:ro /etc/pinka:ro /var/lib/pinka:ro /run/pinka:ro
 BindReadOnlyPaths=/srv/pinka/platforms/refplat/releases/refplat-v1/packages/refplat-agent /srv/pinka/platforms/refplat/releases/refplat-v1/.agent-venvs/agent /run/pinka/platform/ctl/session.sock -/run/pinka/otlp/agent.sock
 BindPaths=/run/pinka/platform-runtime/agent
 ReadWritePaths=/run/pinka/platform-runtime/agent
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/run/pinka/postgres -/run/pinka/postgres-reader -/etc/pinka/incus -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/run/pinka/postgres -/run/pinka/postgres-reader -/etc/pinka/incus -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -141,7 +141,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RuntimeDirectory=pinka/platform-runtime/broker
 RuntimeDirectoryMode=0700
 ReadOnlyPaths=/srv/pinka/platforms/refplat/releases/current
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/incus -/etc/pinka/signing
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups -/run/pinka/gpu.sock -/run/pinka/run-network.sock -/srv/pinka/restricted -/etc/pinka/incus -/etc/pinka/signing
 
 [Install]
 WantedBy=pinka-platform.target
@@ -236,7 +236,7 @@ RuntimeDirectory=pinka/platform-runtime/ctl
 RuntimeDirectoryMode=0700
 ReadWritePaths=/srv/pinka/platforms/refplat/state/ctl/records /srv/pinka/platforms/refplat/state/ctl/datasets
 ReadOnlyPaths=/srv/pinka/platforms/refplat/releases/current /etc/pinka/platform/config/ctl.json
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
 
 [Install]
 WantedBy=pinka-platform.target
@@ -291,7 +291,7 @@ TasksMax=512
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 ReadWritePaths=/srv/pinka/platforms/refplat/state/ctl/records /srv/pinka/platforms/refplat/state/ctl/datasets
 ReadOnlyPaths=/srv/pinka/platforms/refplat/releases/current /etc/pinka/platform/config/ctl.json
-InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
+InaccessiblePaths=-/var/lib/pinka/git -/var/lib/pinka/staging -/var/lib/incus -/run/incus -/var/lib/docker -/run/docker.sock -/var/run/docker.sock -/etc/pinka/secrets/containers -/etc/pinka/secrets/backup -/etc/pinka/inference -/srv/pinka/backups
 
 [Install]
 WantedBy=pinka-platform.target

@@ -11,7 +11,7 @@
 # a join and every serve entry before pinka makes it.
 - name: Look up the Tailscale source
   ansible.builtin.set_fact:
-    tailscale_source: "{{ pinka_component_sources | pinka_component_source('tailscale', pinka_source_group) }}"
+    tailscale_source: "{{ pinka_component_sources | pinka_component_source('tailscale', pinka_source_group, pinka_distro) }}"
     tailscale_versions: "{{ pinka_versions.packages | pinka_lock_packages('tailscale', pinka_release_key, ansible_facts['architecture']) }}"
     tailscale_adopted: "{{ (host_profile.components.tailscale | default({})).origin | default(none) == 'pre-existing' }}"
     tailscale_package_preexisting: >-
@@ -24,8 +24,8 @@
       - tailscale_source.verify is not defined
     fail_msg: >-
       ansible/component-sources.yml marks the Tailscale source for {{ pinka_source_group }}
-      as unverified ({{ tailscale_source.verify | default('') }}); verify it first
-      (docs/how-to/update-versions.md).
+      as unverified ({{ tailscale_source.verify | default('') }}): pinka installs it on
+      this release only once the source is verified (docs/how-to/update-versions.md).
     quiet: true
   when: not tailscale_package_preexisting
 

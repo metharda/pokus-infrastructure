@@ -8,9 +8,19 @@
 - name: Look up repository {{ pkg_repo_name }}
   ansible.builtin.set_fact:
     pkg_repo: "{{ pinka_repositories[pkg_repo_name] }}"
-    pkg_repo_lock_key: "{{ pinka_versions.repository_keys['keys'][pinka_repositories[pkg_repo_name].key] }}"
     pkg_repo_values:
       deb_arch: "{{ pkg_deb_arches[ansible_facts['architecture']] | default(ansible_facts['architecture']) }}"
+      cuda_arch: "{{ pkg_cuda_arches[ansible_facts['architecture']] | default(ansible_facts['architecture']) }}"
+
+# A vendor that signs each major release with its own key names it with
+# {major} (nvidia-cuda-rhel{major}, epel-{major}).
+- name: Look up the key of {{ pkg_repo_name }}
+  ansible.builtin.set_fact:
+    pkg_repo_key_name: "{{ pkg_repo.key | pinka_repo_url(pinka_release_identity, pkg_repo_values) }}"
+
+- name: Look up the pinned key of {{ pkg_repo_name }}
+  ansible.builtin.set_fact:
+    pkg_repo_lock_key: "{{ pinka_versions.repository_keys['keys'][pkg_repo_key_name] }}"
 
 - name: Refuse a repository that is not verified
   ansible.builtin.assert:
@@ -20,8 +30,22 @@
       - pkg_repo_lock_key.urls[0] is match('^https://')
     fail_msg: >-
       Repository {{ pkg_repo_name }} is not verified: ansible/component-sources.yml
-      ({{ pkg_repo.verify | default('verified') }}) or its key {{ pkg_repo.key }} in
+      ({{ pkg_repo.verify | default('verified') }}) or its key {{ pkg_repo_key_name }} in
       versions.lock.yml; verify it first (docs/how-to/update-versions.md).
+    quiet: true
+
+# dnf checks a metalink repository's repomd.xml against the hash the
+# metalink states; zypper has no such check, so pinka never gives it one.
+# Nor does zypper take a repository's package list (includepkgs), which
+# limits what dnf takes from it.
+- name: Refuse a metalink or a package list for zypper
+  ansible.builtin.assert:
+    that:
+      - (pkg_repo.metalink is not defined and pkg_repo.includepkgs is not defined)
+        or pinka_pkg_manager == 'dnf'
+    fail_msg: >-
+      Repository {{ pkg_repo_name }} is read through a metalink or limited to a package list,
+      which pinka adds only for dnf, not for {{ pinka_pkg_manager }}.
     quiet: true
 
 - name: Create a temporary directory for the key of {{ pkg_repo_name }}

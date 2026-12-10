@@ -384,7 +384,7 @@ lock-collections-check: $(VENV)/.synced ## CI: make lock-collections, failing wh
 	@$(LOCKCHECK).lockcollections --lock versions.lock.yml --check
 
 .PHONY: lock-pins
-lock-pins: $(VENV)/.synced ## Maintainers only: print the checked pins of the Zabbly and Tailscale keys, the apt packages of the vendor repositories and of Ubuntu's NVIDIA driver (and the pins gone from their index), the DCGM exporter image, the lab images' sizes, the Incus base images, the NVIDIA driver's GPU list and GitHub's SSH host keys (reads public URLs, changes nothing)
+lock-pins: $(VENV)/.synced ## Maintainers only: print the checked pins of the repository keys (Zabbly, Tailscale, openSUSE, Fedora, EPEL, NVIDIA's driver repositories), the apt and rpm packages of the vendor and distribution repositories and of the NVIDIA driver (and the pins gone from their index), the DCGM exporter image, the lab images' sizes, the Incus base images, the NVIDIA driver's GPU list and oldest kernels and GitHub's SSH host keys (reads public URLs, changes nothing)
 	@$(LOCKCHECK).lockpins --lock versions.lock.yml
 
 .PHONY: lock-update

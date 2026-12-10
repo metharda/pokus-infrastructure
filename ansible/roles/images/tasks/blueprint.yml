@@ -112,6 +112,13 @@
            images_version_records.results | default([]) | map(attribute='content')
            | map('b64decode') | map('from_json') | list) }}
 
+- name: Look for Incus's socket under /run
+  ansible.builtin.stat:
+    path: "{{ images_incus_sockets[0] }}"
+    follow: false
+    get_checksum: false
+  register: images_incus_socket_stat
+
 # A PUT of the record's properties, public and auto_update false, and the
 # image's profiles as they are: its size follows from the record, not from
 # what a client added. JSON over Incus's socket, as root; no shell, no

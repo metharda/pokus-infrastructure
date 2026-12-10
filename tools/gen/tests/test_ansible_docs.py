@@ -75,6 +75,10 @@ def test_status_of_unverified_entries() -> None:
     assert ansible_docs._status({"source": "distro"}) == "verified"
     entry = {"verify": "TODO(verify): package names"}
     assert ansible_docs._status(entry) == "unverified: package names"
+    listed = {"source": "distro", "distros": ["a", "b"], "other_distros": "TODO(verify): no"}
+    assert ansible_docs._status(listed) == "verified on `a`, `b` only; elsewhere unverified: no"
+    # The entry's own marker says it all.
+    assert ansible_docs._status({**listed, **entry}) == "unverified: package names"
 
 
 def test_architecture_page_needs_markers(tmp_path: Path) -> None:
@@ -111,5 +115,14 @@ def test_coverage_includes_ansible_and_layout_entries() -> None:
 def test_component_sources_page_marks_unverified() -> None:
     page = ansible_docs.component_sources_page(ROOT)
     assert "| `tailscale-deb` | apt |" in page
-    assert "unverified: EPEL or COPR" in page  # incus on rhel_like
+    # incus on rhel_like, a known limit
+    assert "unverified: no Incus build in EPEL or Zabbly for EL 9 and 10 (a known limit)" in page
+    # The NVIDIA driver on the RHEL-compatible releases: two repositories, one by metalink.
+    assert "| `rhel_like` | vendor_repo | `nvidia-cuda-rhel`, `epel` |" in page
+    assert (
+        "| `epel` | rpm | metalink "
+        "`https://mirrors.fedoraproject.org/metalink?repo=epel-{major}&arch=$basearch`"
+        " | `epel-{major}` | verified |"
+    ) in page
+    assert "nvidia-open-driver-G06-signed-kmp-default (the distribution's)" in page
     assert "TODO(verify)" not in page

@@ -35,8 +35,8 @@ Requirements
     bootstrap and the installer: 0.5 / 0.8 GiB (estimated)
     concurrent targets: 3 / 5 GiB (estimated; 2 x (a 1.0 GiB container or a 2.0 GiB VM + a 0.5 GiB probe client); at least the 2.0 GiB build instance)
   VRAM: no usable NVIDIA GPU
-    serving (inference: auto): off: gpu_inference is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.5, driver CUDA >= 13.0)
-    training (training: auto): off: gpu_training is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.0); training: cpu would run the CPU-only variant
+    serving (inference: auto): off: the NVIDIA driver is installed in this run: serving is judged once it is loaded, by the next bootstrap run
+    training (training: auto): off: the NVIDIA driver is installed in this run: training on the GPU is judged once it is loaded, by the next bootstrap run
   CPU estimate 5.1 threads
   Incus pool: loop file of 181 GiB (computed: the bench project's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB)
   disk / (ext4): 400.0 GiB free, 241.9 GiB needed at install
@@ -61,5 +61,6 @@ Disabled features
   - gpu_training: No usable GPU for training: no training job gets a GPU; with training: cpu the jobs' CPU-only variant runs.
 
 Notes
+  - No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.
   - Tested tier: full provisioning is tested in VMs; GPU paths are not hardware-tested on this distribution.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.

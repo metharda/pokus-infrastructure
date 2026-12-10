@@ -21,6 +21,7 @@ from ansible_testlib import (
     fixture_names,
     fixture_profile,
     load_yaml,
+    template_value,
 )
 from pinka_gen import sources
 from pinka_preflight import matrix
@@ -88,6 +89,7 @@ OS_RELEASES = {
     "rocky10": 'ID=rocky\nID_LIKE="rhel centos fedora"\nVERSION_ID="10.0"\n',
     "rhel9": 'ID=rhel\nID_LIKE=fedora\nVERSION_ID="9.6"\n',
     "centos9": 'ID=centos\nID_LIKE="rhel fedora"\nVERSION_ID="9"\n',
+    "leap156": 'ID=opensuse-leap\nID_LIKE="suse opensuse"\nVERSION_ID="15.6"\n',
     "leap16": 'ID=opensuse-leap\nID_LIKE="suse opensuse"\nVERSION_ID="16.0"\n',
     "sles15": 'ID=sles\nID_LIKE=suse\nVERSION_ID="15.7"\n',
     "debian-derivative": "ID=example\nID_LIKE=debian\nVERSION_ID=1\nDEBIAN_CODENAME=trixie\n",
@@ -132,17 +134,37 @@ def test_the_support_matrix_names_the_source_group_the_play_uses(tmp_path: Path)
     assert covered == expected  # a new rule needs a fixture or an os-release above
 
 
-def _play_installs_the_driver(entry: dict[str, Any]) -> bool:
+def _play_pinned(entry: dict[str, Any], release_key: str, lock: dict[str, Any]) -> bool:
+    """The play's ``provider_baremetal_driver_pinned`` for a source entry and a release."""
+    facts = {t["name"]: t for t in load_yaml(ROLES / "provider_baremetal/tasks/nvidia.yml")}[
+        "Look up the NVIDIA driver source"
+    ]["ansible.builtin.set_fact"]
+    variables = {
+        "pinka_release_key": release_key,
+        "pinka_versions": {"packages": {"nvidia_driver": lock}},
+        "provider_baremetal_driver": entry,
+    }
+    pinned = template_value(facts["provider_baremetal_driver_pinned"], variables)
+    assert isinstance(pinned, bool), pinned
+    return pinned
+
+
+def _play_installs_the_driver(entry: dict[str, Any], pinned: bool | None = None) -> bool:
     """Whether provider_baremetal's nvidia.yml installs a driver of this source entry.
 
     For a GPU the pinned driver supports, without a driver, with
-    ``install_nvidia_driver: auto`` and no consent to community repositories.
+    ``install_nvidia_driver: auto`` and no consent to community repositories;
+    ``pinned``: the lock has verified driver pins of the fixed release, None
+    for a rolling release (the play's own fact decides).
     """
+    if pinned is None:
+        pinned = _play_pinned(entry, "", {})
     tasks = {t["name"]: t for t in load_yaml(ROLES / "provider_baremetal/tasks/nvidia.yml")}
     variables = {
         "host_profile": {"gpu": {"usable": False}},
         "provider_baremetal_driver_preexisting": False,
         "provider_baremetal_gpu_supported": True,
+        "provider_baremetal_driver_pinned": pinned,
         "provider_baremetal_driver": entry,
         "install_nvidia_driver": "auto",
         "pinka_community_repos_allowed": False,
@@ -166,16 +188,74 @@ def test_preflight_knows_where_the_play_installs_the_nvidia_driver() -> None:
         assert sources.bootstrap_installs_nvidia_driver(drivers, group) == (
             _play_installs_the_driver(entry)
         ), group
-    # Entries the data does not have today, each against the play.
+    # Entries the data does not have today, each against the play, on a rolling
+    # release: only where every package comes from one repository.
+    split = {"source": "vendor_repo", "repo": "r", "packages": ["k", "u"], "distro_packages": ["k"]}
     for entry in (
         {"source": "distro", "packages": ["nvidia-driver"]},
         {"source": "distro", "packages": ["nvidia-driver"], "verify": "x"},
         {"source": "vendor_repo", "packages": []},
+        {"source": "vendor_repo", "repo": "r", "packages": ["nvidia-driver"]},
         {"source": "community", "packages": ["akmod-nvidia"], "verify": "x"},
+        split,
     ):
         assert sources.bootstrap_installs_nvidia_driver({"x": entry}, "x") == (
             _play_installs_the_driver(entry)
         ), entry
+    assert not _play_installs_the_driver(split)
+    assert _play_installs_the_driver(split, pinned=True)
+    # On a fixed release, only where the lock has verified driver pins of each
+    # release key the rule covers, as the play's provider_baremetal_driver_pinned.
+    lock = {"x-1": {"nvidia-driver": "1-1"}, "x-2": "TODO(verify)", "x-3": {"d": "TODO(verify)"}}
+    for entry in (
+        {"source": "distro", "packages": ["nvidia-driver"]},
+        {"source": "vendor_repo", "repo": "r", "packages": ["nvidia-driver"]},
+        {"source": "distro", "packages": ["nvidia-driver"], "verify": "x"},
+        {"source": "distro", "packages": []},
+    ):
+        for keys in (["x-1"], ["x-2"], ["x-3"], ["x-1", "x-2"], ["x-9"]):
+            pinned = all(sources.driver_pinned(lock, k) for k in keys)
+            assert sources.bootstrap_installs_nvidia_driver({"x": entry}, "x", keys, lock) == (
+                _play_installs_the_driver(entry, pinned)
+            ), (entry, keys)
+    assert [sources.driver_pinned(lock, k) for k in ("x-1", "x-2", "x-3", "x-9")] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    # The play's fact: a rolling release (no release key) counts as pinned
+    # unless the entry takes packages from the distribution beside a vendor's.
+    one = {"source": "distro", "packages": ["nvidia-driver"]}
+    for entry, release_key, expected in (
+        (one, "", True),
+        (split, "", False),
+        (one, "x-1", True),
+        (split, "x-1", True),
+        (one, "x-2", False),
+        (one, "x-9", False),
+    ):
+        assert _play_pinned(entry, release_key, lock) is expected, (entry, release_key)
+    # A distribution the entry's list does not name (its own repositories were
+    # not read) stops in the play and in preflight, on a release whose pins the
+    # lock has; a rule matched by ID_LIKE names no distribution, so it stops too.
+    listed = {"distros": ["leap", "tw"], "other_distros": "TODO(verify): not read"}
+    marked = {"x": {**one, **listed}}
+    for distros, expected in (
+        (["sles"], False),
+        (["derivative"], False),
+        ([], False),
+        (["leap", "sles"], False),
+        (["leap"], True),
+        (["leap", "tw"], True),
+    ):
+        for distro in distros or [""]:
+            entry = pinka.component_source({"nvidia_driver": marked}, "nvidia_driver", "x", distro)
+            assert _play_installs_the_driver(entry, pinned=True) is (distro in listed["distros"])
+        assert (
+            sources.bootstrap_installs_nvidia_driver(marked, "x", ["x-1"], lock, distros)
+            is expected
+        ), distros
     # A verified community source: the play installs it only with consent,
     # which preflight is not given, so the generator refuses it.
     community = {"source": "community", "packages": ["akmod-nvidia"]}
@@ -232,6 +312,50 @@ def test_component_source() -> None:
     }
     with pytest.raises(pinka.PinkaFilterError, match="unknown component"):
         pinka.component_source(MATRIX, "podman", "arch")
+
+
+def test_a_distribution_whose_repositories_were_not_read_takes_its_verify_text() -> None:
+    entry = {
+        "source": "distro",
+        "packages": ["incus"],
+        "distros": ["opensuse-leap", "opensuse-tumbleweed"],
+        "other_distros": "TODO(verify): no",
+    }
+    matrix = {"incus": {"opensuse": entry}}
+    for distro in ("sles", "a-derivative", ""):
+        assert pinka.component_source(matrix, "incus", "opensuse", distro) == {
+            "source": "distro",
+            "packages": ["incus"],
+            "verify": "TODO(verify): no",
+        }, distro
+    for distro in ("opensuse-leap", "opensuse-tumbleweed"):
+        assert pinka.component_source(matrix, "incus", "opensuse", distro) == {
+            "source": "distro",
+            "packages": ["incus"],
+        }
+    # An entry's own verify stays.
+    both = {"incus": {"opensuse": {**entry, "verify": "TODO(verify): all"}}}
+    assert pinka.component_source(both, "incus", "opensuse", "sles")["verify"] == (
+        "TODO(verify): all"
+    )
+    # The data: on SLES and any other derivative of the openSUSE group the
+    # components from the distribution's repositories stop, the vendor
+    # repositories keep Leap's pins; on the RHEL group the driver is verified
+    # only on RHEL and its rebuilds (Oracle Linux's UEK is not covered).
+    data = load_yaml(ANSIBLE / "component-sources.yml")["components"]
+
+    def unverified(group: str, distro: str) -> set[str]:
+        return {n for n in data if "verify" in pinka.component_source(data, n, group, distro)}
+
+    leap = unverified("opensuse", "opensuse-leap")
+    assert unverified("opensuse", "opensuse-tumbleweed") == leap
+    for distro in ("sles", "a-suse-derivative"):
+        assert unverified("opensuse", distro) - leap == {"docker", "incus", "nvidia_driver"}
+    el = unverified("rhel_like", "rhel")
+    for distro in ("almalinux", "rocky", "centos"):
+        assert unverified("rhel_like", distro) == el
+    for distro in ("ol", "a-rhel-derivative"):
+        assert unverified("rhel_like", distro) - el == {"nvidia_driver"}
 
 
 LOCK = {
@@ -414,8 +538,11 @@ def test_filters_are_registered_with_ansible() -> None:
     assert names == {
         "pinka_release_identity",
         "pinka_component_source",
+        "pinka_kernel_devel",
+        "pinka_rpm_version_compare",
         "pinka_lock_packages",
         "pinka_driver_supports_gpu",
+        "pinka_lock_pinned",
         "pinka_package_specs",
         "pinka_repo_url",
         "pinka_apt_pin_block",
@@ -668,6 +795,25 @@ def test_the_driver_is_installed_only_for_a_supported_gpu() -> None:
     assert not supports(packages, "debian-13", [])
     assert supports(packages, "", ["580.178.04"])
     assert not supports(packages, "", [])
+
+
+def test_a_release_is_pinned_only_with_verified_pins() -> None:
+    packages = {
+        "nvidia_driver": {
+            "ubuntu-24.04": {"nvidia-driver-580-open": "580.178.04-0ubuntu0.24.04.1"},
+            "el-9": {"dkms": "3.4.4-1.el9", "kmod-nvidia-open-dkms": "TODO(verify)"},
+            "opensuse-leap-15.6": "TODO(verify)",
+            "el-10": {},
+        }
+    }
+    pinned = pinka.lock_pinned
+    assert pinned(packages, "nvidia_driver", "ubuntu-24.04")
+    assert not pinned(packages, "nvidia_driver", "el-9")  # one package left unverified
+    assert not pinned(packages, "nvidia_driver", "opensuse-leap-15.6")
+    assert not pinned(packages, "nvidia_driver", "el-10")  # no package at all
+    assert not pinned(packages, "nvidia_driver", "sles-15")  # not in the lock
+    assert not pinned(packages, "nvidia_driver", "")  # rolling: never pinned
+    assert not pinned(packages, "incus", "ubuntu-24.04")  # another component
 
 
 # --- pre-existing access ----------------------------

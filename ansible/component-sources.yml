@@ -20,14 +20,21 @@
 # `verify` marks an entry or repository whose details could not be verified
 # yet. The pinka_component_source filter and the pkg role refuse to use it, so
 # nothing unverified is installed; tools/gen shows it in
-# docs/reference/component-sources.md.
+# docs/reference/component-sources.md. An entry with `distros` is verified
+# only on those distribution IDs of its group; on any other (a derivative
+# that uses the group) it counts as unverified with its `other_distros` text.
 
 repositories:
   # Placeholders in URLs: {distro} = ubuntu|debian (rpm: the distribution
   # id), {codename} = parent release codename, {major} = major release number,
   # {opensuse_release} = leap/<version> on openSUSE Leap and SLES, tumbleweed
-  # on openSUSE Tumbleweed, {deb_arch} = amd64|arm64; $basearch is expanded by
-  # dnf and zypper.
+  # on openSUSE Tumbleweed, {deb_arch} = amd64|arm64, {cuda_arch} =
+  # x86_64|sbsa (NVIDIA's name of aarch64 in its CUDA repositories); $basearch
+  # is expanded by dnf and zypper. {major} may stand in a key name too, for a
+  # vendor that signs each major release with its own key. A repository with
+  # a `metalink` (dnf only) is checked through Fedora's metalink: dnf takes
+  # repomd.xml from a mirror only when its hash is one the metalink, fetched
+  # over HTTPS, states; the packages carry signatures of the pinned key.
   docker-deb:
     type: apt
     key: docker-deb
@@ -99,6 +106,53 @@ repositories:
     key: tailscale
     baseurl: "https://pkgs.tailscale.com/stable/opensuse/{opensuse_release}/$basearch"
     repo_gpgcheck: true
+  nvidia-cuda-rhel:
+    # NVIDIA's CUDA repository of the RHEL major version, as its
+    # cuda-rhel<major>.repo lays it out (rhel<major>/x86_64 and rhel<major>/sbsa,
+    # gpgcheck=1), with one key per major version. Its repomd.xml carries a
+    # detached signature of that key (read on 2026-12-09), so dnf checks it
+    # too. On EL 9 the driver's packages belong to module streams
+    # (nvidia-driver:580-open and others; the default stream is open-dkms):
+    # module_hotfixes lets dnf install the pinned versions without enabling a
+    # stream. EL 10's repository has no module metadata. dnf takes only the
+    # driver's compute packages from it (includepkgs), never the rest of the
+    # CUDA stack or another driver branch.
+    type: rpm
+    key: "nvidia-cuda-rhel{major}"
+    baseurl: "https://developer.download.nvidia.com/compute/cuda/repos/rhel{major}/{cuda_arch}"
+    repo_gpgcheck: true
+    module_hotfixes: true
+    includepkgs:
+      - kmod-nvidia-open-dkms
+      - nvidia-driver-cuda
+      - nvidia-driver-cuda-libs
+      - nvidia-kmod-common
+      - nvidia-modprobe
+      - nvidia-persistenced
+      - libnvidia-ml
+      - libnvidia-cfg
+      - libnvidia-gpucomp
+  epel:
+    # Extra Packages for Enterprise Linux, only for dkms, which NVIDIA's CUDA
+    # repository needs and does not ship; dnf reaches it through Fedora's
+    # metalink, as epel-release's own .repo file does (epel-<major>: EPEL 10's
+    # metalink leads to its newest minor release, 10.3 on 2026-12-09; dkms is
+    # noarch). dnf takes only dkms from it (includepkgs); dkms's own
+    # dependencies come from the distribution.
+    type: rpm
+    key: "epel-{major}"
+    metalink: "https://mirrors.fedoraproject.org/metalink?repo=epel-{major}&arch=$basearch"
+    includepkgs: [dkms]
+  nvidia-opensuse:
+    # NVIDIA's repository for openSUSE (download.nvidia.com/opensuse/<release>,
+    # one repodata for every architecture): the driver's userspace packages;
+    # the open kernel module comes from openSUSE's own signed kmp
+    # (distro_packages). Its repomd.xml carries a detached signature of the
+    # pinned key (read on 2026-12-09).
+    type: rpm
+    key: nvidia-opensuse
+    baseurl: "https://download.nvidia.com/opensuse/{opensuse_release}"
+    repo_gpgcheck: true
   zabbly-incus-lts:
     # Checked with make lock-pins on 2026-10-17, as Zabbly's README documents
     # it: the signed InRelease of each release names the component main.
@@ -128,9 +182,18 @@ components:
       repo: docker-rpm-centos
       packages: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
     opensuse:
+      # openSUSE's own Docker: on Leap 15.6 docker and docker-buildx from
+      # update/leap/15.6/sle and docker-compose from the oss repository, on
+      # Leap 16.0 all three from its one repository (read on 2026-12-09).
+      # SLES and other derivatives share the group and Leap's release keys,
+      # not its repositories.
       source: distro
       packages: [docker, docker-compose, docker-buildx]
-      verify: "TODO(verify): package names"
+      distros: [opensuse-leap, opensuse-tumbleweed]
+      other_distros: >-
+        TODO(verify): only openSUSE's own repositories are verified (Leap's read by the lock
+        tools, Tumbleweed's package names checked); another distribution of the group (SLES
+        included) has repositories of its own
     arch:
       source: distro
       packages: [docker, docker-compose, docker-buildx]
@@ -157,9 +220,26 @@ components:
       packages: [incus]
       channel: lts
     debian: *incus_zabbly
-    fedora: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): package name"}
-    rhel_like: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): EPEL or COPR"}
-    opensuse: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): distribution or OBS"}
+    # Fedora's own (its updates build, renewed at each maintenance update)
+    # and openSUSE's (Leap 15.6: update/leap/15.6/backports); Leap 16.0 has
+    # none, a known limit like the RHEL-compatible releases', where neither
+    # EPEL nor Zabbly builds Incus (read on 2026-12-09): there the lock pins
+    # none and a full or lab node stops at the incus role.
+    fedora: {source: distro, packages: [incus], channel: non_lts}
+    rhel_like:
+      source: distro
+      packages: [incus]
+      channel: non_lts
+      verify: "TODO(verify): no Incus build in EPEL or Zabbly for EL 9 and 10 (a known limit)"
+    opensuse:
+      source: distro
+      packages: [incus]
+      channel: non_lts
+      distros: [opensuse-leap, opensuse-tumbleweed]
+      other_distros: >-
+        TODO(verify): only openSUSE's own repositories are verified (Leap's read by the lock
+        tools, Tumbleweed's package names checked); another distribution of the group (SLES
+        included) has repositories of its own
     arch: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): package name"}
 
   tailscale:
@@ -175,8 +255,11 @@ components:
 
   nvidia_driver:
     # Installed only by provider_baremetal and provider_vm with
-    # install_nvidia_driver: auto. Only the Ubuntu and
-    # Debian methods are `supported`; the TUI recommends `manual` elsewhere.
+    # install_nvidia_driver: auto, on a fixed release at the versions the lock
+    # pins; a fixed release the lock leaves unverified (Leap 15.6, whose
+    # signed kmp stops at an older release) or does not name stops for a
+    # manual install. Only the Ubuntu and Debian methods are `supported`; the
+    # TUI recommends `manual` elsewhere.
     default: {source: distro, packages: [], method: manual}
     ubuntu: {source: distro, packages: [nvidia-driver-580-open], method: dkms, tier: supported}
     debian:
@@ -192,15 +275,76 @@ components:
       tier: tested
       verify: "TODO(verify): RPM Fusion setup"
     rhel_like:
+      # Compute only, from NVIDIA's CUDA repository: the open kernel module
+      # built by dkms (kmod-nvidia-open-dkms) and the CUDA driver without the
+      # graphics stack (nvidia-driver-cuda), each with the packages it
+      # requires at its exact version, all pinned; dkms, which the CUDA
+      # repository does not ship, from EPEL.
       source: vendor_repo
-      packages: []
+      repo: nvidia-cuda-rhel
+      extra_repos: [epel]
+      packages:
+        - kmod-nvidia-open-dkms
+        - nvidia-driver-cuda
+        - nvidia-driver-cuda-libs
+        - nvidia-kmod-common
+        - nvidia-modprobe
+        - nvidia-persistenced
+        - libnvidia-ml
+        - libnvidia-cfg
+        - libnvidia-gpucomp
+        - dkms
       method: dkms
       tier: tested
-      verify: "TODO(verify): NVIDIA's current recommendation and repository"
+      # dkms builds the module for the running kernel only: the development
+      # package dkms requires for the running kernel's variant (its uname
+      # suffix) is installed at the running kernel's version in the same
+      # transaction, with the kernels excluded, so dnf fails rather than add
+      # a kernel. Not held; uninstall removes it with the driver.
+      kernel_devel:
+        "": kernel-devel-matched
+        "+64k": kernel-64k-devel-matched
+        "+debug": kernel-debug-devel-matched
+        "+rt": kernel-rt-devel
+        "+rt-debug": kernel-rt-debug-devel
+      kernel_exclude:
+        [kernel, kernel-core, kernel-*-core, kernel-64k, kernel-debug, kernel-64k-debug, kernel-rt, kernel-rt-debug,
+         kernel-uki-virt*, kernel-*-uki-virt*]
+      # A dkms that existed before pinka is kept at its own version, not
+      # pinned to the lock's nor held: dnf fails if it is too old.
+      keep_installed: [dkms]
+      # The kernels above are those of RHEL and its rebuilds; Oracle Linux's
+      # UEK and other derivatives of the group are not covered.
+      distros: [rhel, almalinux, rocky, centos]
+      other_distros: >-
+        TODO(verify): only the kernels of RHEL and its rebuilds are covered; another
+        distribution of the group (Oracle Linux and its UEK included) is not verified
     opensuse:
+      # openSUSE's signed open kernel module package (distro_packages: from
+      # the distribution's repositories) and NVIDIA's compute userspace at the
+      # same driver release, from NVIDIA's repository.
       source: vendor_repo
-      packages: []
+      repo: nvidia-opensuse
+      distro_packages: [nvidia-open-driver-G06-signed-kmp-default]
+      distros: [opensuse-leap, opensuse-tumbleweed]
+      other_distros: >-
+        TODO(verify): only openSUSE's own repositories are verified (Leap's read by the lock
+        tools, Tumbleweed's package names checked); another distribution of the group (SLES
+        included) has repositories of its own
+      packages:
+        - nvidia-open-driver-G06-signed-kmp-default
+        - nvidia-compute-utils-G06
+        - nvidia-compute-G06
+        - nvidia-common-G06
+        - libnvidia-gpucomp-G06
+        - nvidia-modprobe
+        - nvidia-persistenced
       method: kmp
       tier: tested
-      verify: "TODO(verify): open kernel module package names and repository"
+      # The kmp is built for one kernel and loads only into a kernel build that
+      # provides every kernel symbol it requires at its value: the lock names
+      # the oldest build of the kernel package from which on every build does
+      # (nvidia_driver_kernels), and an older running kernel stops before
+      # anything is installed.
+      kernel_symbols: {module: nvidia-open-driver-G06-signed-kmp-default, kernel: kernel-default}
     arch: {source: distro, packages: [nvidia-open], method: prebuilt, tier: tested}

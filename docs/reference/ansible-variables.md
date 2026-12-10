@@ -2177,6 +2177,14 @@ Pinned versions by package name, from versions.lock.yml.
 - Default: `{}`
 - Entry points: `main`, `hold`
 
+### `pkg_exclude`
+
+Package names or globs dnf may not install or upgrade in this transaction (dnf only), so it fails rather than add them.
+
+- Type: `list` of `str`
+- Default: `[]`
+- Entry points: `main`
+
 ### `pkg_deb_arches`
 
 Debian architecture names for ansible_facts.architecture.
@@ -2191,6 +2199,14 @@ Repository name in ansible/component-sources.yml.
 
 - Type: `str`
 - Default: `''`
+- Entry points: `repo`
+
+### `pkg_cuda_arches`
+
+NVIDIA's names of ansible_facts.architecture in its CUDA repositories.
+
+- Type: `dict`
+- Default: `{x86_64: x86_64, aarch64: sbsa}`
 - Entry points: `repo`
 
 ### `pkg_hold_packages`

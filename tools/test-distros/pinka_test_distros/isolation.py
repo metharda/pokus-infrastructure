@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import shlex
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,14 +40,35 @@ STORES = ("prometheus direct", "loki direct", "tempo direct")
 # The container engines' sockets: no platform account reaches them (Incus
 # only over HTTPS with a restricted certificate).
 ENGINES = ("docker socket", "incus socket", "incus user socket")
-# Their paths (the reference platform's probe tries the same), and a script
-# for root that prints each one that is not a socket.
+# Their paths, each where one of its candidates is (the reference platform's
+# probe tries the same: Incus's under /run/incus where the distribution's
+# package listens there, else under /var/lib/incus), and a script for root
+# that prints each engine none of whose candidates is a socket ("a|b").
 ENGINE_SOCKETS = {
-    "docker socket": "/run/docker.sock",
-    "incus socket": "/var/lib/incus/unix.socket",
-    "incus user socket": "/var/lib/incus/unix.socket.user",
+    "docker socket": ("/run/docker.sock",),
+    "incus socket": ("/run/incus/unix.socket", "/var/lib/incus/unix.socket"),
+    "incus user socket": ("/run/incus/unix.socket.user", "/var/lib/incus/unix.socket.user"),
 }
-ENGINE_CONTROL = f'for s in {" ".join(ENGINE_SOCKETS.values())}; do test -S "$s" || echo "$s"; done'
+
+
+def engine_control(sockets: Mapping[str, Sequence[str]]) -> str:
+    """The shell script that prints each engine none of whose candidates is a socket.
+
+    Args:
+        sockets: Each engine's candidate paths (:data:`ENGINE_SOCKETS`).
+
+    Returns:
+        A script for ``bash -c``: one line ``a|b`` per such engine.
+    """
+    return "; ".join(
+        " || ".join(
+            [*(f"test -S {shlex.quote(p)}" for p in paths), f"echo {shlex.quote('|'.join(paths))}"]
+        )
+        for paths in sockets.values()
+    )
+
+
+ENGINE_CONTROL = engine_control(ENGINE_SOCKETS)
 COMPARED = (
     *STORES,
     "query proxy",

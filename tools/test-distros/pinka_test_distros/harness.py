@@ -813,7 +813,8 @@ class Test:
         self._standin("isolation")
         control = self._sh("isolation", isolation.ENGINE_CONTROL)
         problems = [
-            f"control: {path} is not a socket on the VM, so the probes' check of it shows nothing"
+            f"control: {path.replace('|', ' or ')} is not a socket on the VM, so the probes'"
+            " check of it shows nothing"
             for path in control.stdout.split()
         ]
         if not control.ok:

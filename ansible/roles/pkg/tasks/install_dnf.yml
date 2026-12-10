@@ -3,3 +3,4 @@
   ansible.builtin.dnf:
     name: "{{ pkg_packages | pinka_package_specs(pkg_versions, 'dnf') }}"
     state: present
+    exclude: "{{ pkg_exclude }}"

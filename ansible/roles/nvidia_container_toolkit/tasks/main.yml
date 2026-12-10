@@ -13,7 +13,7 @@
 - name: Look up the NVIDIA Container Toolkit source
   ansible.builtin.set_fact:
     nvidia_container_toolkit_source: >-
-      {{ pinka_component_sources | pinka_component_source('nvidia_container_toolkit', pinka_source_group) }}
+      {{ pinka_component_sources | pinka_component_source('nvidia_container_toolkit', pinka_source_group, pinka_distro) }}
     nvidia_container_toolkit_versions: >-
       {{ pinka_versions.packages | pinka_lock_packages('nvidia_container_toolkit', pinka_release_key, ansible_facts['architecture']) }}
 

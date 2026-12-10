@@ -253,21 +253,83 @@ def test_preflight_knows_where_bootstrap_installs_the_nvidia_driver() -> None:
     """Each OS rule carries what the play does for its source group's driver."""
     data = json.loads(sources.support_matrix_json(ROOT))
     installs = {
-        r["source_group"]: r["bootstrap_installs_nvidia_driver"]
+        (r["source_group"], json.dumps(r["match"], sort_keys=True)): r[
+            "bootstrap_installs_nvidia_driver"
+        ]
         for r in data["os"]
         if "source_group" in r
     }
-    # Only Ubuntu's and Arch's methods name packages and are verified.
-    assert installs == {
-        "ubuntu": True,
-        "debian": False,
-        "fedora": False,
-        "rhel_like": False,
-        "opensuse": False,
-        "arch": True,
+    by_group: dict[str, set[bool]] = {}
+    for (group, _), value in installs.items():
+        by_group.setdefault(group, set()).add(value)
+    # Ubuntu's, Arch's and the RHEL-compatible releases' methods are verified and
+    # the lock pins the driver on each of their fixed releases; Debian's and
+    # Fedora's are not verified. A derivative mapped by its version (an EL or
+    # Fedora derivative) may map to a release the lock does not pin.
+    assert by_group == {
+        "ubuntu": {True},
+        "debian": {False},
+        "fedora": {False},
+        "rhel_like": {True, False},
+        "opensuse": {True, False},
+        "arch": {True},
+    }
+    # openSUSE: Leap 16.0 is pinned, Leap 15.6 is not, Tumbleweed's kmp and NVIDIA's
+    # userspace come from two repositories that move apart; SLES's own repositories
+    # are not read, and the derivatives may map to a release the lock does not pin.
+    opensuse = {match: value for (group, match), value in installs.items() if group == "opensuse"}
+    assert opensuse == {
+        '{"id": "opensuse-leap", "version_id": "15.6"}': False,
+        '{"id": "opensuse-leap", "version_id": "16.0"}': True,
+        '{"id": "opensuse-tumbleweed"}': False,
+        '{"id": "sles", "version_major_in": ["15", "16"]}': False,
+        '{"id_like_contains": "suse"}': False,
+    }
+    # RHEL and its rebuilds are pinned; Oracle Linux and the other derivatives
+    # of the group are not covered (their kernels differ).
+    el = {match: value for (group, match), value in installs.items() if group == "rhel_like"}
+    assert el == {
+        '{"id_in": ["rhel", "almalinux", "rocky", "centos"], "version_major_in": ["9", "10"]}': (
+            True
+        ),
+        '{"id_like_contains_any": ["rhel", "fedora", "centos"]}': False,
     }
     others = [r for r in data["os"] if "source_group" not in r]
     assert others and all("bootstrap_installs_nvidia_driver" not in r for r in others)
+
+
+def test_the_release_keys_of_an_os_rule() -> None:
+    known = ["el-9", "el-10", "opensuse-leap-15.6", "opensuse-leap-16.0", "ubuntu-24.04"]
+
+    def keys(rule: dict[str, Any]) -> list[str] | None:
+        return sources.rule_release_keys(rule, known)
+
+    leap = {"id": "opensuse-leap", "version_id_in": ["15.6", "16.0"]}
+    assert keys({"source_group": "opensuse", "match": leap}) == [
+        "opensuse-leap-15.6",
+        "opensuse-leap-16.0",
+    ]
+    rhel = {"id_in": ["rhel"], "version_major_in": ["9", "10"]}
+    assert keys({"source_group": "rhel_like", "match": rhel}) == ["el-9", "el-10"]
+    # SLES's majors are not Leap's versions, and a derivative may map to another
+    # release's key (a Fedora derivative to el-<its version>): none.
+    sles = {"id": "sles", "version_major_in": ["15", "16"]}
+    assert keys({"source_group": "opensuse", "match": sles}) == []
+    derivative = {"id_like_contains_any": ["rhel", "fedora"]}
+    assert (
+        keys({"source_group": "rhel_like", "match": derivative, "parent_from": "VERSION_ID"}) == []
+    )
+    mint = {"id_like_contains": "ubuntu"}
+    assert keys({"source_group": "ubuntu", "match": mint, "parent_from": "UBUNTU_CODENAME"}) == [
+        "ubuntu-24.04"
+    ]
+    rolling = {"source_group": "opensuse", "match": {"id": "opensuse-tumbleweed"}}
+    assert keys({**rolling, "release_model": "rolling"}) is None
+    assert keys({"source_group": "arch", "match": {"id": "x"}}) == []
+    # A rule whose release keys the lock does not pin installs nothing by itself.
+    drivers = {"default": {"source": "distro", "packages": ["d"]}}
+    assert not sources.bootstrap_installs_nvidia_driver(drivers, "x", [], {})
+    assert sources.bootstrap_installs_nvidia_driver(drivers, "x", None, {})
 
 
 def test_bootstrap_installs_nvidia_driver_on_hand_made_entries() -> None:
@@ -288,6 +350,19 @@ def test_bootstrap_installs_nvidia_driver_on_hand_made_entries() -> None:
     assert not install(drivers, "unverified")
     assert not install(drivers, "community_unverified")
     assert not install(drivers, "unknown-group")  # the default entry, as the play's filter
+    # A distribution of the group whose own repositories were not read.
+    listed = {"distros": ["opensuse-tumbleweed"], "other_distros": "TODO(verify): no"}
+    marked = {"x": {**drivers["listed"], **listed}}
+    assert not install(marked, "x", None, {}, ["sles"])
+    assert not install(marked, "x", None, {}, [])  # a rule matched by ID_LIKE
+    assert install(marked, "x", None, {}, ["opensuse-tumbleweed"])
+    assert sources.rule_distros({"match": {"id": "sles"}}) == ["sles"]
+    assert sources.rule_distros({"match": {"id_in": ["rhel", "ol"]}}) == ["rhel", "ol"]
+    assert sources.rule_distros({"match": {"id_like_contains": "suse"}}) == []
+    # A rolling release: only where every package comes from one repository.
+    split = {"source": "vendor_repo", "repo": "r", "packages": ["k", "u"], "distro_packages": ["k"]}
+    assert not install({"x": split}, "x", None, {})
+    assert install({"x": split}, "x", ["x-1"], {"x-1": {"k": "1"}})
     with pytest.raises(ValueError, match="community repository: preflight cannot tell"):
         install(drivers, "community")
 

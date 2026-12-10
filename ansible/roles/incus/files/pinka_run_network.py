@@ -92,6 +92,28 @@ class IncusError(Exception):
         self.status = status
 
 
+# Incus's API socket: /run/incus/unix.socket where the distribution's package
+# has systemd listen there (Fedora's, openSUSE's), else
+# /var/lib/incus/unix.socket, as Incus's own client chooses
+# (client/connection.go, ConnectIncusUnixWithContext).
+INCUS_SOCKETS = (Path("/run/incus/unix.socket"), Path("/var/lib/incus/unix.socket"))
+
+
+def incus_socket(candidates: tuple[Path, ...] = INCUS_SOCKETS) -> Path:
+    """The first of the candidates that exists (a link counts), else the last.
+
+    Args:
+        candidates: Where Incus's socket may be, in the order its client looks.
+
+    Returns:
+        The socket's path.
+    """
+    for path in candidates[:-1]:
+        if os.path.lexists(path):
+            return path
+    return candidates[-1]
+
+
 @dataclasses.dataclass(frozen=True)
 class Settings:
     """Paths (tests point them at a temporary tree).
@@ -104,7 +126,8 @@ class Settings:
 
     log: Path = Path("/var/lib/pinka/run-networks/operations.jsonl")
     rendered: Path = Path("/etc/pinka/platform/rendered.json")
-    incus_socket: Path = Path("/var/lib/incus/unix.socket")
+    # Looked up through the module's name when made, which a test can replace.
+    incus_socket: Path = dataclasses.field(default_factory=lambda: incus_socket())  # noqa: PLW0108
 
 
 class _UnixConnection(http.client.HTTPConnection):

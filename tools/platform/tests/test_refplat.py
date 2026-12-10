@@ -863,8 +863,9 @@ def test_the_probe_knows_infra_s_paths_and_the_rendered_ones() -> None:
     assert probe.RUN_NETWORK_SOCKET == layout.RUN_NETWORK_SOCKET
     # Docker's and Incus's sockets are among the paths no platform unit reaches.
     assert probe.DOCKER_SOCKET in layout.INFRA_INTERNALS
-    assert str(Path(probe.INCUS_SOCKET).parent) in layout.INFRA_INTERNALS
-    assert Path(probe.INCUS_USER_SOCKET).parent == Path(probe.INCUS_SOCKET).parent
+    for path in (*probe.INCUS_SOCKETS, *probe.INCUS_USER_SOCKETS):
+        assert str(Path(path).parent) in layout.INFRA_INTERNALS, path
+        assert str(Path(path).parent) in deploy.BUILD_HIDDEN, path
     assert probe.GIT_MIRRORS in deploy.BUILD_HIDDEN
     assert str(arbiter_mod.Paths().training / "datasets") == probe.DATASETS
     assert (probe.ENDPOINTS, probe.PRINCIPALS) == (common.ENDPOINTS, common.PRINCIPALS)
@@ -1070,11 +1071,12 @@ def host_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "DATASETS",
         "RUN_NETWORK_SOCKET",
         "DOCKER_SOCKET",
-        "INCUS_SOCKET",
-        "INCUS_USER_SOCKET",
         "OWN_ENVIRONMENT",
     ):
         monkeypatch.setattr(probe, name, str(tmp_path / "absent" / name.lower()))
+    for name in ("INCUS_SOCKETS", "INCUS_USER_SOCKETS"):
+        absent = tmp_path / "absent" / name.lower()
+        monkeypatch.setattr(probe, name, (str(absent / "run"), str(absent / "var-lib")))
     monkeypatch.setattr(probe, "GPU_DEVICES", (str(tmp_path / "absent" / "nvidia*"),))
     # A routing table whose default gateway is in a documentation range nothing
     # answers. The probe's default argument holds the host's table, so the table is

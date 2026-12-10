@@ -1,13 +1,14 @@
 # Managed by pinka (ansible/roles/incus/tasks/install.yml). Local changes will be overwritten.
 #
 # Incus from the source of the component source matrix (Zabbly's LTS
-# repository on Debian and Ubuntu, the distribution or EPEL/COPR/OBS
-# elsewhere), pinned and held. The channel (lts or non_lts) is recorded for
-# the fingerprint.
+# repository on Debian and Ubuntu, the distribution's own on Fedora and
+# openSUSE), pinned and held. The channel (lts or non_lts) is recorded for
+# the fingerprint. The source is checked before the pins are looked up, so a
+# release without a verified source (the RHEL-compatible ones) is refused
+# with the reason the matrix gives.
 - name: Look up the Incus source
   ansible.builtin.set_fact:
-    incus_source: "{{ pinka_component_sources | pinka_component_source('incus', pinka_source_group) }}"
-    incus_versions: "{{ pinka_versions.packages | pinka_lock_packages('incus', pinka_release_key, ansible_facts['architecture']) }}"
+    incus_source: "{{ pinka_component_sources | pinka_component_source('incus', pinka_source_group, pinka_distro) }}"
 
 - name: Refuse an unverified Incus source
   ansible.builtin.assert:
@@ -15,9 +16,13 @@
       - incus_source.verify is not defined
     fail_msg: >-
       ansible/component-sources.yml marks the Incus source for {{ pinka_source_group }}
-      as unverified ({{ incus_source.verify | default('') }}); verify it first
-      (docs/how-to/update-versions.md).
+      as unverified ({{ incus_source.verify | default('') }}): pinka installs it on
+      this release only once the source is verified (docs/how-to/update-versions.md).
     quiet: true
+
+- name: Look up the pinned Incus packages
+  ansible.builtin.set_fact:
+    incus_versions: "{{ pinka_versions.packages | pinka_lock_packages('incus', pinka_release_key, ansible_facts['architecture']) }}"
 
 - name: Stop when Incus comes from a community repository without consent
   ansible.builtin.include_role:

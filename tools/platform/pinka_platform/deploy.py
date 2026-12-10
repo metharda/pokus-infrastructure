@@ -90,6 +90,7 @@ BUILD_HIDDEN = (
     "/srv/pinka/training",
     "/srv/pinka/state",
     "/var/lib/incus",
+    "/run/incus",
     "/var/lib/docker",
     "/run/docker.sock",
     "/run/pinka",
