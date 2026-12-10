@@ -40,9 +40,10 @@ NEEDED = (
     "vocab.txt",
 )
 SKIPPED = ("README*", ".gitattributes", "*.md", "*.png", "*.jpg", "*.gif")
-# TODO(verify): the Hub API field names (revision "sha", tree "path", "type", "size" and
-# "lfs.oid" as the sha256 of an LFS object, "lfs.size" as its size); the Hub was not
-# reachable from the build environment.
+# The Hub API's field names: the revision's "sha"; the tree's "path", "type" and "size",
+# and for a file in Git LFS "lfs.oid", the sha256 of its content, and "lfs.size", its
+# size. Checked against the Hub on 2026-12-10 (Qwen/Qwen3-8B-AWQ, tokenizer.json
+# downloaded and hashed).
 LFS_SHA256 = ("lfs", "oid")
 LFS_SIZE = ("lfs", "size")
 SIZE = "size"

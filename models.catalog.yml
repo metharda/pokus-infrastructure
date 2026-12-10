@@ -5,21 +5,24 @@
 # profile. Permissive licenses first; gated or custom-license models only in
 # `restricted`, each needing approval.
 #
-# STATUS: proposed. Hugging Face was not reachable from the build environment,
-# so no revision, license file or size below has been checked against the
-# Hub; every `revision` is TODO(verify) and `expected_vram_gib` is an estimate
-# (weights plus a KV cache for max_model_len at the profile's memory
-# utilization). The list is not final until it is approved; only then
-# are revisions and file hashes resolved and an entry can enter models.lock.yml.
+# STATUS: proposed. The candidates were chosen without access to Hugging
+# Face: a proposed entry's revision, license file and size have not been
+# checked against the Hub, and its `revision` is TODO(verify); an approved
+# entry's were checked when it was pinned. Every `expected_vram_gib` is an
+# estimate (weights plus a KV cache for max_model_len at the profile's
+# memory utilization). The list is not final until it is approved. An entry
+# enters models.lock.yml only once it is approved; its revision and file
+# hashes are resolved then, and the entry's `revision` is the commit pinned
+# there.
 # Schema: tools/lockcheck/schema/models-catalog.schema.json.
 schema_version: 1
 status: proposed
 
 models:
   - id: qwen3-8b-awq
-    status: proposed
+    status: approved
     hf_repo: Qwen/Qwen3-8B-AWQ
-    revision: "TODO(verify): commit of Qwen/Qwen3-8B-AWQ to pin"
+    revision: 4da05a8edb55c6046cce958586c33b61da07bb79
     license: apache-2.0
     gated: false
     quantization: awq_marlin

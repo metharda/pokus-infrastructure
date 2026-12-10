@@ -30,9 +30,10 @@ through the same helper during campaigns
 
 !!! warning "The catalog is a proposal"
     Every catalog entry is `status: proposed` until it is approved, and
-    its `revision` is `TODO(verify)`: the candidates were chosen without
-    access to the Hub. Resolve the revision and the hashes yourself as below;
-    never copy an unverified value into `models.lock.yml`.
+    its `revision` is `TODO(verify)` until then: the candidates were
+    chosen without access to the Hub. Resolve the revision and the hashes
+    yourself as below; never copy an unverified value into
+    `models.lock.yml`.
 
 ## Pin the model
 
@@ -49,7 +50,6 @@ through the same helper during campaigns
 
     `<hf_repo>` is the repository (the catalog entry's `hf_repo`),
     `<revision>` the 40-character commit the first command prints.
-    <!-- TODO(verify): field names of the Hub's tree API (lfs.oid as the sha256); the Hub was not reachable from the build environment -->
 
 2. Hash the small files that are not in LFS (`not-lfs`) by downloading them at
    the pinned commit:

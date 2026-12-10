@@ -128,5 +128,5 @@ endpoints:
     required: true
   - id: huggingface
     url: https://huggingface.co/  # TODO(verify)
-    purpose: Model weights (only when a model is selected)
+    purpose: Model weights of models.lock.yml (every host that serves inference downloads them)
     required: false

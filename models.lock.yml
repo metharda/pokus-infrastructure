@@ -1,6 +1,6 @@
 # Managed by pinka (models.lock.yml). Local changes will be overwritten.
 #
-# Models selected for this lab, pinned
+# The models this repository pins for the hosts that serve inference
 # (contracts.md#inference). The models role downloads each entry with the
 # pinned `hf` CLI into /srv/pinka/models/<hf_repo>/<revision>/, checks every
 # sha256 and writes MANIFEST.json. Adapters are not pinned here: only the GPU
@@ -10,7 +10,28 @@
 # (the installer TUI resolves them; see docs/how-to/add-a-model.md); there is
 # no TODO(verify) in this file. Schema: tools/lockcheck/schema/models-lock.schema.json.
 #
-# Empty until candidates of models.catalog.yml are approved
-# and a lab selects one.
+# Each entry is an approved candidate of models.catalog.yml, with the
+# repository, revision, license, gated flag and quantization it has there.
+# Every host with the gpu_inference feature and node_role full or inference
+# downloads every entry, whether or not a deployment names it. qwen3-8b-awq:
+# the commit of the Hub's main branch on 2026-12-10, 9 files, 6114538246
+# bytes.
 schema_version: 1
-models: []
+models:
+  - id: qwen3-8b-awq
+    hf_repo: Qwen/Qwen3-8B-AWQ
+    revision: 4da05a8edb55c6046cce958586c33b61da07bb79
+    files:
+      - {path: config.json, sha256: 7457674d8044143cd4159e47deecf28fd6698a9826569094b60d7bead8f351ee, size: 1042}
+      - {path: generation_config.json, sha256: 2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2, size: 239}
+      - {path: merges.txt, sha256: 8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5, size: 1671853}
+      - {path: model-00001-of-00002.safetensors, sha256: 6e112429856bc65e3837a9f38d6f6b71ffdda832cb46299a12f4fa8f6352516e, size: 4853922024}
+      - {path: model-00002-of-00002.safetensors, sha256: 20c2d6366ab85c90786ccdd829cd2b9e7d30ef3b2ebbb998280e7e4014b542ff, size: 1244659840}
+      - {path: model.safetensors.index.json, sha256: ad18bc45a440aea0a3298ddfd41d01c48eb9afbd94345f6176c4290e1b524175, size: 74029}
+      - {path: tokenizer.json, sha256: aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4, size: 11422654}
+      - {path: tokenizer_config.json, sha256: d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101, size: 9732}
+      - {path: vocab.json, sha256: ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910, size: 2776833}
+    license: apache-2.0
+    gated: false
+    quantization: awq_marlin
+    notes: pinned at the Hub's main branch on 2026-12-10

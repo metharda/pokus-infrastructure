@@ -174,14 +174,30 @@ def test_main_requires_a_token_for_gated_entries(
 
 def test_lock_and_candidates() -> None:
     lock = load_yaml(INFRA / "models.lock.yml")
-    assert lock == {"schema_version": 1, "models": []}
+    assert set(lock) == {"schema_version", "models"} and lock["schema_version"] == 1
     candidates = load_yaml(INFRA / "models.catalog.yml")
     assert candidates["status"] == "proposed"  # not final without approval
+    listed = {m["id"]: m for m in candidates["models"] + candidates["restricted"]}
+    # Every pinned model is an approved candidate of models.catalog.yml with its values,
+    # and an approved candidate names the commit the lock pins.
+    pinned = {m["id"]: m for m in lock["models"]}
+    assert len(pinned) == len(lock["models"])
+    assert sorted(pinned) == ["qwen3-8b-awq"]
+    for model_id, model in pinned.items():
+        assert model_id in listed, f"{model_id} is not a candidate of models.catalog.yml"
+        candidate = listed[model_id]
+        assert candidate["status"] == "approved", model_id
+        for key in ("hf_repo", "revision", "license", "gated", "quantization"):
+            assert model[key] == candidate[key], (model_id, key)
+    for model_id, candidate in listed.items():
+        if candidate["status"] == "approved":
+            assert model_id in pinned, model_id
+        else:
+            assert str(candidate["revision"]).startswith("TODO(verify)"), model_id
     permissive = {"apache-2.0", "mit"}
     assert 3 <= len(candidates["models"]) <= 5
     for model in candidates["models"]:
         assert model["license"] in permissive and not model["gated"], model["id"]
-        assert model["status"] == "proposed"
         assert "ada-12g" in model["profiles"]
     for model in candidates["restricted"]:
         assert model["license"] not in permissive or model["gated"], model["id"]
