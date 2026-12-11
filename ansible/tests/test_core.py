@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import configparser
 import ipaddress
+import json
 import re
 import shutil
 import subprocess
@@ -618,6 +619,23 @@ def changing_the_contract() -> str:
     text = CONTRACT.read_text(encoding="utf-8")
     (paragraph,) = [p for p in text.split("\n\n") if p.startswith("**Changing the contract.**")]
     return " ".join(paragraph.split())
+
+
+def test_the_infra_provenance_row_follows_the_state_files_schema() -> None:
+    # The row names the state file's fields a platform reads, with the values
+    # bootstrap writes, and the schema that describes all of them.
+    schema = json.loads(
+        (INFRA / "contract" / "records" / "bootstrap-state.schema.json").read_text(encoding="utf-8")
+    )
+    row = one_row(table_rows(contract_section("Provenance, records and keys")), "Infra provenance")
+    sources = " or ".join(f"`{v}`" for v in schema["properties"]["infra_source"]["enum"])
+    assert f"`infra_source` ({sources})" in row
+    for field in ("repo_commit", "infra_tree", "ref", "infra_dirty", "release_tag", "result"):
+        assert field in schema["required"] and f"`{field}`" in row, field
+    doctor = schema["properties"]["doctor"]["required"]
+    assert doctor == ["warnings", "failures"]
+    assert "`doctor`: `warnings` and `failures`, doctor's results at the end of the last " in row
+    assert "JSON Schema `contract/records/bootstrap-state.schema.json`" in row
 
 
 def test_the_drafts_changes_have_a_section_and_a_rule() -> None:

@@ -7,7 +7,7 @@
 # from exitcodes.sh: deliberate failures call `fail CODE MESSAGE`, library
 # functions return their code and the ERR trap in bootstrap.sh passes it on.
 # The decision helpers (gate_check, playbook_result, profile_change_accepted,
-# state_json) touch nothing on the host and are unit-tested.
+# doctor_lists, doctor_outcome, state_json) touch nothing on the host and are unit-tested.
 #
 # Expects INFRA_DIR, BOOTSTRAP_DIR and INTERACTIVE to be set by bootstrap.sh.
 
@@ -16,6 +16,7 @@ readonly SIGNAL_FILE=/run/pinka/bootstrap-signal.json
 readonly PROFILE_FILE=/etc/pinka/host-profile.json
 readonly PLAN_FILE=/etc/pinka/plan.json
 readonly STATE_FILE=/etc/pinka/bootstrap-state.json
+readonly DOCTOR_REPORT=$RUN_DIR/doctor-report.json
 readonly STORED_VAULT_PASS=/etc/pinka/secrets/vault-pass
 readonly LOG_DIR=/var/log/pinka-bootstrap
 readonly LOCK_FILE=/run/lock/pinka-bootstrap.lock
@@ -40,6 +41,10 @@ SIGNAL_CODE=''
 SIGNAL_MESSAGE=''
 FINAL_RC=0
 GRANTED_OVERRIDES=()
+# The checks that failed in this run's doctor, as JSON lists of check IDs;
+# empty when doctor did not run.
+DOCTOR_WARNINGS='[]'
+DOCTOR_FAILURES='[]'
 # The one-time MOK password: memory only, never
 # exported, logged or written; cleared once mokutil has it.
 MOK_PASSWORD=''
@@ -347,6 +352,42 @@ result_name() {
   esac
 }
 
+# doctor_lists REPORT RC: print the IDs of the warning checks and of the error
+# checks that failed in doctor's JSON report, each a sorted JSON list on a line
+# of its own; false if the report cannot be read, holds an ID outside the
+# check ID pattern of contract/records/bootstrap-state.schema.json, or does
+# not agree with doctor's exit status RC.
+doctor_lists() {
+  pinka_python -I -c '
+import json, re, sys
+CHECK_ID = re.compile(r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_-]*)+$")
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        report = json.load(handle)
+    rc = int(sys.argv[2])
+    checks = report["checks"]
+    if not isinstance(checks, list) or not all(isinstance(c, dict) for c in checks):
+        sys.exit(1)
+    failed = [c for c in checks if c["result"] == "fail"]
+    ids = [c["id"] for c in failed]
+    if not all(isinstance(i, str) and CHECK_ID.fullmatch(i) for i in ids):
+        sys.exit(1)
+    if len(set(ids)) != len(ids):
+        sys.exit(1)
+    warnings = sorted(c["id"] for c in failed if c["severity"] == "warning")
+    failures = sorted(c["id"] for c in failed if c["severity"] == "error")
+    code = report["exit_code"]
+except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    sys.exit(1)
+if len(warnings) + len(failures) != len(failed) or type(code) is not int or code != rc:
+    sys.exit(1)
+if rc != (2 if failures else 1 if warnings else 0):
+    sys.exit(1)
+print(json.dumps(warnings))
+print(json.dumps(failures))
+' "$1" "$2"
+}
+
 # state_json RC FINISHED_AT: print /etc/pinka/bootstrap-state.json.
 state_json() {
   local rc=$1 finished=$2 signal=null
@@ -383,6 +424,10 @@ state_json() {
   "stage": "$(json_escape "$LAST_STAGE")",
   "result": "$(result_name "$rc")",
   "exit_code": $rc,
+  "doctor": {
+    "warnings": $DOCTOR_WARNINGS,
+    "failures": $DOCTOR_FAILURES
+  },
   "signal": $signal,
   "log_file": "$(json_escape "$LOG_FILE")"
 }
@@ -943,7 +988,32 @@ stage_restore() {
   leave_stage
 }
 
-# stage_doctor: run doctor and use its exit code.
+# doctor_outcome RC REPORT: set FINAL_RC and the doctor lists of the state
+# file from doctor's exit status and its JSON report. An unknown exit status,
+# or a report that is missing or does not agree with the exit status, counts
+# as failures, with empty lists.
+doctor_outcome() {
+  local rc=$1 report=$2 lists
+  case $rc in
+    0 | 1 | 2) FINAL_RC=$rc ;;
+    *)
+      log_error "doctor ended with exit status $rc; counted as failures"
+      FINAL_RC=$EXIT_DOCTOR_FAILURES
+      ;;
+  esac
+  if lists=$(doctor_lists "$report" "$rc"); then
+    {
+      read -r DOCTOR_WARNINGS
+      read -r DOCTOR_FAILURES
+    } <<<"$lists"
+  elif ((rc <= EXIT_DOCTOR_FAILURES)); then
+    log_error "doctor's report $report is missing or does not agree with its exit status $rc; counted as failures"
+    FINAL_RC=$EXIT_DOCTOR_FAILURES
+  fi
+}
+
+# stage_doctor: run doctor, use its exit code, and keep the IDs of the checks
+# that failed for the state file (doctor_outcome).
 stage_doctor() {
   local rc=0
   enter_stage doctor
@@ -954,14 +1024,10 @@ stage_doctor() {
     return 0
   fi
   [[ -x $PINKA_LAB ]] || fail "$EXIT_ANSIBLE" "$PINKA_LAB is not installed; the play has not provisioned the doctor yet"
-  "$PINKA_LAB" doctor || rc=$?
-  case $rc in
-    0 | 1 | 2) FINAL_RC=$rc ;;
-    *)
-      log_error "doctor ended with exit status $rc; counted as failures"
-      FINAL_RC=$EXIT_DOCTOR_FAILURES
-      ;;
-  esac
+  install -d -m 0700 "$RUN_DIR"
+  rm -f -- "$DOCTOR_REPORT"
+  "$PINKA_LAB" doctor --report "$DOCTOR_REPORT" || rc=$?
+  doctor_outcome "$rc" "$DOCTOR_REPORT"
   leave_stage
 }
 

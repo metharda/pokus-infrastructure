@@ -70,7 +70,10 @@ sudo pinka doctor
 ## Exit code 2: doctor failures {#exit-code-2}
 
 Provisioning finished, but `pinka doctor` reports failed checks; bootstrap
-also reports 2 if doctor itself ended unexpectedly. Fix each failed check as
+also reports 2 if doctor itself ended unexpectedly, or if its report
+(`/run/pinka/bootstrap/doctor-report.json`) is missing or does not agree with
+its exit code; the log then says so, and `sudo pinka doctor` shows the checks
+again. Fix each failed check as
 its remediation and its section in
 [How to fix a failed doctor check](fix-doctor-checks.md) say, then run
 bootstrap again (see

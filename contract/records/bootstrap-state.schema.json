@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.com/pinka/contract/v2/records/bootstrap-state.schema.json",
+  "title": "bootstrap-state.json",
+  "description": "Infra's provenance and the result of the last bootstrap: `/etc/pinka/bootstrap-state.json`, 0644 root, written when a bootstrap run ends, once it has read infra's commit; not with `--check` or `--uninstall`, nor once a run with `--inspect-platform` reaches the inspection or a run hands over to the installer TUI (the bootstrap run the TUI starts writes it); read by a platform.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "machine",
+    "repo_commit",
+    "infra_tree",
+    "infra_dirty",
+    "infra_source",
+    "infra_dir",
+    "release_tag",
+    "ref",
+    "started_at",
+    "finished_at",
+    "tags",
+    "skip_tags",
+    "restore",
+    "overrides",
+    "stage",
+    "result",
+    "exit_code",
+    "doctor",
+    "signal",
+    "log_file"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Version of this record format."
+    },
+    "machine": {
+      "type": "string",
+      "description": "The machine name of the run (`--machine`, or the installer's answers)."
+    },
+    "repo_commit": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "Infra's commit: the checkout's `HEAD`, or the commit `release/RELEASE.json` of a release package names."
+    },
+    "infra_tree": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "The tree hash of the whole repository at that commit."
+    },
+    "infra_dirty": {
+      "type": "boolean",
+      "description": "Whether the files bootstrap ran from differ from that tree."
+    },
+    "infra_source": {
+      "enum": [
+        "checkout",
+        "package"
+      ],
+      "description": "Where bootstrap ran from: a git checkout, or an unpacked release package."
+    },
+    "infra_dir": {
+      "type": "string",
+      "pattern": "^/",
+      "description": "The directory bootstrap ran from; `pinka uninstall` runs bootstrap from it."
+    },
+    "release_tag": {
+      "type": "string",
+      "description": "The release tag a release package names; empty for a checkout, and for a package whose `release/RELEASE.json` names none."
+    },
+    "ref": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z][0-9A-Za-z._/=-]{0,199}$",
+      "description": "The ref bootstrap was given (`--ref`), else `HEAD`."
+    },
+    "started_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "UTC time the run started."
+    },
+    "finished_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "UTC time the run ended."
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "description": "The play's tags the run was limited to (`--tags`); empty for the whole play."
+    },
+    "skip_tags": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "description": "The play's tags the run skipped (`--skip-tags`)."
+    },
+    "restore": {
+      "type": "boolean",
+      "description": "Whether the run restored a backup (`--restore`)."
+    },
+    "overrides": {
+      "type": "object",
+      "description": "The overrides in effect for the run: given as options, or granted interactively.",
+      "additionalProperties": false,
+      "required": [
+        "accept_degraded",
+        "accept_experimental",
+        "force_unsupported",
+        "adopt_incus",
+        "accept_mok_enrollment",
+        "replace_platform",
+        "allow_dirty",
+        "allow_community_repos",
+        "refresh_profile"
+      ],
+      "properties": {
+        "accept_degraded": {
+          "type": "boolean",
+          "description": "`--accept-degraded`, or consent given at the prompt."
+        },
+        "accept_experimental": {
+          "type": "boolean",
+          "description": "`--accept-experimental`, or consent given at the prompt."
+        },
+        "force_unsupported": {
+          "type": "boolean",
+          "description": "`--force-unsupported`."
+        },
+        "adopt_incus": {
+          "type": "boolean",
+          "description": "`--adopt-incus`."
+        },
+        "accept_mok_enrollment": {
+          "type": "boolean",
+          "description": "`--accept-mok-enrollment`."
+        },
+        "replace_platform": {
+          "type": "string",
+          "description": "The platform `--replace-platform` names; empty when none."
+        },
+        "allow_dirty": {
+          "type": "boolean",
+          "description": "`--allow-dirty`."
+        },
+        "allow_community_repos": {
+          "type": "boolean",
+          "description": "`--allow-community-repos`."
+        },
+        "refresh_profile": {
+          "type": "boolean",
+          "description": "`--refresh-profile`."
+        }
+      }
+    },
+    "stage": {
+      "type": "string",
+      "description": "The last stage the run entered; `doctor` when it got to the end."
+    },
+    "result": {
+      "enum": [
+        "success",
+        "doctor_warnings",
+        "doctor_failures",
+        "failed",
+        "signal"
+      ],
+      "description": "How the run ended: doctor passed, warned or failed (exit code 0, 1 or 2), the run failed before, or it stopped for a signal (`signal`)."
+    },
+    "exit_code": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255,
+      "description": "Bootstrap's exit code (docs/reference/exit-codes.md)."
+    },
+    "doctor": {
+      "type": "object",
+      "description": "Doctor's results at the end of the last bootstrap: the IDs of the checks that failed. Both lists are empty when no check failed, and when doctor did not run (`result` and `stage` say how the run ended). A `result` of `doctor_failures` with both lists empty means that bootstrap could not take doctor's results from its report; the log says so.",
+      "additionalProperties": false,
+      "required": [
+        "warnings",
+        "failures"
+      ],
+      "properties": {
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check_id"
+          },
+          "uniqueItems": true,
+          "description": "The warning checks that failed, sorted."
+        },
+        "failures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/check_id"
+          },
+          "uniqueItems": true,
+          "description": "The error checks that failed, sorted."
+        }
+      }
+    },
+    "signal": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "The play's request that ended the run (exit code 65, 75, 76 or 77); null otherwise.",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            65,
+            75,
+            76,
+            77
+          ],
+          "description": "The exit code of the request: the one the play asked for, or 77 when the play asked for 76 to enroll a MOK key and bootstrap could not import the key for enrollment (the message stays the play's)."
+        },
+        "message": {
+          "type": "string",
+          "description": "What the operator is asked to do."
+        }
+      }
+    },
+    "log_file": {
+      "type": "string",
+      "description": "The run's log in /var/log/pinka-bootstrap/."
+    }
+  },
+  "$defs": {
+    "check_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_-]*)+$",
+      "description": "A doctor check ID (docs/reference/doctor-checks.md)."
+    }
+  }
+}

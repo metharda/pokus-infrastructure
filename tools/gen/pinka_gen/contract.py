@@ -47,8 +47,10 @@ FILES_PAGE = "docs/reference/platform-files.md"
 FILE_SCHEMAS = ("principals", "endpoints")
 # The example on that page: the reference platform's manifest.
 REFERENCE_MANIFEST = "tests/reference-platform/platform-manifest.yaml"
-# The records in the order a deployment writes them.
+# Infra's own provenance first, then the records in the order a deployment
+# writes them.
 RECORD_FILES = (
+    "bootstrap-state",
     "deployed-from",
     "active-platform",
     "retired-platform",
@@ -511,13 +513,15 @@ def records_page(root: Path) -> str:
         front_matter(
             "Platform records",
             ["operator", "developer"],
-            "The records a platform deployment writes (DEPLOYED_FROM.json, active.json and "
+            "The bootstrap state (infra's provenance and the result of the last bootstrap), the "
+            "records a platform deployment writes (DEPLOYED_FROM.json, active.json and "
             "retired.json), the session records infra writes at every boot, and the training "
             "records of the GPU arbiter (PROVENANCE.json, MANIFEST.json, LINEAGE.json), in "
             "contract v2.",
         ),
         "# Platform records\n\n",
-        "A platform deployment records where every deployed directory came from, which "
+        "Bootstrap records infra's provenance and how its last run ended, doctor's results "
+        "included; a platform deployment records where every deployed directory came from, which "
         "platform is active, and which platform it replaced; infra records every lab session, "
         "which the platform's controller reads; the GPU arbiter records where every published "
         "dataset and every registered adapter came from ([GPU arbiter requests](gpu-arbiter.md)). "

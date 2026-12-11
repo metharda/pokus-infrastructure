@@ -15,14 +15,20 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import collection_testlib
+import jsonschema
 import pytest
 import yaml
 from bashlib import BOOTSTRAP, INFRA, bash, q
+from pinka_lab.checks import CHECKS
+from pinka_lab.cli import build_parser
+from pinka_lab.doctor import Finding, render_json
+from pinka_lab.doctor import exit_code as doctor_exit_code
+from pinka_lab.smoke import smoke_checks
 
 FIXTURES = INFRA / "preflight" / "tests" / "fixtures"
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f]")
@@ -624,6 +630,8 @@ def test_state_json(tmp_path: Path) -> None:
     assert state["overrides"]["replace_platform"] == ""
     assert state["result"] == "doctor_warnings"
     assert state["exit_code"] == 1
+    # Doctor's lists are empty until doctor_outcome sets them.
+    assert state["doctor"] == {"warnings": [], "failures": []}
     assert state["signal"] is None
     assert state["log_file"] == '/var/log/pinka-bootstrap/x "y".log'
     assert (state["started_at"], state["finished_at"]) == (
@@ -653,6 +661,189 @@ def test_write_state_is_atomic_and_world_readable(tmp_path: Path) -> None:
     assert json.loads(target.read_text())["result"] == "success"
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
     assert [p.name for p in target.parent.iterdir()] == ["bootstrap-state.json"]
+
+
+def doctor_report(path: Path, findings: Sequence[tuple[str, str, str]]) -> int:
+    """Write doctor's JSON report with pinka's own writer; return its exit code."""
+    rows = [Finding(i, f"{i} holds.", sev, result, "", "") for i, sev, result in findings]
+    path.write_text(render_json(rows, "lab1", "2026-10-05T10:00:00Z"), encoding="utf-8")
+    return doctor_exit_code(rows)
+
+
+DOCTOR_RUNS = {
+    "passed": [("lab.root", "error", "pass"), ("time.sync", "warning", "skip")],
+    "warnings": [
+        ("time.sync", "warning", "fail"),
+        ("backup.recent", "warning", "fail"),
+        ("lab.root", "error", "pass"),
+    ],
+    "failures": [
+        ("lab.root", "error", "fail"),
+        ("time.sync", "warning", "fail"),
+        ("incus.pool", "error", "fail"),
+        ("backup.recent", "warning", "pass"),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    ("run", "code", "warnings", "failures"),
+    [
+        ("passed", 0, [], []),
+        ("warnings", 1, ["backup.recent", "time.sync"], []),
+        ("failures", 2, ["time.sync"], ["incus.pool", "lab.root"]),
+    ],
+)
+def test_doctor_outcome_keeps_the_failed_checks_sorted(
+    tmp_path: Path, run: str, code: int, warnings: list[str], failures: list[str]
+) -> None:
+    report = tmp_path / "doctor-report.json"
+    assert doctor_report(report, DOCTOR_RUNS[run]) == code
+    res = bash(STATE_SETUP + f"doctor_outcome {code} {q(report)}\nstate_json $FINAL_RC now")
+    assert res.returncode == 0, res.stderr
+    state = json.loads(res.stdout)
+    assert (state["exit_code"], state["doctor"]) == (
+        code,
+        {"warnings": warnings, "failures": failures},
+    )
+    assert res.stderr == ""
+
+
+def mutated(run: str, change: Callable[[dict[str, Any]], object]) -> Callable[[Path], None]:
+    """A report of doctor's own writer for RUN, changed by CHANGE."""
+
+    def write(path: Path) -> None:
+        doctor_report(path, DOCTOR_RUNS[run])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    return write
+
+
+def check_field(index: int, key: str, value: object) -> Callable[[dict[str, Any]], object]:
+    """Set KEY of the INDEXth check to VALUE."""
+    return lambda data: data["checks"][index].__setitem__(key, value)
+
+
+DISAGREEING_REPORTS: dict[str, tuple[int, Callable[[Path], object] | None]] = {
+    # doctor ended without writing its report
+    "missing, status 1": (1, None),
+    "missing, status 0": (0, None),
+    "malformed": (1, lambda path: path.write_text("{", encoding="utf-8")),
+    "unreadable": (1, lambda path: path.mkdir()),
+    "exit code differs": (1, mutated("failures", lambda _data: None)),
+    "no exit code": (1, mutated("warnings", lambda data: data.pop("exit_code"))),
+    "boolean exit code": (1, mutated("warnings", lambda data: data.__setitem__("exit_code", True))),
+    # a failed check, but doctor said 0
+    "lists differ": (0, mutated("warnings", lambda data: data.__setitem__("exit_code", 0))),
+    # only warnings failed, but doctor said 2
+    "status 2, warnings only": (
+        2,
+        mutated("warnings", lambda data: data.__setitem__("exit_code", 2)),
+    ),
+    # a failed check in neither list
+    "unknown severity": (1, mutated("warnings", check_field(0, "severity", "info"))),
+    "duplicate": (2, mutated("failures", lambda data: data["checks"].append(data["checks"][0]))),
+    "ID not a string": (1, mutated("warnings", check_field(0, "id", 7))),
+    "empty ID": (1, mutated("warnings", check_field(0, "id", ""))),
+    "ID with a newline": (1, mutated("warnings", check_field(0, "id", "time.sync\n"))),
+    # the state file's schema would refuse it
+    "ID outside the pattern": (1, mutated("warnings", check_field(0, "id", "Time.Sync"))),
+    # an empty mapping would read as no failed check, and status 0 agrees
+    "checks not a list": (0, mutated("passed", lambda data: data.__setitem__("checks", {}))),
+    "a check not an object": (1, mutated("warnings", lambda data: data["checks"].append("x"))),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DISAGREEING_REPORTS))
+def test_doctor_outcome_without_a_report_that_agrees_counts_as_failures(
+    tmp_path: Path, case: str
+) -> None:
+    rc, write = DISAGREEING_REPORTS[case]
+    report = tmp_path / "doctor-report.json"
+    if write is not None:
+        write(report)
+    res = bash(STATE_SETUP + f"doctor_outcome {rc} {q(report)}\nstate_json $FINAL_RC now")
+    assert res.returncode == 0, res.stderr
+    state = json.loads(res.stdout)
+    assert (state["exit_code"], state["result"]) == (2, "doctor_failures")
+    assert state["doctor"] == {"warnings": [], "failures": []}
+    (line,) = res.stderr.splitlines()
+    assert line.endswith(
+        f"[ERROR] doctor's report {report} is missing or does not agree with its exit status "
+        f"{rc}; counted as failures"
+    )
+
+
+def test_doctor_outcome_of_an_unknown_exit_status(tmp_path: Path) -> None:
+    res = bash(
+        STATE_SETUP + f"doctor_outcome 70 {q(tmp_path / 'none.json')}\nstate_json $FINAL_RC now"
+    )
+    assert res.returncode == 0, res.stderr
+    state = json.loads(res.stdout)
+    assert (state["exit_code"], state["doctor"]) == (2, {"warnings": [], "failures": []})
+    (line,) = res.stderr.splitlines()
+    assert line.endswith("[ERROR] doctor ended with exit status 70; counted as failures")
+
+
+def test_stage_doctor_reads_the_report_it_asked_doctor_for() -> None:
+    # The stage itself runs /usr/local/bin/pinka; its text ties the report
+    # doctor writes to the one doctor_outcome reads, in bootstrap's own
+    # directory, removed first so a report of an earlier run is never read.
+    body = bash("declare -f stage_doctor").stdout
+    lines = [line.strip() for line in body.splitlines()]
+    directory = lines.index('install -d -m 0700 "$RUN_DIR";')
+    report = lines.index('rm -f -- "$DOCTOR_REPORT";')
+    run = lines.index('"$PINKA_LAB" doctor --report "$DOCTOR_REPORT" || rc=$?;')
+    outcome = lines.index('doctor_outcome "$rc" "$DOCTOR_REPORT";')
+    assert directory < report < run < outcome
+    assert bash('echo "$DOCTOR_REPORT"').stdout.strip() == "/run/pinka/bootstrap/doctor-report.json"
+    # pinka's doctor takes the option.
+    args = build_parser().parse_args(
+        ["doctor", "--report", "/run/pinka/bootstrap/doctor-report.json"]
+    )
+    assert (args.command, args.report) == ("doctor", "/run/pinka/bootstrap/doctor-report.json")
+
+
+BOOTSTRAP_STATE_SCHEMA = INFRA / "contract" / "records" / "bootstrap-state.schema.json"
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "state_json 0 2026-10-05T10:00:00Z",
+        "DOCTOR_WARNINGS='[\"time.sync\"]' DOCTOR_FAILURES='[\"lab.root\"]'\n"
+        "GIT_SOURCE=package RELEASE_TAG=v1.2.3 OPT_REF=v1.2.3\n"
+        "state_json 2 2026-10-05T10:00:00Z",
+        "SIGNAL_CODE=76 SIGNAL_MESSAGE='reboot now' OPT_TAGS=''\n"
+        "OPT_REPLACE_PLATFORM=oldplat\nstate_json 76 2026-10-05T10:00:00Z",
+        "LAST_STAGE=ansible\nstate_json 60 2026-10-05T10:00:00Z",
+    ],
+)
+def test_the_state_file_follows_the_published_schema(script: str) -> None:
+    schema = json.loads(BOOTSTRAP_STATE_SCHEMA.read_text(encoding="utf-8"))
+    jsonschema.Draft202012Validator.check_schema(schema)
+    state = json.loads(bash(STATE_SETUP + script).stdout)
+    jsonschema.Draft202012Validator(schema).validate(state)
+    # Every field is required: the schema names exactly what bootstrap writes.
+    assert schema["required"] == list(state)
+    assert schema["properties"]["overrides"]["required"] == list(state["overrides"])
+
+
+def test_every_doctor_check_id_fits_the_schema() -> None:
+    schema = json.loads(BOOTSTRAP_STATE_SCHEMA.read_text(encoding="utf-8"))
+    pattern = re.compile(schema["$defs"]["check_id"]["pattern"])
+    # doctor_lists refuses a report with any other ID, with the same pattern.
+    stages = (BOOTSTRAP / "lib" / "stages.sh").read_text(encoding="utf-8")
+    assert f'CHECK_ID = re.compile(r"{pattern.pattern}")' in stages
+    blueprints = [
+        yaml.safe_load(path.read_text(encoding="utf-8"))
+        for path in sorted((INFRA / "images").glob("*/image.yaml"))
+    ]
+    ids = [c.id for c in CHECKS] + [c.id for c in smoke_checks(blueprints)]
+    assert len(ids) > len(CHECKS) + 1
+    assert [i for i in ids if not pattern.fullmatch(i)] == []
 
 
 def test_extra_vars_json(tmp_path: Path) -> None:

@@ -114,9 +114,11 @@ flowchart TD
 9. **The play.** `ansible-playbook` runs `site.yml` with `-e machine=<name>`
    and the host profile and bootstrap options as variables, followed by
    `restore.yml` with `--restore`.
-10. **Doctor.** `pinka doctor` checks the result; its exit code (0, 1 or
-    2) becomes the exit code of bootstrap. In check mode (`--check`) the
-    doctor is skipped.
+10. **Doctor.** `pinka doctor` checks the result and writes its report;
+    its exit code (0, 1 or 2) becomes the exit code of bootstrap, and the
+    IDs of the checks that failed go into the state file. A report that is
+    missing or does not agree with the exit code counts as failures (2),
+    with no IDs. In check mode (`--check`) the doctor is skipped.
 
 ## The preflight gate
 
@@ -179,7 +181,7 @@ before the reboot happens, and the next run continues where this one stopped.
 | --- | --- | --- |
 | Log | `/var/log/pinka-bootstrap/<UTC>.log` (0600) | everything bootstrap and Ansible printed |
 | Host profile | `/etc/pinka/host-profile.json` (0644), archived in `/var/lib/pinka/preflight/` | the last accepted preflight result, with overrides |
-| State | `/etc/pinka/bootstrap-state.json` (0644) | repository commit, tree hash and dirty flag, ref, start and end time, tags, overrides, last stage, result, exit code, signal, log file |
+| State | `/etc/pinka/bootstrap-state.json` (0644) | repository commit, tree hash and dirty flag, ref, start and end time, tags, overrides, last stage, result, exit code, doctor's failed warning and error checks, signal, log file ([Platform records](../reference/platform-records.md)) |
 | Events | the file named by `PINKA_EVENTS_FILE`, if set | one JSON line per stage start and end, signal and final result, for the installer TUI |
 
 The state is written at every exit once the checkout is known, also after a
