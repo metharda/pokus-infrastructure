@@ -151,7 +151,10 @@ alone separates the clients; the fallback is recorded and doctor warns
 (`sockets.acl_fallback`). A dedicated agent socket has no human clients and
 keeps 0660. Root can always connect, for the hooks.
 Services take their sockets from systemd (socket activation, the socket's
-name in `LISTEN_FDNAMES`) and never create sockets themselves (V4).
+name in `LISTEN_FDNAMES`) and never create sockets themselves (V4). V4
+covers the Unix sockets: the inference broker's one TCP listener, its
+researcher endpoint ([Ports](#ports)), is bound by the broker itself, which
+its unit allows for that port alone (`SocketBindAllow`).
 
 | Served by | May be used by | Never by |
 | --- | --- | --- |
@@ -240,7 +243,7 @@ against the restricted data.
 | Listeners | Unix sockets only; no TCP listener at all (the container has no network) |
 | Database | one per platform, named after it |
 | Login roles | `<platform>_<service>` for every service except `untrusted-agent` |
-| Group roles | `<platform>_<profile>` (for example `<platform>_controller`), so migrations can grant per profile |
+| Group roles | `<platform>_<profile>`, each hyphen of the profile an underscore (for example `<platform>_controller`, `<platform>_restricted_operator`), so migrations can grant per profile |
 | Migrator | `<platform>_migrator`, owner of the schemas `public` and `restricted`, used only by the `migrate` hook |
 | Privileges | infra gives the service roles none on the schemas; the `migrate` hook grants its own services what they use |
 | Reader and Grafana roles | `<platform>_reader` (researchers) and `<platform>_grafana`; never `restricted` |
@@ -257,7 +260,7 @@ against the restricted data.
 | Credentials | one restricted client certificate per service whose profile has Incus access, `/etc/pinka/incus/<platform>-<service>/{client.crt,client.key,server.crt}` (0600, owned by its account): `controller` for `bench` and `build`, `sandbox-operator` and `restricted-operator` for `bench` |
 | Storage pool | `pinka-targets`, LVM thin only (Incus driver `lvm` with a thin pool); the driver is in the host profile (`storage_backend`) and the environment fingerprint; `volume.size`, the size of every image volume, is just above the largest unpacked image of infra's blueprints (`incus_pool_volume_size`), and Incus refuses an image volume larger than it |
 | Projects | `bench` (official runs) and `build` (image builds), each with `limits.disk`: `bench` the root disks of the concurrent targets and their probe clients (with each VM target's `size.state`), `build` two build instances' root disks with their `size.state` (a build instance may be a VM), shared with infra's own golden image builds; snapshots blocked in both (`restricted.snapshots: block`: `limits.disk` does not count snapshots, and on LVM thin a rewrite after a snapshot takes new space); personal per-user projects, each with `limits.disk` (by default room for five containers or four VMs). A platform does not import backups into `bench` or `build`: Incus restores a backup's snapshots, which no limit counts, and neither `restricted.snapshots` nor `restricted.backups` stops an import; doing so is a contract violation |
-| Disk budget | `endpoints.toml`'s `[incus]` table carries `bench_limits_disk` and `build_limits_disk`, the projects' `limits.disk`, and `pool_volume_size`, the pool's `volume.size`, each an integer in bytes, written from the values that set them; `build_limits_disk` is shared with infra's own golden image builds |
+| Disk budget | `endpoints.toml`'s `[incus]` table carries `bench_limits_disk` and `build_limits_disk`, the projects' `limits.disk`, and `pool_volume_size`, the pool's `volume.size`, each an integer in bytes, written from the values that set them; `build_limits_disk` is shared with infra's own golden image builds; `bench_limits_disk` is for the platform's concurrent runs: infra's only instances in `bench` are doctor's smoke targets, one at a time (the newest golden image of each container blueprint), created only during a doctor run with `--smoke` (from the installer's Doctor screen at the end of an install, or `pinka doctor --smoke` by hand), never by the periodic run |
 | Run networks | named `r-<short>` (12 lowercase letters and digits, opaque, no scenario information), created and deleted by the controller only through the run-network helper `/run/pinka/run-network.sock`, with fixed settings and no other: no NAT, no IPv6, no uplink, ACL `pinka-run-default`; the helper takes over no network it did not create itself, and refuses a request for one |
 | Network ACL | `pinka-run-default`: deny all egress except within the run network and to the VM collector listener |
 | Firewall compatibility | infra treats bridges matching `r-*` and `pinka-build0` as Incus bridges |
@@ -265,7 +268,7 @@ against the restricted data.
 | CPU sets | with `cpuset_targets` set, `endpoints.toml` carries `[incus] cpuset_targets` (a Linux cpuset list); the platform sets every target's `limits.cpu` to a CPU range inside it, never a plain count, and refuses measurement campaigns without it; the `bench` project's `limits.cpu` is the number of those CPUs; infra's services run on `cpuset_services` (P3a) |
 | Guest API | target profiles turn it off (`security.guestapi=false`), so instance configuration cannot be read from inside |
 | Events | `pinka-incus-events.service` ships Incus lifecycle and logging events to Loki for the platform's integrity checks |
-| Golden images | aliases `<blueprint>/<version>` of the lab's blueprints, with properties `pinka.recipe_commit`, `pinka.built_at`, `pinka.base_fingerprint` and Incus's `requirements.nesting`; the fingerprint's `software.golden_images` lists exactly the golden ones, verified against their export records (the image the record of schema 2 names, without an update source, the record naming a valid type and a boolean nesting), each with its blueprint's type and nesting from the export record; the platform takes golden fingerprints only from there and launches an image with `security.nesting=true` exactly when its entry there has `nesting: true`: the blueprint and its export record are the source of nesting, not the image's `requirements.nesting` property, which a client of the shared image store can rewrite |
+| Golden images | aliases `<blueprint>/<version>` of the lab's blueprints, with properties `pinka.recipe_commit`, `pinka.built_at`, `pinka.base_fingerprint` and Incus's `requirements.nesting`; the fingerprint's `software.golden_images` lists exactly the golden ones, verified against their export records (the image the record of schema 2 names, without an update source, the record naming a valid type and a boolean nesting), each with its blueprint's type and nesting from the export record; the platform takes golden fingerprints only from there and launches an image with `security.nesting=true` exactly when its entry there has `nesting: true`: the blueprint and its export record are the source of nesting, not the image's `requirements.nesting` property, which a client of the shared image store can rewrite. A client can also set an image's profiles in its own project; infra does not put them back, and every launch names its profiles explicitly, as infra's do |
 
 A restricted Incus certificate has full access inside its projects, so a
 sandbox operator can do in `bench` whatever the controller can; narrowing
@@ -451,8 +454,12 @@ clarification.
 
 | Section | Clarification |
 | --- | --- |
+| [Socket rendering and connection rules](#sockets), V4 | V4 covers the Unix sockets; the inference broker's one TCP listener (`127.0.0.1:18705` by default, under `SocketBindAllow`) is bound by the broker |
 | [PostgreSQL](#postgresql) | besides root and PostgreSQL itself, the service socket directory also admits the `migrate` hook's account (`<platform>-migrate`, a member of `<platform>-db` when the platform requires `postgres`) and infra's metrics exporter (`pinka_monitor`), which holds the directory's group in its container |
 | [PostgreSQL](#postgresql) | `pg_monitor`, which `pinka_monitor` is a member of, may read every session's query text; the exporter exports none of it, as a metric or a label |
+| [PostgreSQL](#postgresql) | a hyphen in a profile becomes an underscore in its group role, for example `<platform>_restricted_operator` |
+| [Incus](#incus) | `bench`'s disk budget is for the platform's concurrent runs; infra's only instances in `bench` are doctor's smoke targets, one at a time, created only during a doctor run with `--smoke`, never by the periodic run |
+| [Incus](#incus) | infra does not put back the profiles a client sets on a golden image in its own project; every launch names its profiles explicitly, as infra's do |
 
 ### Changes to the draft of contract v2
 
@@ -518,6 +525,6 @@ This contract relies on the following resolutions.
 | V1 | the release and the content packages of one repository are disjoint subtrees | in force |
 | V2 | a manifest declares every facility it uses in `requires` | in force |
 | V3 | a `python-uv` release is built from locked wheels, its backend in a `build` dependency group | in force |
-| V4 | services take their sockets from systemd; runtime directories hold no sockets | in force |
+| V4 | services take their sockets from systemd; runtime directories hold no sockets | in force, for the Unix sockets; the inference broker binds its one TCP listener itself |
 | V6 | the agent names its own package and runs from its own environment | in force |
 | V7 | GPU inference needs compute capability 7.5 or newer | in force |

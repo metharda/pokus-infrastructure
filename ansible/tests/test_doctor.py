@@ -551,6 +551,9 @@ def test_the_periodic_service(role: str, pool_checks: bool) -> None:
     from pinka_lab.checks import CHECKS  # noqa: PLC0415 - the CLI's own list
 
     assert set(checks) <= {c.id for c in CHECKS}  # doctor --only refuses unknown IDs
+    # bench's disk budget is the platform's: the periodic run never creates
+    # doctor's smoke targets there.
+    assert "--smoke" not in argv
 
 
 def test_the_lab_description_names_the_periodic_report() -> None:

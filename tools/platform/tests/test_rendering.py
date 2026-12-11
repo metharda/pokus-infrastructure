@@ -929,6 +929,25 @@ def test_database_plan() -> None:
     )
 
 
+def test_a_profiles_hyphens_become_underscores_in_its_group_role() -> None:
+    db = database.plan(manifest("allprof"), CONTRACT)
+    expected = {
+        "controller": "allprof_controller",
+        "inference-broker": "allprof_inference_broker",
+        "observer": "allprof_observer",
+        "restricted-operator": "allprof_restricted_operator",
+        "restricted-reader": "allprof_restricted_reader",
+        "sandbox-operator": "allprof_sandbox_operator",
+    }
+    assert db["group_roles"] == list(expected.values())
+    assert {login["profile"]: login["group_role"] for login in db["logins"]} == expected
+    sql = database.bootstrap_sql(db)
+    for profile, group_role in expected.items():
+        assert f"'{group_role}'" in sql
+        if "-" in profile:
+            assert f"allprof_{profile}" not in sql
+
+
 def test_the_gpu_arbiter_reads_jobs_and_dataset_sources() -> None:
     # The controller publishes datasets only from its own state; a
     # job's container options are infra's, so none is rendered.

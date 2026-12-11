@@ -583,6 +583,9 @@ def test_the_clarifications_have_a_section_and_a_rule() -> None:
     assert table_rows(section) == [
         "| Section | Clarification |",
         "| --- | --- |",
+        "| [Socket rendering and connection rules](#sockets), V4 | V4 covers the Unix sockets; "
+        "the inference broker's one TCP listener (`127.0.0.1:18705` by default, under "
+        "`SocketBindAllow`) is bound by the broker |",
         "| [PostgreSQL](#postgresql) | besides root and PostgreSQL itself, the service socket "
         "directory also admits the `migrate` hook's account (`<platform>-migrate`, a member of "
         "`<platform>-db` when the platform "
@@ -591,6 +594,13 @@ def test_the_clarifications_have_a_section_and_a_rule() -> None:
         "| [PostgreSQL](#postgresql) | `pg_monitor`, which `pinka_monitor` is a member of, may "
         "read every session's query text; the exporter exports none of it, as a metric or a "
         "label |",
+        "| [PostgreSQL](#postgresql) | a hyphen in a profile becomes an underscore in its group "
+        "role, for example `<platform>_restricted_operator` |",
+        "| [Incus](#incus) | `bench`'s disk budget is for the platform's concurrent runs; infra's "
+        "only instances in `bench` are doctor's smoke targets, one at a time, created only "
+        "during a doctor run with `--smoke`, never by the periodic run |",
+        "| [Incus](#incus) | infra does not put back the profiles a client sets on a golden image "
+        "in its own project; every launch names its profiles explicitly, as infra's do |",
     ]
     # The rule, in the paragraph "Changing the contract".
     assert (
