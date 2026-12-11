@@ -7,10 +7,11 @@ import os
 import unittest
 import uuid
 from typing import Any
+from unittest import mock
 
 from labfakes import DIGEST, PROFILE, FakeSystem, lab
 
-from pinka_lab import fingerprint
+from pinka_lab import fingerprint, golden
 from pinka_preflight.schema_check import validate
 
 # The fingerprint's schema is published with the contract.
@@ -191,6 +192,20 @@ class GoldenImagePackagesTest(unittest.TestCase):
                 text = record(fingerprint=fingerprint_value)
                 self.assertEqual(self.images(listing, **{RECORD_PATH: text}), {})
 
+    def test_a_fingerprint_that_is_not_full_is_left_out(self) -> None:
+        # The contract's pattern, 64 lowercase hexadecimal digits: the shared
+        # rule refuses such a record, and the writer leaves out such a value
+        # of its own, whatever the rule passed.
+        for value in ("F" * 64, "f" * 63, "f" * 65, "f" * 64 + "\n", "g" * 64):
+            with self.subTest(value):
+                listing = [{"fingerprint": value, "aliases": [{"name": "base/1.0.0"}]}]
+                text = record(fingerprint=value)
+                self.assertEqual(self.images(listing, **{RECORD_PATH: text}), {})
+                image = {"fingerprint": value, "aliases": [{"name": "base/1.0.0"}]}
+                passed = {"base/1.0.0": (image, json.loads(record(fingerprint=value)))}
+                with mock.patch.object(golden, "golden_aliases", return_value=passed):
+                    self.assertEqual(self.images(), {})
+
     def test_type_and_nesting_change_the_hash(self) -> None:
         a = fingerprint.compute(host(), lab())["hash"]
         for change in ({"type": "vm"}, {"nesting": True}):
@@ -315,6 +330,29 @@ class ComputeTest(unittest.TestCase):
         other = fingerprint.compute(host(), lab(incus__backend="other"))["hash"]
         self.assertNotEqual(lab_node["hash"], other)
 
+    def test_the_gpu_exporter_that_runs_is_hashed(self) -> None:
+        # The exporter observability_gpu_exporter names, where the lab uses
+        # the GPU; none runs elsewhere.
+        def exporter(**changes: Any) -> Any:
+            return fingerprint.compute(host(), lab(**changes))["fingerprint"]["config"][
+                "gpu_exporter"
+            ]
+
+        self.assertEqual(exporter(), "nvidia_smi")
+        self.assertEqual(exporter(gpu__exporter="dcgm"), "dcgm")
+        training = {"gpu_inference": False, "gpu_training": True, "vm_targets": False}
+        self.assertEqual(exporter(features=training, gpu__exporter="dcgm"), "dcgm")
+        no_gpu = {"gpu_inference": False, "gpu_training": False, "vm_targets": False}
+        self.assertIsNone(exporter(features=no_gpu))
+        self.assertIsNone(exporter(features={"vm_targets": False}))
+        # A value the play does not accept, or none, is no exporter infra runs.
+        for value in ("other", "", None, ["dcgm"]):
+            with self.subTest(value):
+                self.assertIsNone(exporter(gpu__exporter=value))
+        a = fingerprint.compute(host(), lab())["hash"]
+        b = fingerprint.compute(host(), lab(gpu__exporter="dcgm"))["hash"]
+        self.assertNotEqual(a, b)
+
     def test_wsl(self) -> None:
         profile = dict(PROFILE, provider="wsl2")
         system = host(
@@ -359,6 +397,27 @@ class SchemaTest(unittest.TestCase):
         document["hash"] = "md5:0"
         errors = validate(document, self.schema, self.schema)
         self.assertEqual(len(errors), 2, errors)
+
+    def test_schema_requires_full_fingerprints_and_a_known_exporter(self) -> None:
+        for value in ("F" * 64, "f" * 63, "f" * 65, "f" * 64 + "\n", ""):
+            with self.subTest(fingerprint=value):
+                document = fingerprint.compute(host(), lab())
+                entry = document["fingerprint"]["software"]["golden_images"]["base/1.0.0"]
+                entry["fingerprint"] = value
+                self.assertTrue(validate(document, self.schema, self.schema))
+        for value in ("other", "nvidia-smi", ""):
+            with self.subTest(gpu_exporter=value):
+                document = fingerprint.compute(host(), lab())
+                document["fingerprint"]["config"]["gpu_exporter"] = value
+                self.assertTrue(validate(document, self.schema, self.schema))
+        for chosen in ("nvidia_smi", "dcgm", None):
+            with self.subTest(gpu_exporter=chosen):
+                document = fingerprint.compute(host(), lab())
+                document["fingerprint"]["config"]["gpu_exporter"] = chosen
+                self.assertEqual(validate(document, self.schema, self.schema), [])
+        document = fingerprint.compute(host(), lab())
+        del document["fingerprint"]["config"]["gpu_exporter"]
+        self.assertTrue(validate(document, self.schema, self.schema))
 
     def test_schema_requires_type_and_nesting(self) -> None:
         # A golden image without its record's type and nesting is no entry of

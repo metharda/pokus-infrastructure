@@ -30,6 +30,9 @@ VERSION_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?(?:[-+~.][0-9A-Za-z.]+)?)")
 PACKAGE_KEYS = ("name", "version", "architecture")
 # The blueprint types an export record names (image.yaml `type`).
 IMAGE_TYPES = ("container", "vm")
+# The GPU exporters observability_gpu_exporter may name; the one chosen runs
+# where the lab uses the GPU.
+GPU_EXPORTERS = ("nvidia_smi", "dcgm")
 
 
 class FingerprintError(RuntimeError):
@@ -153,14 +156,15 @@ def _software(system: System, config: LabConfig) -> dict[str, Any]:
         kind, nesting = record.get("type"), record.get("nesting")
         # Type and nesting come from the export record, never from the
         # image's properties, which a client can rewrite; a record without
-        # them, or an image without a fingerprint, proves nothing and is left
-        # out.
+        # them, or an image without a full fingerprint (64 lowercase
+        # hexadecimal digits), proves nothing and is left out.
         if kind not in IMAGE_TYPES or not isinstance(nesting, bool):
             continue
-        if not isinstance(image.get("fingerprint"), str) or not image["fingerprint"]:
+        found = image.get("fingerprint")
+        if not isinstance(found, str) or not golden.FINGERPRINT.fullmatch(found):
             continue
         images[alias] = {
-            "fingerprint": image.get("fingerprint"),
+            "fingerprint": found,
             "type": kind,
             "nesting": nesting,
             "packages": _record_packages(record),
@@ -211,6 +215,17 @@ def _platform(system: System, path: str) -> dict[str, Any] | None:
     }
 
 
+def _gpu_exporter(config: LabConfig) -> str | None:
+    # The GPU exporter that runs: the one observability_gpu_exporter names
+    # (lab.json's gpu.exporter), where the lab uses the GPU (vLLM serves or
+    # training jobs run on it); none runs elsewhere. A value the play does not
+    # accept is no exporter infra runs.
+    if not (config.feature("gpu_inference") or config.feature("gpu_training")):
+        return None
+    chosen = config.get("gpu", "exporter", default=None)
+    return chosen if chosen in GPU_EXPORTERS else None
+
+
 def _configuration(system: System, config: LabConfig) -> dict[str, Any]:
     state = _json_file(
         system,
@@ -223,6 +238,7 @@ def _configuration(system: System, config: LabConfig) -> dict[str, Any]:
         "versions_lock_sha256": config.get("fingerprint", "versions_lock_sha256"),
         "host_vars_sha256": config.get("fingerprint", "host_vars_sha256"),
         "incus_pool_driver": config.get("incus", "backend") if config.runs_lab else None,
+        "gpu_exporter": _gpu_exporter(config),
         "platform": _platform(
             system,
             str(config.get("paths", "active_platform", default="/etc/pinka/platform/active.json")),

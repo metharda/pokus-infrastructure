@@ -1466,6 +1466,47 @@ GOLDEN_CASES: list[tuple[dict[str, Any], dict[str, Any], list[str]]] = [
         dict(GOLDEN_RECORD, schema_version=1, fingerprint="e" * 64),
         [f"it points to {'f' * 64}, but its export recorded {'e' * 64}"],
     ),
+    # Infra reads only a record with a full fingerprint, 64 lowercase
+    # hexadecimal digits, even where the image's equals it.
+    *[
+        (
+            dict(GOLDEN, fingerprint=value),
+            dict(GOLDEN_RECORD, fingerprint=value),
+            [
+                f"its export record names the fingerprint {shown}, not 64 lowercase"
+                " hexadecimal digits; build the version again"
+            ],
+        )
+        for value, shown in (
+            ("F" * 64, "F" * 64),
+            ("f" * 63, "f" * 63),
+            ("f" * 65, "f" * 65),
+            ("f" * 64 + "\n", '"' + "f" * 64 + '\\n"'),
+            ("g" * 64, "g" * 64),
+            ("", '""'),
+            (None, "null"),
+            (64, "64"),
+        )
+    ],
+    (
+        {k: v for k, v in GOLDEN.items() if k != "fingerprint"},
+        {k: v for k, v in GOLDEN_RECORD.items() if k != "fingerprint"},
+        [
+            "its export record names the fingerprint null, not 64 lowercase"
+            " hexadecimal digits; build the version again"
+        ],
+    ),
+    # The schema before the fingerprint's form, another image before both.
+    (
+        dict(GOLDEN, fingerprint="F" * 64),
+        dict(GOLDEN_RECORD, schema_version=1, fingerprint="F" * 64),
+        ["its export record has schema 1, not 2; build the version again"],
+    ),
+    (
+        GOLDEN,
+        dict(GOLDEN_RECORD, fingerprint="F" * 64),
+        [f"it points to {'f' * 64}, but its export recorded {'F' * 64}"],
+    ),
 ]
 
 
@@ -1523,6 +1564,11 @@ DRIFT_CASES: list[tuple[dict[str, Any], dict[str, Any], list[str]]] = [
     ({}, GOLDEN_RECORD, []),
     # Not golden: refused, never put back.
     (with_properties(**{"pinka.built_at": "x"}), {}, []),
+    (
+        dict(with_properties(**{"pinka.built_at": "x"}), fingerprint="F" * 64),
+        dict(GOLDEN_RECORD, fingerprint="F" * 64),
+        [],
+    ),
     (with_properties(**{"pinka.built_at": "x"}), dict(GOLDEN_RECORD, fingerprint="e" * 64), []),
     (
         dict(with_properties(**{"pinka.built_at": "x"}), update_source={"server": "s"}),
@@ -1632,6 +1678,13 @@ def test_the_two_rules_have_the_same_forms() -> None:
     assert golden.RECORD_SCHEMA == pinka.GOLDEN_RECORD_SCHEMA == 2
     assert golden.SHOWN == pinka.GOLDEN_SHOWN
     assert golden.PLAIN.pattern == pinka.GOLDEN_PLAIN.pattern
+    # One fingerprint form: the two rules, the export helper that checks an
+    # export's files, and the fingerprint schema's golden_images entries.
+    assert golden.FINGERPRINT.pattern == pinka.GOLDEN_FINGERPRINT.pattern == "[0-9a-f]{64}"
+    assert image_files.FINGERPRINT_RE.pattern == f"^{golden.FINGERPRINT.pattern}\\Z"
+    schema = json.loads((INFRA / "contract/records/fingerprint.schema.json").read_text())
+    entry = schema["$defs"]["golden_image"]["properties"]["fingerprint"]
+    assert entry["pattern"] == f"^{golden.FINGERPRINT.pattern}$"
 
 
 def test_the_fixture_holds_every_property_the_build_publishes() -> None:
@@ -1740,14 +1793,14 @@ def test_the_role_exports_only_what_it_built() -> None:
     # The refusals come before anything uses or exports the image.
     choose = tasks.index("Choose the action for the blueprint")
     assert tasks[choose + 1 : choose + 3] == [
-        "Refuse an export record of another schema",
+        "Refuse an export record infra does not read",
         "Refuse an alias that is not the golden image of its export",
     ]
 
 
 def schema_refusal(file: str, record: dict[str, Any], **variables: Any) -> tuple[bool, str]:
     """Whether the schema refusal of a task file lets a record pass, and its message."""
-    check = task(file, "Refuse an export record of another schema")
+    check = task(file, "Refuse an export record infra does not read")
     values = {"images_record": record, **variables}
     values["images_unread"] = evaluate(expression(check["vars"]["images_unread"]), values)
     assert check["ansible.builtin.assert"]["quiet"] is True
@@ -1763,9 +1816,11 @@ def schema_refusal(file: str, record: dict[str, Any], **variables: Any) -> tuple
         ({}, True),
         (dict(GOLDEN_RECORD, schema_version=1), False),
         ({k: v for k, v in GOLDEN_RECORD.items() if k != "schema_version"}, False),
+        (dict(GOLDEN_RECORD, fingerprint="F" * 64), False),
+        ({k: v for k, v in GOLDEN_RECORD.items() if k != "fingerprint"}, False),
     ],
 )
-def test_a_record_of_another_schema_is_refused_until_rebuilt(
+def test_a_record_infra_does_not_read_is_refused_until_rebuilt(
     record: dict[str, Any], ok: bool
 ) -> None:
     variables = {
@@ -1780,12 +1835,12 @@ def test_a_record_of_another_schema_is_refused_until_rebuilt(
         )
         assert passed is ok
         if not passed:
-            assert (
-                "/srv/pinka/images/base/1.0.0/build.json: its export record has schema" in message
-            )
+            problem = pinka.golden_record_problems(record)[0]
+            assert f"/srv/pinka/images/base/1.0.0/build.json: {problem}" in message
             assert "sudo pinka images build base --rebuild" in message
+            assert "with a full fingerprint (64 lowercase hexadecimal digits)" in message
     # Not when the blueprint is built again: the build writes a record of schema 2.
-    check = task("blueprint.yml", "Refuse an export record of another schema")
+    check = task("blueprint.yml", "Refuse an export record infra does not read")
     assert check["when"] == "images_action != 'build'"
     names = [t["name"] for t in load_yaml(TASKS / "restore_one.yml")]
     assert names.index(check["name"]) < names.index("Import the exported image")

@@ -9,8 +9,9 @@
 # certificate) can create the alias of a version before it is built. Such a
 # client can also rewrite a golden image's record; what it changed (its
 # properties, public, auto_update) is put back from the export record, for
-# every exported version. An export record of another schema than the one
-# infra reads is refused until the version is built again.
+# every exported version. An export record infra does not read (of another
+# schema, or without a full fingerprint) is refused until the version is
+# built again.
 
 - name: Describe the blueprint
   ansible.builtin.set_fact:
@@ -52,13 +53,14 @@
          else 'import' if images_image == {}
          else 'none' }}
 
-- name: Refuse an export record of another schema
+- name: Refuse an export record infra does not read
   ansible.builtin.assert:
     that: images_unread == []
     fail_msg: >-
       {{ images_export_dir }}/build.json: {{ images_unread | join('; ') }}: sudo pinka images build
       {{ images_name }} --rebuild. Infra reads only records of schema 2, which name every property
-      of the image, and neither imports nor uses the image of another.
+      of the image, with a full fingerprint (64 lowercase hexadecimal digits), and neither imports
+      nor uses the image of another.
     quiet: true
   vars:
     images_unread: "{{ images_record | pinka_golden_record_problems }}"

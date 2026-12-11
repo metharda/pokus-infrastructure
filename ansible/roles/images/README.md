@@ -85,8 +85,10 @@ uncompressed bytes); what a client of the store changed in the record of any
 exported version (a property missing, changed or added, `public`,
 `auto_update`) is put back from it (`pinka_golden_image_drifts`, as root with
 a `PUT` of the record's properties over Incus's socket, its size bounded by
-the record; nothing when nothing changed). A record of another schema is
-refused until the version is built again (`pinka_golden_record_problems`).
+the record; nothing when nothing changed). For the version a blueprint is
+at, and in a restore, a record of another schema, or one whose fingerprint
+is not 64 lowercase hexadecimal digits, is refused until that version is
+built again (`pinka_golden_record_problems`).
 The image's profiles are not put back: infra's launches name theirs. A
 missing alias is restored by importing the export; a copy of the image
 already in the store is deleted first, never given the alias. Only a

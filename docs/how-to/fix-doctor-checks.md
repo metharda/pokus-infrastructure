@@ -853,13 +853,14 @@ golden image of its export: it has no export record in
 another image than the record names, or to an image with an update source
 (an image infra built or imported from its export never has one), or its
 record has another schema than 2 (an older record names only some of the
-image's properties). The projects `build` and `bench` share the image store,
-so a client allowed to create images there (a platform controller) can
-create the alias of a version before infra builds it; an earlier run that
-stopped between the build and its export leaves an alias without a record
-too. Bootstrap refuses such an alias for the version a blueprint is at,
-doctor names every alias of that form, and doctor's smoke test launches only
-golden images. Delete the alias:
+image's properties), or its record names a fingerprint that is not 64
+lowercase hexadecimal digits. The projects `build` and `bench` share the
+image store, so a client allowed to create images there (a platform
+controller) can create the alias of a version before infra builds it; an
+earlier run that stopped between the build and its export leaves an alias
+without a record too. Bootstrap refuses such an alias for the version a
+blueprint is at, doctor names every alias of that form, and doctor's smoke
+test launches only golden images. Delete the alias:
 
 <!-- qa:skip reason="needs an alias that is not golden on the lab host" -->
 ```bash
@@ -878,8 +879,9 @@ image otherwise.
 sudo pinka images build
 ```
 
-When the check names a record of another schema, build that version again
-instead; the build writes a record of schema 2:
+When the check names a record of another schema, or a fingerprint that is
+not 64 lowercase hexadecimal digits, build that version again instead; the
+build writes a record of schema 2 with the image's fingerprint:
 
 <!-- qa:skip reason="rebuilds an image on the lab host" -->
 ```bash

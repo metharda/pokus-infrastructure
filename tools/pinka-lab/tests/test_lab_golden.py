@@ -100,6 +100,40 @@ class ProblemsTest(unittest.TestCase):
         self.assertEqual(golden.record_problems({}), [])
         self.assertEqual(golden.record_problems(record()), [])
 
+    def test_only_a_record_with_a_full_fingerprint_is_read(self) -> None:
+        # 64 lowercase hexadecimal digits, the fingerprint schema's pattern,
+        # even where the image's fingerprint equals the record's.
+        for value, shown in (
+            ("F" * 64, "F" * 64),
+            ("f" * 63, "f" * 63),
+            ("f" * 64 + "\n", '"' + "f" * 64 + '\\n"'),
+            ("", '""'),
+            (None, "null"),
+            (64, "64"),
+        ):
+            with self.subTest(value):
+                expected = [
+                    f"its export record names the fingerprint {shown}, not 64 lowercase"
+                    " hexadecimal digits; build the version again"
+                ]
+                recorded = dict(record(), fingerprint=value)
+                self.assertEqual(golden.record_problems(recorded), expected)
+                listed = dict(image("base/1.0.0"), fingerprint=value)
+                self.assertEqual(golden.problems(listed, recorded), expected)
+        no_fingerprint = {k: v for k, v in record().items() if k != "fingerprint"}
+        self.assertEqual(
+            golden.record_problems(no_fingerprint),
+            [
+                "its export record names the fingerprint null, not 64 lowercase"
+                " hexadecimal digits; build the version again"
+            ],
+        )
+        # Its schema is named first.
+        self.assertEqual(
+            golden.record_problems(record("F" * 64, schema_version=1)),
+            ["its export record has schema 1, not 2; build the version again"],
+        )
+
 
 class DriftTest(unittest.TestCase):
     def test_nothing_changed(self) -> None:
@@ -186,6 +220,10 @@ class GoldenAliasesTest(unittest.TestCase):
         # record of schema 1 is not read.
         self.assertEqual(sorted(found), ["base/1.0.0", "base/1.0.1", "web-nginx-flask/1.0.0"])
         self.assertEqual(found["web-nginx-flask/1.0.0"], (other, record("a" * 64)))
+
+    def test_an_alias_whose_record_has_no_full_fingerprint_is_not_golden(self) -> None:
+        upper = image("base/1.0.0", "A" * 64)
+        self.assertEqual(self.golden([upper], {"base/1.0.0": record("A" * 64)}), {})
 
     def test_a_record_that_cannot_be_read_or_is_empty_is_not_golden(self) -> None:
         system = host([image("base/1.0.0")], {})
@@ -281,6 +319,18 @@ class DoctorCheckTest(unittest.TestCase):
         self.assertEqual(outcome.result, "fail")
         self.assertEqual(
             outcome.detail, f"base/1.0.1: it points to {'e' * 64}, which has no export record"
+        )
+
+    def test_an_alias_whose_record_has_no_full_fingerprint_fails(self) -> None:
+        upper = image("base/1.0.0", "A" * 64)
+        outcome = checks.check_images_golden(
+            context(host([upper], {"base/1.0.0": record("A" * 64)}))
+        )
+        self.assertEqual(outcome.result, "fail")
+        self.assertEqual(
+            outcome.detail,
+            f"base/1.0.0: its export record names the fingerprint {'A' * 64}, not 64 lowercase"
+            " hexadecimal digits; build the version again",
         )
 
     def test_every_problem_is_named(self) -> None:

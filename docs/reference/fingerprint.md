@@ -31,7 +31,7 @@ string or null
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `golden_image.fingerprint` | string | yes | Incus image fingerprint, the one its export record names. |
+| `golden_image.fingerprint` | string | yes | Incus image fingerprint, the one its export record names: the sha256 of the image's files, 64 lowercase hexadecimal digits. |
 | `golden_image.type` | one of `container`, `vm` | yes | The blueprint's type (`container` or `vm`), from the export record. |
 | `golden_image.nesting` | boolean | yes | Whether the blueprint needs nesting, from the export record; a platform launches the image with `security.nesting=true` exactly when it is true. Never taken from the image's `requirements.nesting` property, which a client of the shared image store can rewrite. |
 | `golden_image.packages` | array or null | yes | Every package installed in the image (from the `packages` of its export record `build.json`), sorted by name and architecture; null when the record has no valid list. |
@@ -99,7 +99,7 @@ string or null
 | `fingerprint.software.versions.ansible_core` | see `nullable_string` | yes | — |
 | `fingerprint.software.containers` | object | yes | Lab container name to the image reference it runs (`<image>@<digest>`), null if missing. |
 | `fingerprint.software.containers.*` | string or null | no | any key; value as described |
-| `fingerprint.software.golden_images` | object | yes | Golden image alias (`<blueprint>/<version>`) to its Incus image fingerprint, its type and nesting and the packages its build installed. Only the aliases infra verified against their export records: an alias of a blueprint of the lab whose image is the one its export record (of schema 2) names, without an update source, and whose record names a valid type and a boolean nesting; every other alias of the image store, a platform's derived image among them, is left out. |
+| `fingerprint.software.golden_images` | object | yes | Golden image alias (`<blueprint>/<version>`) to its Incus image fingerprint, its type and nesting and the packages its build installed. Only the aliases infra verified against their export records: an alias of a blueprint of the lab whose image is the one its export record (of schema 2, with a fingerprint of 64 lowercase hexadecimal digits) names, without an update source, and whose record names a valid type and a boolean nesting; every other alias of the image store, a platform's derived image among them, is left out. |
 | `fingerprint.software.golden_images.*` | see `golden_image` | no | any key; value as described |
 | `fingerprint.config` | object | yes | The configuration the lab was built from. |
 | `fingerprint.config.infra_commit` | string or null | yes | Repository commit bootstrap ran from. |
@@ -108,6 +108,7 @@ string or null
 | `fingerprint.config.versions_lock_sha256` | string or null | yes | sha256 of `versions.lock.yml`. |
 | `fingerprint.config.host_vars_sha256` | string or null | yes | sha256 of the host_vars file. |
 | `fingerprint.config.incus_pool_driver` | one of `lvm`, `null` | yes | The Incus pool's driver (the host profile's `storage_backend`): `lvm` on a lab node, null where no Incus runs. |
+| `fingerprint.config.gpu_exporter` | one of `nvidia_smi`, `dcgm`, `null` | yes | The GPU exporter that runs, the one `observability_gpu_exporter` names: `nvidia_smi` or `dcgm` where the lab uses the GPU (the `gpu_inference` or `gpu_training` feature), null where no GPU exporter runs. |
 | `fingerprint.config.platform` | see `platform` | yes | The active platform. |
 | `fingerprint.wsl` | object | no | WSL hosts only. |
 | `fingerprint.wsl.wsl_conf` | object | yes | Effective `/etc/wsl.conf`: section to key to value. |

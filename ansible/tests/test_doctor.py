@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
+from pinka_lab import checks as lab_checks
+from pinka_lab import fingerprint
 from pinka_lab.config import LabConfig
 
 from ansible_testlib import (
@@ -204,6 +206,18 @@ def test_doctor_expects_the_gpu_exporter_that_is_chosen(exporter: str, image_key
     assert data["containers"]["pinka-gpu-exporter"] == f"{pinned['image']}@{pinned['digest']}"
     assert data["gpu"]["exporter"] == exporter
     assert data["gpu"]["exporter_metrics"] == "http://127.0.0.1:18726/metrics"
+
+
+def test_one_list_of_gpu_exporters() -> None:
+    # The exporters the role accepts are the ones doctor checks, the
+    # fingerprint reports and its schema allows.
+    specs = load_yaml(ROLES / "observability" / "meta" / "argument_specs.yml")
+    option = specs["argument_specs"]["main"]["options"]["observability_gpu_exporter"]
+    schema = json.loads((INFRA / "contract/records/fingerprint.schema.json").read_text())
+    field = schema["$defs"]["fingerprint"]["properties"]["config"]["properties"]["gpu_exporter"]
+    assert list(fingerprint.GPU_EXPORTERS) == option["choices"] == ["nvidia_smi", "dcgm"]
+    assert sorted(lab_checks.GPU_EXPORTER_METRICS) == sorted(fingerprint.GPU_EXPORTERS)
+    assert field["enum"] == [*fingerprint.GPU_EXPORTERS, None]
 
 
 def test_psql_runs_as_the_ids_of_postgresqls_account() -> None:

@@ -650,6 +650,9 @@ def image_by_alias(images: Iterable[Mapping[str, Any]] | None, alias: str) -> di
 # (roles/images/tasks/export.yml). pinka's doctor applies the same rule
 # (pinka_lab/golden.py; the tests keep the two equal).
 GOLDEN_RECORD_SCHEMA = 2
+# An Incus image fingerprint: the sha256 of the image's files, 64 lowercase
+# hexadecimal digits (the fingerprint schema's golden_images pattern).
+GOLDEN_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 # Values longer than this are shortened in a problem.
 GOLDEN_SHOWN = 80
 GOLDEN_PLAIN = re.compile(r"[\x21-\x7e]+")
@@ -670,7 +673,8 @@ def golden_record_problems(record: Mapping[str, Any] | None) -> list[str]:
 
     Returns:
         The problems: a record of another schema than ``GOLDEN_RECORD_SCHEMA``
-        (an older one names only some of the image's properties).
+        (an older one names only some of the image's properties), or one whose
+        fingerprint is not a full one (``GOLDEN_FINGERPRINT``).
     """
     if not record:
         return []
@@ -679,6 +683,12 @@ def golden_record_problems(record: Mapping[str, Any] | None) -> list[str]:
         return [
             f"its export record has schema {_golden_shown(json.dumps(version))}, not"
             f" {GOLDEN_RECORD_SCHEMA}; build the version again"
+        ]
+    found = record.get("fingerprint")
+    if not (isinstance(found, str) and GOLDEN_FINGERPRINT.fullmatch(found)):
+        return [
+            f"its export record names the fingerprint {_golden_shown(found)}, not 64 lowercase"
+            " hexadecimal digits; build the version again"
         ]
     return []
 
@@ -696,9 +706,10 @@ def golden_image_problems(
     neither delete an image or an alias of the store, nor point an alias
     elsewhere, nor change an image's files, so the fingerprint is the proof:
     an alias is golden only when its image is the one its export record
-    (of the schema infra reads) names, without an update source. A client can
-    rewrite an image's record (its properties, ``public``, ``auto_update``):
-    that is not a refusal, see ``golden_image_drift``.
+    (of the schema infra reads, with a full fingerprint) names, without an
+    update source. A client can rewrite an image's record (its properties,
+    ``public``, ``auto_update``): that is not a refusal, see
+    ``golden_image_drift``.
 
     Args:
         image: The image the alias points to (empty if none).

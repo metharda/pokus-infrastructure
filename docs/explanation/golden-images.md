@@ -164,8 +164,10 @@ stop every instance created from the image) and sets `public` and
 launches name theirs. On an Incus pinka installed no image of the default
 project updates itself (its own `images.auto_update_interval` is 0; the
 researchers' own projects keep refreshing theirs): Incus's periodic update
-would otherwise move the aliases of a copy with an update source. A record
-of another schema than 2 is refused until its version is built again.
+would otherwise move the aliases of a copy with an update source. For the
+version a blueprint is at, and in a restore, a record of another schema
+than 2, or one whose fingerprint is not 64 lowercase hexadecimal digits, is
+refused until that version is built again.
 Doctor's check `images.golden` applies the same rule to every alias of that
 form, `images.properties` warns about a changed record, its smoke test
 launches only golden images, and `pinka images list` marks the others `NOT

@@ -141,8 +141,9 @@ Sending and querying are separate ways in
   `dcgm` on a host without `dcgm_metrics` before it changes anything, rather
   than running the other exporter, and doctor's `gpu.exporter` check fails when the endpoint serves
   another exporter's metrics or no GPU's. The **pinka: GPU and vLLM**
-  dashboard reads either exporter's metrics. The DCGM exporter has not yet
-  been run on a GPU host, with the pinned driver or a host's own.
+  dashboard reads either exporter's metrics, and the environment
+  fingerprint records which one runs (`gpu_exporter`). The DCGM exporter has
+  not yet been run on a GPU host, with the pinned driver or a host's own.
 
 ## Finding a run's data
 
