@@ -1,5 +1,5 @@
 pinka preflight: DEGRADED (exit 10)
-  tier supported (os supported, arch supported) · release model fixed · provider vm
+  tier supported (os supported, arch supported; environment pending verification) · release model fixed · provider vm
 
 Environment
   class vm, hypervisor microsoft, confidence high
@@ -65,5 +65,6 @@ Warnings
   - Nested virtualization unavailable in this hypervisor; VM-class targets disabled
 
 Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.

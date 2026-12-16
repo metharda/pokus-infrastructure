@@ -1,0 +1,9 @@
+# Managed by pinka (tests/real-machine/results.yml). Written by `make record-real-machine`.
+#
+# Every result of the full-install test on real machines, in the order they were
+# recorded; commit it after a recording. The support matrix's pending verification
+# of the environments baremetal and wsl2 is generated from the latest result on a
+# bare-metal host and on a WSL2 host (make generate); other roles are kept but not
+# counted.
+schema_version: 1
+results: []

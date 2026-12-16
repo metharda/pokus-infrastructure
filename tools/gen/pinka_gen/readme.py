@@ -74,7 +74,9 @@ def environments(root: Path) -> str:
         if rule["tier"] != "unsupported"
     ]
     providers = [
-        [name, entry["tier"]] for name, entry in m["environment"].items() if entry.get("provider")
+        [name, tier_text(entry)]
+        for name, entry in m["environment"].items()
+        if entry.get("provider")
     ]
     minimums = m["minimums"]
     return "".join(

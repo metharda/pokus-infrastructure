@@ -244,16 +244,23 @@ expectations come from the profile flags in `contract/profiles.yml`
    valid. A release marked `pending_verification` in the support matrix
    (Ubuntu 26.04) is shown as "pending verification" unless the latest run
    of every target of the release passed every stage: a passing run clears
-   it, a later failing run brings it back. Pending verification does not
+   it, a later failing run brings it back. The environment `vm` is shown so
+   unless the latest x86_64 run of any target on a supported release passed
+   every stage, since every test VM is one. Pending verification does not
    expire with the 90 days; only a later run changes it.
 
-3. A result that clears or brings back a release's pending verification
-   changes what preflight reports on that release. In the same commit,
-   update the expectations of its fixtures (`pending_verification` and the
-   note, in `preflight/tests/fixture_defs.py`), their snapshots
-   (`PINKA_UPDATE_SNAPSHOTS=1`, then review the diff) and the tests that
-   name the release's state (`tools/gen/tests/test_gen.py`,
+3. A result that clears or brings back a pending verification changes what
+   preflight reports on that release or in a VM. In the same commit,
+   update the expectations of the fixtures it concerns
+   (`pending_verification_reasons` and the note, in
+   `preflight/tests/fixture_defs.py`), their snapshots
+   (`PINKA_UPDATE_SNAPSHOTS=1`, then review the diff), the installer's
+   screen snapshots that show it, and the tests that
+   name the state (`tools/gen/tests/test_gen.py`,
    `installer/tests/test_tui_flows.py`).
+
+The environments `baremetal` and `wsl2` are verified on real machines
+([How to record a full-install test on a real machine](record-real-machine-results.md)).
 
 ## Run the CI fast lane locally
 

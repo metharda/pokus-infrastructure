@@ -1,5 +1,5 @@
 pinka preflight: NEEDS ACTION (exit 30)
-  tier supported (os supported, arch supported) · release model fixed · provider baremetal
+  tier supported (os supported, arch supported; environment pending verification) · release model fixed · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -60,3 +60,6 @@ Network: skipped (--offline)
 
 Action needed
   - kept_lab: An uninstall kept the lab's data in /srv/pinka, and its accounts, and this install's research space /srv/pinka is that directory; a new install does not take kept data over. Restore the lab from its backups, into the research space it had: move /srv/pinka out of the way (for example to /srv/pinka.kept), run sudo ./bootstrap/bootstrap.sh --machine <machine> --restore, and delete the moved directory once the restored lab is verified (nothing names it any more). Or delete the kept data on purpose: sudo ./bootstrap/bootstrap.sh --uninstall --purge-data --machine <machine>, then re-run preflight. If the uninstall did not finish, run sudo ./bootstrap/bootstrap.sh --uninstall again first. See docs/how-to/uninstall.md.
+
+Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.

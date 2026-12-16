@@ -1,5 +1,5 @@
 pinka preflight: SUPPORTED (exit 0)
-  tier tested (os tested, arch supported) · release model fast · provider baremetal
+  tier tested (os tested, arch supported; environment pending verification) · release model fast · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -62,4 +62,5 @@ Warnings
   - Fast-moving release: only the current and the previous release are in the matrix.
 
 Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - Tested tier: full provisioning is tested in VMs; GPU paths are not hardware-tested on this distribution.

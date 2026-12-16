@@ -31,12 +31,21 @@ release_model_notes:
     Rolling release: installed versions drift over time. Results are comparable only within the
     same environment fingerprint; update the host only with 'pinka update-host'.
 
-# The note for a release marked pending_verification (below) while the latest
-# make test-distros run of one of its targets has not passed every stage.
-pending_verification_note: >-
-  Pending verification: no make test-distros run of this release has passed yet, or the latest
-  run of one of its targets did not pass every stage. It is in its tier by the support matrix's
-  rules; the test VMs have not proven an install on it.
+# The notes for what is pending verification, by the reason the host profile
+# names (pending_verification_reasons): the matched release (os) while the
+# latest make test-distros run of one of its targets has not passed every
+# stage, the detected environment while the latest run that counts for it
+# (below) has not passed.
+pending_verification_notes:
+  os: >-
+    Pending verification: no make test-distros run of this release has passed yet, or the latest
+    run of one of its targets did not pass every stage. It is in its tier by the support matrix's
+    rules; the test VMs have not proven an install on it.
+  environment: >-
+    Pending verification: no full install has been proven in this kind of environment yet, or the
+    latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported
+    release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its
+    tier by the support matrix's rules.
 
 lifecycle_sources:
   distro-info-data: >-
@@ -200,12 +209,19 @@ arch:
     tier: unsupported
     reason: "Unsupported CPU architecture."
 
+# Pending verification until the latest run that counts for the environment
+# passed (make generate decides it, never a hand edit): for vm, the latest make
+# test-distros run of a target on a supported release (tests/distros/results.yml;
+# every test VM is a vm environment); for baremetal and wsl2, the latest
+# full-install test on a bare-metal host or a WSL2 host
+# (tests/real-machine/results.yml).
 environment:
-  baremetal: {tier: supported, provider: baremetal}
-  wsl2: {tier: supported, provider: wsl2}
+  baremetal: {tier: supported, provider: baremetal, pending_verification: true}
+  wsl2: {tier: supported, provider: wsl2, pending_verification: true}
   vm:
     tier: supported
     provider: vm
+    pending_verification: true
     note: "Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint."
   wsl1: {tier: unsupported, reason: "WSL1 has no real Linux kernel; convert with 'wsl --set-version <distro> 2'"}
   container: {tier: unsupported, reason: "The lab needs its own kernel features, systemd as PID 1, and nested container/VM capabilities"}

@@ -42,9 +42,9 @@ a lab host, `pinka docs serve` serves it on `127.0.0.1` for offline use.
 
 | Environment | Tier |
 | --- | --- |
-| baremetal | supported |
-| wsl2 | supported |
-| vm | supported |
+| baremetal | supported (pending verification) |
+| wsl2 | supported (pending verification) |
+| vm | supported (pending verification) |
 
 At least 8 GiB of memory, more as the choices require (features, node role, concurrent targets, the model), and 8 CPU threads; the disk follows the choices too. Derivatives are experimental; everything else, and the full rules, are in [docs/support-matrix.md](docs/support-matrix.md).
 <!-- generated:environments:end -->
@@ -142,10 +142,10 @@ Each code has a section in [docs/how-to/troubleshoot.md](docs/how-to/troubleshoo
 | `incus/` | Incus preseed, profiles and projects. |
 | `vllm/` | vLLM serving profiles per GPU class. |
 | `contract/` | Contract v2, published with every release: the platform manifest's JSON Schema, the eight privilege profiles, the reserved names (generated) and, in `records/`, the schemas of the deployment records. |
-| `tests/` | The CI answers file and the distribution test targets and results. |
+| `tests/` | The CI answers file, the distribution test targets and results, and the results of the full-install test on real machines. |
 | `contrib/windows/` | An optional Windows-side helper for WSL hosts. |
 | `tools/pinka-lab/` | `pinka`, the operator CLI of a provisioned host (doctor, fingerprint, start and stop, backups, pairing). |
-| `tools/test-distros/` | `make test-distros`: the distribution tests in Incus VMs and the CI fast lane. |
+| `tools/test-distros/` | `make test-distros`: the distribution tests in Incus VMs and the CI fast lane. `make record-real-machine`: records a full-install test on a real machine ([How to record it](docs/how-to/record-real-machine-results.md)). |
 | `tools/gen/` | Generators: compiled matrix JSON, bootstrap pins, Ansible `versions.yml` and the generated reference pages (`make generate`, drift and coverage checks). |
 | `tools/lockcheck/` | `make lock-check` and `make verify-todos`: schema, unverified markers, and network re-verification of every pinned digest, checksum and key, and of every apt and rpm package pin in its index. `make lock-collections` (maintainers) and `make lock-collections-check` (CI, weekly too): Galaxy's checked artifacts of the Ansible collections, and the one artifact check `make setup` and bootstrap run. `make lock-pins` (maintainers): the checked pins of the repository keys, the apt and rpm packages of the vendor and distribution repositories and of the NVIDIA driver with its GPU list and oldest kernels, the DCGM exporter image, the Incus base images and GitHub's SSH host keys ([How to pin the vendor sources](docs/how-to/pin-vendor-sources.md)). `make release-package` and `make release-package-check`: the release package of a `vX.Y.Z` tag with its pinned collections and `NOTICE` ([How to publish a release package](docs/how-to/publish-a-release-package.md)). |
 | `tools/repo-checks/` | Repository checks: privacy scan, docs lint, link check, Mermaid extraction. |

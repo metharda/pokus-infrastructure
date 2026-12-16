@@ -1,5 +1,5 @@
 pinka preflight: UNSUPPORTED (exit 20)
-  tier supported (os supported, arch supported) · release model fixed · provider baremetal
+  tier supported (os supported, arch supported; environment pending verification) · release model fixed · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -62,3 +62,6 @@ Network: skipped (--offline)
 Unsupported
   - disk: / has 100.0 GiB free and these choices need 382.3 GiB there: the Incus pool (loop file): 300.0 GiB, missing 282.3 GiB on /
   - disk: /srv has 3.0 GiB free and these choices need 9.4 GiB there: model example-model: 5.7 GiB, missing 5.7 GiB on /srv; golden image docker-host 1.0.2 (export): 0.8 GiB, missing 0.7 GiB on /srv
+
+Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.

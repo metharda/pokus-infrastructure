@@ -896,13 +896,15 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "outcome": "supported",
             "provider": "baremetal",
             "tier": "supported",
+            "pending_verification_reasons": ["environment"],
             "family": "debian",
             "env_class": "baremetal",
             "features": FULL_FEATURES,
         },
     )
-    # Supported by its rules and pending verification until the latest
-    # make test-distros run of each of its targets passed every stage (the
+    # Supported by its rules; the release is pending verification until the
+    # latest make test-distros run of each of its targets passed every stage,
+    # the environment until the latest run that counts for it passed (the
     # compiled matrix).
     fx["ubuntu2604-baremetal"] = build(
         UBUNTU_2604,
@@ -915,11 +917,14 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "outcome": "supported",
             "provider": "baremetal",
             "tier": "supported",
-            "pending_verification": True,
+            "pending_verification_reasons": ["os", "environment"],
             "family": "debian",
             "env_class": "baremetal",
             "features": FULL_FEATURES,
-            "notes_contain": ["Pending verification: no make test-distros run of this release"],
+            "notes_contain": [
+                "Pending verification: no make test-distros run of this release",
+                "Pending verification: no full install has been proven in this kind of environment",
+            ],
         },
     )
     fx["ubuntu2404-baremetal-nvidia-old-driver"] = build(
@@ -1149,6 +1154,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "outcome": "supported",
             "provider": "wsl2",
             "env_class": "wsl2",
+            "pending_verification_reasons": ["environment"],
             "features": {"gpu_inference": True, "vm_targets": True},
         },
     )
@@ -1270,6 +1276,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "outcome": "supported",
             "provider": "vm",
             "env_class": "vm",
+            "pending_verification_reasons": ["environment"],
             "hypervisor": "kvm",
             "features": FULL_FEATURES,
         },
@@ -1299,7 +1306,12 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         UBUNTU_2404,
         system(),
         no_systemd("bash"),
-        expected={"outcome": "unsupported", "env_class": "container", "provider": None},
+        expected={
+            "outcome": "unsupported",
+            "env_class": "container",
+            "provider": None,
+            "pending_verification_reasons": [],
+        },
     )
     ct.files["/.dockerenv"] = ""
     ct.cmd("systemd-detect-virt", "docker\n")

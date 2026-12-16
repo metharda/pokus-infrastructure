@@ -145,7 +145,12 @@ def support_matrix_page(root: Path) -> str:
         "every stage: no run yet, or a failing one "
         "([How to test the distributions](how-to/test-distributions.md)). A passing run clears "
         "it, a later failing run makes it pending again; pending verification does not expire "
-        "with the 90 days of the results below.\n\n",
+        "with the 90 days of the results below. An environment is shown as *pending "
+        "verification* in the same way: `vm` until the latest x86_64 `make test-distros` "
+        "run of a target on a supported release passed every stage, `baremetal` and `wsl2` until "
+        "the latest full-install test on a bare-metal host or a WSL2 host passed "
+        "([How to record a full-install test on a real machine]"
+        "(how-to/record-real-machine-results.md)).\n\n",
         "## Distributions\n\nRules are evaluated top to bottom; the first match wins.\n\n",
     ]
     rows = []
@@ -199,7 +204,7 @@ def support_matrix_page(root: Path) -> str:
         table(
             ["Class", "Tier", "Provider", "Note"],
             [
-                [k, v["tier"], v.get("provider"), v.get("note") or v.get("reason")]
+                [k, tier_text(v), v.get("provider"), v.get("note") or v.get("reason")]
                 for k, v in m["environment"].items()
             ],
         )

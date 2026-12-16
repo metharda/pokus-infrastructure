@@ -50,6 +50,8 @@ FALLBACK_MODE = 0o666
 # The install record, written by the install_record role.
 INSTALL_RECORD = "/var/lib/pinka/install-record.json"
 WRITABLE_BY_OTHERS = 0o022
+# The host profile's pending_verification_reasons as doctor names them.
+PENDING_NAMES = {"os": "OS release", "environment": "environment"}
 # ss shows a dual-stack socket on every address as "*"; preflight reads it as "::".
 SS_ANY_ADDRESS = {"*": "::"}
 
@@ -365,10 +367,13 @@ def check_preflight_outcome(ctx: Context) -> Outcome:
     if report is None:
         return failed("preflight did not produce a report")
     outcome = str(report.get("outcome"))
+    reasons = report.get("pending_verification_reasons") or []
+    names = [text for reason, text in PENDING_NAMES.items() if reason in reasons]
+    pending = f"; {' and '.join(names)} pending verification" if names else ""
     if outcome in ("supported", "degraded"):
-        return passed(f"outcome {outcome}")
+        return passed(f"outcome {outcome}{pending}")
     if outcome == "unsupported" and report.get("overrides", {}).get("force_unsupported"):
-        return passed("outcome unsupported, forced by the operator (recorded)")
+        return passed(f"outcome unsupported, forced by the operator (recorded){pending}")
     return failed(f"outcome {outcome}")
 
 

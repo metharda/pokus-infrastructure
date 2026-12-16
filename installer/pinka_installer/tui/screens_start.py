@@ -33,6 +33,8 @@ OUTCOME_STYLE = {
     "needs_action": "warn",
     "unsupported": "bad",
 }
+# The host profile's pending_verification_reasons as the preflight screen names them.
+PENDING_NAMES = {"os": "OS release", "environment": "environment"}
 # preflight's finding: the research space is a lab an uninstall kept, lies inside it or holds it
 KEPT_LAB = "kept_lab"
 KEPT_LAB_TEXT = (
@@ -275,9 +277,9 @@ class PreflightScreen(StepScreen):
             )
             return
         outcome = str(profile.get("outcome"))
-        pending = (
-            " · OS release pending verification" if profile.get("pending_verification") else ""
-        )
+        reasons = profile.get("pending_verification_reasons") or []
+        names = [text for reason, text in PENDING_NAMES.items() if reason in reasons]
+        pending = f" · {' and '.join(names)} pending verification" if names else ""
         report.mount(
             Static(
                 f"Outcome: {outcome} · tier {profile.get('tier')}{pending} · provider "

@@ -1,5 +1,6 @@
 {
   "env_class": "container",
   "outcome": "unsupported",
+  "pending_verification_reasons": [],
   "provider": null
 }

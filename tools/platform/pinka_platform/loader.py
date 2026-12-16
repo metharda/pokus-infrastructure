@@ -47,6 +47,21 @@ class _StrictLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
+def parse(text: str) -> object:
+    """Parse YAML without anchors, aliases, duplicate or non-string keys.
+
+    Args:
+        text: The YAML text.
+
+    Returns:
+        What it holds.
+
+    Raises:
+        yaml.YAMLError: Not valid YAML, or one of those.
+    """
+    return yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - a subclass of SafeLoader
+
+
 def load_text(text: str) -> dict[str, Any]:
     """Parse manifest text.
 
@@ -60,7 +75,7 @@ def load_text(text: str) -> dict[str, Any]:
         ManifestError: Not valid YAML, or not a mapping at the top.
     """
     try:
-        data = yaml.load(text, Loader=_StrictLoader)  # noqa: S506 - a subclass of SafeLoader
+        data = parse(text)
     except yaml.YAMLError as exc:
         raise ManifestError(Problem("yaml", MANIFEST_NAME, " ".join(str(exc).split()))) from exc
     if not isinstance(data, dict):

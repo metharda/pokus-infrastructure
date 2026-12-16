@@ -7,5 +7,8 @@
   },
   "hypervisor": "kvm",
   "outcome": "supported",
+  "pending_verification_reasons": [
+    "environment"
+  ],
   "provider": "vm"
 }

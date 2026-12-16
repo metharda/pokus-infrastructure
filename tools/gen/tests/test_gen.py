@@ -73,6 +73,7 @@ def test_check_and_generate_detect_drift(tmp_path: Path) -> None:
         "versions.lock.yml",
         "README.md",
         "tests/distros",
+        "tests/real-machine",
         "tests/reference-platform/platform-manifest.yaml",
         "installer/requirements.in",
         "installer/requirements.lock",
@@ -106,6 +107,7 @@ def test_coverage_is_complete_and_detects_gaps(
         "bootstrap",
         "ansible",
         "tests/distros",
+        "tests/real-machine",
         "installer/schema",
         "contract",
         "compose",
@@ -495,6 +497,16 @@ def test_the_compiled_matrix_marks_ubuntu_2604_pending_from_the_results() -> Non
     assert rule["tier"] == "supported"
     assert rule["source_group"] == "ubuntu"
     assert all("pending_verification" not in r for r in data["os"] if r is not rule)
+    # No run that counts for an environment is recorded yet either.
+    pending = {n: e.get("pending_verification") for n, e in data["environment"].items()}
+    assert pending == {
+        "baremetal": True,
+        "wsl2": True,
+        "vm": True,
+        "wsl1": None,
+        "container": None,
+        "unknown": None,
+    }
 
 
 def test_the_compiled_matrix_follows_the_latest_run_in_the_results(tmp_path: Path) -> None:
@@ -505,6 +517,7 @@ def test_the_compiled_matrix_follows_the_latest_run_in_the_results(tmp_path: Pat
         "preflight/support-matrix.yml",
         "ansible/component-sources.yml",
         "tests/distros/targets.yml",
+        "tests/real-machine/results.yml",
     ):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / rel, tmp_path / rel)
@@ -547,3 +560,151 @@ def test_the_versions_page_shows_a_version_per_architecture() -> None:
     assert "| ubuntu-24.04 | incus | `1:6.0.7-a` (x86_64), `1:6.0.7-b` (aarch64) |" in text
     assert "| ubuntu-24.04 | docker-ce | `5:29.8.2-1` |" in text
     assert "| el-9 | — | TODO(verify) |" in text
+
+
+MATRIX = {
+    "os": [
+        {"match": {"id": "ubuntu"}, "tier": "supported"},
+        {"match": {"id": "fedora"}, "tier": "tested"},
+        {"match": {"any": True}, "tier": "unsupported"},
+    ]
+}
+VM_TARGETS = (
+    ("ubuntu-24.04", "ubuntu", "24.04"),
+    ("ubuntu-26.04", "ubuntu", "26.04"),
+    ("fedora-44", "fedora", "44"),
+)
+
+
+def _vm_pending(*runs: dict[str, Any]) -> bool:
+    return sources.environment_pending(MATRIX, "vm", _targets(*VM_TARGETS), list(runs), [])
+
+
+def _run(stages: dict[str, Any], target: str, day: str, **more: Any) -> dict[str, Any]:
+    return {**stages, "target": target, "tested_on": day, **more}
+
+
+def test_vm_follows_the_latest_run_of_any_supported_target() -> None:
+    passed = _run(PASSED, "ubuntu-24.04", "2026-11-01")
+    assert _vm_pending() is True
+    assert _vm_pending(passed) is False
+    # A later failing run of another supported target brings it back, a newer passing one clears it.
+    failed = _run(FAILED, "ubuntu-26.04", "2026-11-02")
+    assert _vm_pending(passed, failed) is True
+    assert _vm_pending(failed, passed) is True
+    assert _vm_pending(passed, failed, _run(PASSED, "ubuntu-24.04", "2026-11-03")) is False
+    # Of runs on the same day, the one written last decides.
+    assert _vm_pending(failed, _run(PASSED, "ubuntu-24.04", "2026-11-02")) is False
+    assert _vm_pending(_run(PASSED, "ubuntu-24.04", "2026-11-02"), failed) is True
+
+
+def test_runs_that_do_not_count_for_vm() -> None:
+    passed = _run(PASSED, "ubuntu-24.04", "2026-11-01")
+    for other in (
+        _run(FAILED, "fedora-44", "2026-11-05"),  # a tested release
+        _run(FAILED, "gone-1.0", "2026-11-05"),  # no target any more
+        _run(FAILED, "ubuntu-24.04", "2026-11-05", arch="aarch64"),
+    ):
+        assert _vm_pending(passed, other) is False, other
+        assert _vm_pending({**other, **PASSED}) is True, other
+    unfinished = {"stages": {"launch": "passed", "bootstrap": "passed"}}
+    assert _vm_pending(passed, _run(unfinished, "ubuntu-24.04", "2026-11-05")) is True
+
+
+def _install(role: str, environment: str, day: str, result: str) -> dict[str, str]:
+    return {
+        "commit": "a" * 40,
+        "tree": "b" * 40,
+        "role": role,
+        "environment": environment,
+        "tested_on": day,
+        "result": result,
+    }
+
+
+@pytest.mark.parametrize(
+    ("environment", "role", "other_role", "other"),
+    [
+        ("baremetal", "bare-metal-host", "wsl2-host", "wsl2"),
+        ("wsl2", "wsl2-host", "bare-metal-host", "baremetal"),
+    ],
+)
+def test_a_real_machine_environment_follows_the_latest_install_of_its_role(
+    environment: str, role: str, other_role: str, other: str
+) -> None:
+    def pending(*installs: dict[str, str]) -> bool:
+        return sources.environment_pending(
+            MATRIX,
+            environment,
+            _targets(*VM_TARGETS),
+            # A passing VM run says nothing about a real machine.
+            [_run(PASSED, "ubuntu-24.04", "2026-11-01")],
+            list(installs),
+        )
+
+    passed = _install(role, environment, "2026-11-01", "passed")
+    assert pending() is True
+    assert pending(passed) is False
+    for result in ("failed", "flaky"):
+        later = _install(role, environment, "2026-11-02", result)
+        assert pending(passed, later) is True
+        assert pending(later, passed) is True
+        assert pending(later) is True
+    # Neither the other environment's results nor a GPU host's count.
+    assert pending(_install(other_role, other, "2026-11-01", "passed")) is True
+    assert pending(_install("gpu-host", environment, "2026-11-01", "passed")) is True
+    assert pending(passed, _install(other_role, other, "2026-11-02", "failed")) is False
+    assert pending(passed, _install("gpu-host", environment, "2026-11-02", "failed")) is False
+
+
+def test_an_environment_no_test_verifies_cannot_be_pending() -> None:
+    with pytest.raises(ValueError, match="the environment container pending_verification; no test"):
+        sources.environment_pending(MATRIX, "container", _targets(*VM_TARGETS), [], [])
+
+
+def test_the_compiled_matrix_and_the_pages_follow_both_results_files(tmp_path: Path) -> None:
+    from pinka_test_distros import results as test_results  # noqa: PLC0415
+
+    from pinka_gen import readme  # noqa: PLC0415
+
+    for rel in (
+        "versions.lock.yml",
+        "preflight/support-matrix.yml",
+        "ansible/component-sources.yml",
+        "tests/distros/targets.yml",
+    ):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / rel, tmp_path / rel)
+    # No result yet, whatever the repository has recorded.
+    for rel in ("tests/distros/results.yml", "tests/real-machine/results.yml"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("schema_version: 1\nresults: []\n", encoding="utf-8")
+
+    def shown() -> dict[str, str]:
+        page = pages.support_matrix_page(tmp_path)
+        text = readme.environments(tmp_path)
+        out = {}
+        for name in ("baremetal", "wsl2", "vm"):
+            (tier,) = re.findall(rf"^\| {name} \| ([^|]+) \|$", text, re.MULTILINE)
+            assert f"| {name} | {tier} | {name} |" in page
+            out[name] = tier
+        return out
+
+    pending = "supported (pending verification)"
+    assert shown() == {"baremetal": pending, "wsl2": pending, "vm": pending}
+    test_results.update(
+        tmp_path / "tests/distros/results.yml",
+        [_run(PASSED, "debian-13", "2026-11-01", commit="a" * 40)],
+    )
+    assert shown() == {"baremetal": pending, "wsl2": pending, "vm": "supported"}
+    installs = tmp_path / "tests/real-machine/results.yml"
+    installs.write_text(
+        yaml.safe_dump(
+            {
+                "schema_version": 1,
+                "results": [_install("wsl2-host", "wsl2", "2026-11-01", "passed")],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert shown() == {"baremetal": pending, "wsl2": "supported", "vm": "supported"}

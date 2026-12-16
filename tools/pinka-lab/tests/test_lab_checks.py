@@ -115,6 +115,38 @@ class PreflightTest(Base):
             run(checks.check_preflight_outcome, self.report("unsupported", 20)), "fail"
         )
 
+    def test_outcome_names_what_is_pending_verification(self) -> None:
+        for reasons, shown in (
+            (["os"], "outcome supported; OS release pending verification"),
+            (["environment"], "outcome supported; environment pending verification"),
+            (
+                ["os", "environment"],
+                "outcome supported; OS release and environment pending verification",
+            ),
+            ([], "outcome supported"),
+        ):
+            system = self.report("supported", pending_verification_reasons=reasons)
+            found = run(checks.check_preflight_outcome, system)
+            self.assertEqual((found.result, found.detail), ("pass", shown))
+        # A report without the key (an older preflight) names nothing.
+        found = run(checks.check_preflight_outcome, self.report("supported"))
+        self.assertEqual(found.detail, "outcome supported")
+        forced = self.report(
+            "unsupported",
+            20,
+            overrides={"force_unsupported": True},
+            pending_verification_reasons=["environment"],
+        )
+        found = run(checks.check_preflight_outcome, forced)
+        self.assertEqual(
+            (found.result, found.detail),
+            (
+                "pass",
+                "outcome unsupported, forced by the operator (recorded);"
+                " environment pending verification",
+            ),
+        )
+
     def test_no_report(self) -> None:
         system = FakeSystem({PREFLIGHT: (40, "Traceback")})
         self.assertOutcome(

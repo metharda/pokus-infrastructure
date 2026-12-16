@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +48,7 @@ def load(path: Path) -> list[dict[str, Any]]:
         if not isinstance(record, dict) or not isinstance(record.get("target"), str):
             raise ValueError(f"{path}: result {n} names no target")
         day = record.get("tested_on")
-        if not isinstance(day, str) or not _is_date(day):
+        if not isinstance(day, str) or not is_date(day):
             raise ValueError(
                 f"{path}: result {n} ({record['target']}) has no tested_on date"
                 f" (YYYY-MM-DD, quoted): {day!r}"
@@ -55,7 +56,15 @@ def load(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _is_date(text: str) -> bool:
+def is_date(text: str) -> bool:
+    """Whether a text is a ``YYYY-MM-DD`` date.
+
+    Args:
+        text: The text.
+
+    Returns:
+        True for such a date.
+    """
     try:
         return dt.date.fromisoformat(text).isoformat() == text
     except ValueError:
@@ -99,6 +108,31 @@ def latest(records: list[dict[str, Any]], arch: str = COUNTED_ARCH) -> dict[str,
         if known is None or str(record.get("tested_on", "")) >= str(known.get("tested_on", "")):
             out[target] = record
     return out
+
+
+def latest_of(
+    records: list[dict[str, Any]], targets: Collection[str], arch: str = COUNTED_ARCH
+) -> dict[str, Any] | None:
+    """The latest run of any of some targets on one architecture.
+
+    Chosen as :func:`latest` chooses a target's: the newest ``tested_on``, of
+    runs on the same day the one written last.
+
+    Args:
+        records: Every run, oldest first (:func:`load`).
+        targets: The targets' ids.
+        arch: The VM host's architecture whose runs count.
+
+    Returns:
+        The record, or None without a run of them.
+    """
+    found: dict[str, Any] | None = None
+    for record in records:
+        if str(record.get("arch") or "x86_64") != arch or str(record["target"]) not in targets:
+            continue
+        if found is None or str(record.get("tested_on", "")) >= str(found.get("tested_on", "")):
+            found = record
+    return found
 
 
 def status(record: dict[str, Any] | None) -> str:

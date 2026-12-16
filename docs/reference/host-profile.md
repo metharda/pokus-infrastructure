@@ -23,7 +23,8 @@ Report written by pinka-preflight to /etc/pinka/host-profile.json. generated_at 
 | `exit_code` | one of `0`, `10`, `20`, `30` | yes | Exit code that belongs to the outcome. |
 | `tier` | see `tier` | yes | Worst of the OS, architecture and environment tiers. |
 | `os_tier` | see `tier` | yes | Tier of the matched OS rule. |
-| `pending_verification` | boolean | yes | Whether the matched OS rule is pending verification: no passing make test-distros run of the release yet, or its latest run failed (the support matrix's pending_verification, decided from tests/distros/results.yml). |
+| `pending_verification` | boolean | yes | Whether the matched OS rule or the detected environment is pending verification (the support matrix's pending_verification); pending_verification_reasons names which. |
+| `pending_verification_reasons` | array | yes | What is pending verification, empty when nothing is: os, the matched OS rule (no passing make test-distros run of the release yet, or the latest run of one of its targets did not pass every stage); environment, the detected environment (no result yet, or the latest one did not pass: for vm, the latest x86_64 make test-distros run of a supported release; for baremetal and wsl2, the latest full-install test on such a machine). |
 | `arch_tier` | see `tier` | yes | Tier of the matched architecture rule. |
 | `release_model` | one of `fixed`, `fast`, `rolling`, `null` | yes | Release model of the distribution. |
 | `family` | one of `debian`, `redhat`, `suse`, `archlinux`, `null` | yes | Implementation family. |

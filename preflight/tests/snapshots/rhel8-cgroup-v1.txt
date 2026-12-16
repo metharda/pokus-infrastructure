@@ -1,5 +1,5 @@
 pinka preflight: UNSUPPORTED (exit 20)
-  tier unsupported (os unsupported, arch supported) · release model - · provider baremetal
+  tier unsupported (os unsupported, arch supported; environment pending verification) · release model - · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -66,4 +66,5 @@ Disabled features
   - gpu_training: No usable GPU for training: no training job gets a GPU; with training: cpu the jobs' CPU-only variant runs.
 
 Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.

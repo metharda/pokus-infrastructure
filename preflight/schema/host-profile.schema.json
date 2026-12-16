@@ -14,6 +14,7 @@
     "tier",
     "os_tier",
     "pending_verification",
+    "pending_verification_reasons",
     "arch_tier",
     "release_model",
     "family",
@@ -95,8 +96,19 @@
       "$ref": "#/$defs/tier"
     },
     "pending_verification": {
-      "description": "Whether the matched OS rule is pending verification: no passing make test-distros run of the release yet, or its latest run failed (the support matrix's pending_verification, decided from tests/distros/results.yml).",
+      "description": "Whether the matched OS rule or the detected environment is pending verification (the support matrix's pending_verification); pending_verification_reasons names which.",
       "type": "boolean"
+    },
+    "pending_verification_reasons": {
+      "description": "What is pending verification, empty when nothing is: os, the matched OS rule (no passing make test-distros run of the release yet, or the latest run of one of its targets did not pass every stage); environment, the detected environment (no result yet, or the latest one did not pass: for vm, the latest x86_64 make test-distros run of a supported release; for baremetal and wsl2, the latest full-install test on such a machine).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "os",
+          "environment"
+        ]
+      }
     },
     "arch_tier": {
       "description": "Tier of the matched architecture rule.",

@@ -1,5 +1,5 @@
 pinka preflight: NEEDS ACTION (exit 30)
-  tier supported (os supported, arch supported) · release model fixed · provider baremetal
+  tier supported (os supported, arch supported; environment pending verification) · release model fixed · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -60,3 +60,6 @@ Network: skipped (--offline)
 
 Action needed
   - lab_port_in_use: Lab port 18700 (grafana) is in use by example-server (PID 4242) at 127.0.0.1. Stop example-server (PID 4242) or move the lab's port in host_vars (ports: {grafana: <free port>}), then re-run bootstrap.
+
+Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.

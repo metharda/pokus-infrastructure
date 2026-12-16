@@ -7,6 +7,9 @@
     "vm_targets": true
   },
   "outcome": "supported",
+  "pending_verification_reasons": [
+    "environment"
+  ],
   "provider": "baremetal",
   "tier": "supported"
 }

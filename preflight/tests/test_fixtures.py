@@ -186,7 +186,7 @@ class FixtureDecisionTest(unittest.TestCase):
             "outcome": doc["outcome"],
             "provider": doc["provider"],
             "tier": doc["tier"],
-            "pending_verification": doc["pending_verification"],
+            "pending_verification_reasons": doc["pending_verification_reasons"],
             "family": doc["family"],
             "release_model": doc["release_model"],
             "env_class": doc["environment"]["class"],
@@ -287,6 +287,7 @@ class FixtureDecisionTest(unittest.TestCase):
                     )
             else:
                 self.fail(f"{name}: unknown expectation {key}")
+        self.assertIs(doc["pending_verification"], bool(doc["pending_verification_reasons"]), name)
         self.assertEqual(
             doc["exit_code"],
             {"supported": 0, "degraded": 10, "unsupported": 20, "needs_action": 30}[doc["outcome"]],

@@ -1,5 +1,5 @@
 pinka preflight: DEGRADED (exit 10)
-  tier supported (os supported, arch supported) · release model fixed · provider baremetal
+  tier supported (os supported, arch supported; environment pending verification) · release model fixed · provider baremetal
 
 Environment
   class baremetal, confidence high
@@ -64,5 +64,6 @@ Disabled features
   - gpu_inference: No usable GPU: vLLM will not be installed; inference campaigns cannot run on this host.
 
 Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - dcgm_metrics disabled (unmet: nvidia_driver_loaded): No DCGM: GPU metrics come from the nvidia-smi exporter.
   - gpu_training disabled (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.0); not used: training: cpu

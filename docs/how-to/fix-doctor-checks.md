@@ -73,6 +73,10 @@ Run `pinka preflight` to see why; its summary names every failed
 requirement. Typical causes are a changed kernel or a new conflicting
 package. See [How to check whether a machine can host the lab](check-a-host.md).
 
+When the check passes, its detail also names what is pending verification, the
+OS release or the environment; that is no failure
+([Support matrix](../support-matrix.md)).
+
 ## `preflight.drift`: the host changed since bootstrap {#check-preflight-drift}
 
 Outcome, provider or a feature flag differs from `/etc/pinka/host-profile.json`

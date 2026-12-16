@@ -62,6 +62,13 @@ whether the lab is supported there and what would be missing.
     action then appears as a planned action among the *Warnings*
     ([Bare-metal hosts](../providers/baremetal.md#secure-boot-and-reboots)).
 
+    The line below the outcome names the tier. *pending verification* after the
+    OS tier or the environment means that no test has proven an install on that
+    release, or in that kind of environment (bare metal, WSL2 or a VM), yet, or
+    that the latest one did not pass; the *Notes* say which tests count. It
+    changes neither the outcome nor the exit code
+    ([Support matrix](../support-matrix.md)).
+
 4. Read *Requirements*: the memory each part needs with your choices, the
    disk per mount point and the expected growth. Without `--plan` preflight
    takes the configured defaults; on an installed lab, `sudo pinka preflight`

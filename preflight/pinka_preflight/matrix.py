@@ -175,10 +175,12 @@ class Decision:
             ``bootstrap_installs_nvidia_driver``), provider baremetal or vm,
             MOK consent under Secure Boot): the GPU is judged once the driver
             is loaded.
-        pending_verification: The OS rule is pending verification (the
-            compiled matrix's ``pending_verification``: no passing
-            ``make test-distros`` run of the release yet, or its latest run
-            failed); its note is in ``notes``.
+        pending_verification_reasons: What is pending verification by the
+            compiled matrix's ``pending_verification``: ``os`` (the OS rule:
+            no passing ``make test-distros`` run of the release yet, or its
+            latest run failed), ``environment`` (the detected environment: no
+            passing run that counts for it yet, or the latest failed); the
+            note of each is in ``notes``.
         without_usable_gpu: What makes the GPU usable for ``gpu_inference``
             when it is not (the feature's first ``without_usable_gpu`` rule
             that holds); empty with a usable GPU.
@@ -208,7 +210,7 @@ class Decision:
     needs_action: list[dict[str, str]] = field(default_factory=list)
     planned_actions: list[dict[str, str]] = field(default_factory=list)
     driver_pending: bool = False
-    pending_verification: bool = False
+    pending_verification_reasons: list[str] = field(default_factory=list)
     without_usable_gpu: str = ""
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
@@ -689,9 +691,10 @@ def evaluate(  # noqa: PLR0912, PLR0915 - one pass over the documented matrix se
         and d.provider in ("baremetal", "vm")
         and (facts["secure_boot"] != "enabled" or facts["mok_enrollment_accepted"])
     )
-    d.pending_verification = bool(os_rule.get("pending_verification"))
-    if d.pending_verification:
-        d.notes.append(str(matrix["pending_verification_note"]))
+    for reason, rule in (("os", os_rule), ("environment", env_rule)):
+        if rule.get("pending_verification"):
+            d.pending_verification_reasons.append(reason)
+            d.notes.append(str(matrix["pending_verification_notes"][reason]))
     for rule in (os_rule, arch_rule, env_rule):
         if rule["tier"] == "unsupported":
             d.unsupported_reasons.append(str(rule.get("reason", "unsupported")))

@@ -2033,26 +2033,27 @@ def test_a_vm_blueprint_is_offered_only_where_vm_targets_work(
 
 
 @pytest.mark.parametrize(
-    ("fixture", "shown"),
+    ("reasons", "shown"),
     [
-        (
-            "ubuntu2604-baremetal",
-            "Outcome: supported · tier supported · OS release pending verification · provider",
-        ),
-        (
-            "ubuntu2404-baremetal-nvidia-driver-loaded",
-            "Outcome: supported · tier supported · provider",
-        ),
+        (["os", "environment"], " · OS release and environment pending verification"),
+        (["os"], " · OS release pending verification"),
+        (["environment"], " · environment pending verification"),
+        ([], ""),
     ],
 )
-def test_the_preflight_screen_says_when_a_release_is_pending_verification(
-    repo: Paths, fixture: str, shown: str
+def test_the_preflight_screen_names_what_is_pending_verification(
+    repo: Paths, reasons: list[str], shown: str
 ) -> None:
-    installer = app(context(repo, FakeHost(preflight(fixture))))
+    host = FakeHost(preflight("ubuntu2604-baremetal"))
+    assert host.result.profile is not None
+    # As the compiled matrix has it today; the other cases follow later runs.
+    assert host.result.profile["pending_verification_reasons"] == ["os", "environment"]
+    host.result.profile["pending_verification_reasons"] = reasons
+    installer = app(context(repo, host))
 
     async def flow(pilot: Pilot[int]) -> None:
         await forward(pilot, "preflight")
         line = str(pilot.app.screen.query_one("#outcome", Static).content)
-        assert line.startswith(shown), line
+        assert line.startswith(f"Outcome: supported · tier supported{shown} · provider"), line
 
     drive(installer, flow)

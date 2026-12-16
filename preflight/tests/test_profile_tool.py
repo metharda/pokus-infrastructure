@@ -79,6 +79,13 @@ class ProfileToolTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("experimental tier", out)
         self.assertIn("OS tier: experimental", out)
+        # With the profile's notes, what is pending verification among them.
+        self.edit(path, notes=["A derivative.", "Pending verification: this environment."])
+        _, out, _ = run_tool("consent", path, "experimental")
+        self.assertEqual(
+            out.splitlines()[1:],
+            ["  - A derivative.", "  - Pending verification: this environment."],
+        )
 
     def test_diff(self) -> None:
         stored = self.profile("ubuntu2404-wsl2-gpu-nokvm", "stored.json")
@@ -95,6 +102,15 @@ class ProfileToolTest(unittest.TestCase):
             ["outcome: degraded -> supported", "features.vm_targets: false -> true"],
         )
         self.assertEqual(run_tool("diff", stored, os.path.join(self.tmp, "missing"))[0], 3)
+
+    def test_a_changed_pending_verification_is_no_difference(self) -> None:
+        # A later release may clear it or bring it back; the host is the same.
+        stored = self.profile("ubuntu2604-baremetal", "stored.json")
+        new = self.profile("ubuntu2604-baremetal", "new.json")
+        pending = {"pending_verification": True, "pending_verification_reasons": ["os"]}
+        self.edit(stored, notes=["Pending verification: this release."], **pending)
+        self.edit(new, notes=[], pending_verification=False, pending_verification_reasons=[])
+        self.assertEqual(run_tool("diff", stored, new), (0, "", ""))
 
     def test_override_rewrites_the_file(self) -> None:
         path = self.profile("ubuntu2404-wsl2-gpu-nokvm")

@@ -1,5 +1,5 @@
 pinka preflight: DEGRADED (exit 10)
-  tier tested (os tested, arch supported) · release model fixed · provider vm
+  tier tested (os tested, arch supported; environment pending verification) · release model fixed · provider vm
 
 Environment
   class vm, hypervisor kvm, confidence high
@@ -62,6 +62,7 @@ Disabled features
   - vm_targets: No KVM: VM-class scenarios (kernel-level faults) cannot run on this host.
 
 Notes
+  - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - No Incus build exists for the RHEL-compatible releases 9 and 10 (neither EPEL nor Zabbly builds one): a full or lab node stops at the Incus role; an inference node installs.
   - Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint.
   - Tested tier: full provisioning is tested in VMs; GPU paths are not hardware-tested on this distribution.

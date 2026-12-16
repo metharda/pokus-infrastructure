@@ -297,6 +297,11 @@ test-distros: setup ## Bootstrap in disposable Incus VMs per tested distribution
 test-distros-images: setup ## Check each test target's arches (tests/distros/targets.yml) against the image remote's index
 	PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros images
 
+.PHONY: record-real-machine
+record-real-machine: setup ## Add the result file of a full-install test on a real machine to tests/real-machine/results.yml; RESULT=<file>
+	@test -n "$(RESULT)" || { echo "name the result file: make record-real-machine RESULT=<file>" >&2; exit 2; }
+	PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros record-real-machine "$(RESULT)"
+
 .PHONY: check-mode
 check-mode: setup ## Required CI fast lane: base, users_groups, ssh, layout in check mode in a systemd container, nothing skipped; CI_IMAGE=<containers.ci_images key>
 	$(ANSIBLE_ENV) PYTHONPATH=$(TEST_DISTROS_PATH) $(BIN)/python -m pinka_test_distros check-mode --image $(CI_IMAGE)

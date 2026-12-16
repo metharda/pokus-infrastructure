@@ -1,4 +1,4 @@
-"""``python -m pinka_test_distros {list,run}`` (``make test-distros``)."""
+"""``python -m pinka_test_distros`` (``make test-distros``, ``make record-real-machine``)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,13 @@ from pathlib import Path
 from pinka_lockcheck import bundle
 from pinka_preflight.detect.os_release import OsRelease
 from pinka_preflight.matrix import load_matrix, match_arch, match_os
-from pinka_test_distros import aliases, checkmode, harness, results, targets
+from pinka_test_distros import aliases, checkmode, harness, real_machine, results, targets
 from pinka_test_distros.incus import Incus, IncusError, Runner, run_command
 
 INFRA = Path(__file__).resolve().parents[3]
 TARGETS = INFRA / "tests" / "distros" / "targets.yml"
 RESULTS = INFRA / "tests" / "distros" / "results.yml"
+REAL_MACHINE_RESULTS = INFRA / "tests" / "real-machine" / "results.yml"
 ANSWERS = INFRA / "tests" / "answers" / "ci.yml"
 AUTHKEY_ENV = "PINKA_TEST_TAILSCALE_AUTHKEY"
 
@@ -82,6 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     images.add_argument(
         "--index", type=Path, help="a saved copy of the index instead of fetching it"
     )
+    real = sub.add_parser(
+        "record-real-machine",
+        help="add the result file of a full-install test on a real machine to "
+        "tests/real-machine/results.yml",
+    )
+    real.add_argument("file", type=Path, help="the result file the test returned")
     check = sub.add_parser(
         "check-mode",
         help="CI fast lane: the provider-agnostic roles (or, extended, the whole play) "
@@ -112,6 +119,58 @@ def _git(*args: str) -> str:
         check=True,
     )
     return done.stdout.strip()
+
+
+def commit_of(commit: str) -> real_machine.Commit | None:
+    """Look up a commit of this repository.
+
+    Args:
+        commit: Full commit hash.
+
+    Returns:
+        Its tree and day, or None if the repository does not have it or the
+        hash is another object's (a tree's, a tag's).
+    """
+    try:
+        # Neither a replace ref nor a signature check may change the line.
+        shown = _git(
+            "--no-replace-objects",
+            "show",
+            "--no-patch",
+            "--no-show-signature",
+            "--format=%H %T %ct",
+            f"{commit}^{{commit}}",
+        )
+    except subprocess.CalledProcessError:
+        return None
+    found, tree, seconds = shown.split()
+    if found != commit:
+        return None
+    day = dt.datetime.fromtimestamp(int(seconds), dt.UTC).date().isoformat()
+    return real_machine.Commit(tree, day)
+
+
+def cmd_record_real_machine(file: Path) -> int:
+    """Record a result of the full-install test on a real machine.
+
+    Args:
+        file: The result file.
+
+    Returns:
+        0 when it was recorded, 2 when it was refused.
+    """
+    today = dt.datetime.now(dt.UTC).date().isoformat()
+    try:
+        new = real_machine.record(REAL_MACHINE_RESULTS, file, commit_of, today)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write(f"refused: {exc}\n")
+        return 2
+    print(
+        f"recorded: {new['result']} on a {new['role']} ({new['environment']}, {new['tested_on']},"
+        f" commit {new['commit'][:12]}) in tests/real-machine/results.yml;"
+        " run make generate and commit both"
+    )
+    return 0
 
 
 def lab_running(run: Runner) -> bool:
@@ -363,6 +422,8 @@ def main(argv: list[str], run: Runner = run_command) -> int:
             summary=summary,
             keep=args.keep,
         )
+    if args.command == "record-real-machine":
+        return cmd_record_real_machine(args.file)
     try:
         file = targets.load(TARGETS)
         if args.command == "list":

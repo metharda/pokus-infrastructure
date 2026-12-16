@@ -11,7 +11,7 @@ description: Which distributions, architectures and environments the lab support
 
 # Support matrix
 
-Generated from `preflight/support-matrix.yml`, which is the single source of the preflight decision. Tiers: **supported** (full VM tests and reference GPU hardware), **tested** (full VM tests, GPU paths not hardware-tested), **experimental** (consent required), **unsupported**. A host's tier is the worst of its OS, architecture and environment tiers. A release shown as *pending verification* is in its tier by its rules, but the latest `make test-distros` run of one of its targets has not passed every stage: no run yet, or a failing one ([How to test the distributions](how-to/test-distributions.md)). A passing run clears it, a later failing run makes it pending again; pending verification does not expire with the 90 days of the results below.
+Generated from `preflight/support-matrix.yml`, which is the single source of the preflight decision. Tiers: **supported** (full VM tests and reference GPU hardware), **tested** (full VM tests, GPU paths not hardware-tested), **experimental** (consent required), **unsupported**. A host's tier is the worst of its OS, architecture and environment tiers. A release shown as *pending verification* is in its tier by its rules, but the latest `make test-distros` run of one of its targets has not passed every stage: no run yet, or a failing one ([How to test the distributions](how-to/test-distributions.md)). A passing run clears it, a later failing run makes it pending again; pending verification does not expire with the 90 days of the results below. An environment is shown as *pending verification* in the same way: `vm` until the latest x86_64 `make test-distros` run of a target on a supported release passed every stage, `baremetal` and `wsl2` until the latest full-install test on a bare-metal host or a WSL2 host passed ([How to record a full-install test on a real machine](how-to/record-real-machine-results.md)).
 
 ## Distributions
 
@@ -66,9 +66,9 @@ Lifecycle sources:
 
 | Class | Tier | Provider | Note |
 | --- | --- | --- | --- |
-| baremetal | supported | baremetal | — |
-| wsl2 | supported | wsl2 | — |
-| vm | supported | vm | Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint. |
+| baremetal | supported (pending verification) | baremetal | — |
+| wsl2 | supported (pending verification) | wsl2 | — |
+| vm | supported (pending verification) | vm | Latency and resource measurements include virtualization overhead; the hypervisor is recorded in the fingerprint. |
 | wsl1 | unsupported | — | WSL1 has no real Linux kernel; convert with 'wsl --set-version &lt;distro&gt; 2' |
 | container | unsupported | — | The lab needs its own kernel features, systemd as PID 1, and nested container/VM capabilities |
 | unknown | unsupported | — | Could not determine the environment reliably |

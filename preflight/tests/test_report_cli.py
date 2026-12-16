@@ -11,8 +11,9 @@ import shutil
 import stat
 import tempfile
 import unittest
+from typing import Any
 
-from helpers import FIXTURES_DIR
+from helpers import FIXTURES_DIR, PREFLIGHT_DIR
 
 from pinka_preflight import cli, render, report, schema_check
 
@@ -191,6 +192,66 @@ class CliTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as exc, contextlib.redirect_stdout(io.StringIO()):
             cli.main(["--version"])
         self.assertEqual(exc.exception.code, 0)
+
+
+class PendingVerificationTest(unittest.TestCase):
+    """What the compiled matrix marks pending reaches the report and the summary."""
+
+    def decide(self, os_pending: bool, env_pending: bool) -> tuple[dict[str, Any], str]:
+        # FIXTURE is WSL2 on Ubuntu 24.04; every other rule stays pending, so
+        # that only the matched ones can count.
+        with open(os.path.join(PREFLIGHT_DIR, "support-matrix.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+        for rule in data["os"]:
+            rule["pending_verification"] = True
+        for rule in data["environment"].values():
+            rule["pending_verification"] = True
+        (ubuntu,) = [r for r in data["os"] if r["match"] == {"id": "ubuntu", "version_id": "24.04"}]
+        ubuntu["pending_verification"] = os_pending
+        data["environment"]["wsl2"]["pending_verification"] = env_pending
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "matrix.json")
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            _, out, _ = run_cli("--root", FIXTURE, "--offline", "--quiet", "--matrix", path)
+        doc = json.loads(out)
+        self.assertEqual(doc["environment"]["class"], "wsl2")
+        return doc, render.render(doc)
+
+    def test_each_reason_is_named_with_its_note(self) -> None:
+        with open(os.path.join(PREFLIGHT_DIR, "support-matrix.json"), encoding="utf-8") as handle:
+            texts = json.load(handle)["pending_verification_notes"]
+        cases: list[tuple[bool, bool, list[str], str]] = [
+            (False, False, [], "(os supported, arch supported)"),
+            (True, False, ["os"], "(os supported, pending verification; arch supported)"),
+            (
+                False,
+                True,
+                ["environment"],
+                "(os supported, arch supported; environment pending verification)",
+            ),
+            (
+                True,
+                True,
+                ["os", "environment"],
+                "(os supported, pending verification; arch supported;"
+                " environment pending verification)",
+            ),
+        ]
+        decided = set()
+        for os_pending, env_pending, reasons, shown in cases:
+            with self.subTest(os=os_pending, environment=env_pending):
+                doc, text = self.decide(os_pending, env_pending)
+                self.assertIs(doc["pending_verification"], bool(reasons))
+                self.assertEqual(doc["pending_verification_reasons"], reasons)
+                self.assertEqual(
+                    [n for n in doc["notes"] if n.startswith("Pending verification")],
+                    [texts[r] for r in reasons],
+                )
+                self.assertIn(f"  tier supported {shown} ", text)
+                decided.add((doc["outcome"], doc["exit_code"], doc["tier"]))
+        # It changes neither the outcome, the exit code nor the tier.
+        self.assertEqual(len(decided), 1)
 
 
 class RenderTest(unittest.TestCase):

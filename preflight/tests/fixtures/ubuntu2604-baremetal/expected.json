@@ -7,10 +7,14 @@
     "vm_targets": true
   },
   "notes_contain": [
-    "Pending verification: no make test-distros run of this release"
+    "Pending verification: no make test-distros run of this release",
+    "Pending verification: no full install has been proven in this kind of environment"
   ],
   "outcome": "supported",
-  "pending_verification": true,
+  "pending_verification_reasons": [
+    "os",
+    "environment"
+  ],
   "provider": "baremetal",
   "tier": "supported"
 }

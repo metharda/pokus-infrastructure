@@ -10,7 +10,7 @@
     "tiers",
     "tier_notes",
     "release_model_notes",
-    "pending_verification_note",
+    "pending_verification_notes",
     "lifecycle_sources",
     "os",
     "arch",
@@ -44,9 +44,12 @@
       "additionalProperties": false,
       "properties": {"fast": {"$ref": "#/$defs/text"}, "rolling": {"$ref": "#/$defs/text"}}
     },
-    "pending_verification_note": {
-      "description": "The note preflight adds for a release that is pending verification.",
-      "$ref": "#/$defs/text"
+    "pending_verification_notes": {
+      "description": "The note preflight adds for each reason of pending verification: the release (os) and the environment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "environment"],
+      "properties": {"os": {"$ref": "#/$defs/text"}, "environment": {"$ref": "#/$defs/text"}}
     },
     "lifecycle_sources": {"type": "object", "additionalProperties": {"$ref": "#/$defs/text"}},
     "os": {
@@ -89,7 +92,11 @@
             "tier": {"$ref": "#/$defs/tier"},
             "provider": {"enum": ["baremetal", "wsl2", "vm"]},
             "note": {"$ref": "#/$defs/text"},
-            "reason": {"$ref": "#/$defs/text"}
+            "reason": {"$ref": "#/$defs/text"},
+            "pending_verification": {
+              "description": "The environment is shown as pending verification unless the latest run that counts for it passed; the generator decides it from tests/distros/results.yml (vm) and tests/real-machine/results.yml (baremetal, wsl2).",
+              "type": "boolean"
+            }
           }
         }
       }

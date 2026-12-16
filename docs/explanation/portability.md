@@ -143,7 +143,12 @@ required job runs the provider-agnostic roles (`base`, `users_groups`, `ssh`,
 `layout`) in check mode and skips nothing; a separate, non-blocking job runs
 the whole provisioning play and skips the roles whose source is still
 unverified for a release, as the play refuses them, listing each of them as
-not tested.
+not tested. A test VM proves nothing about bare metal or WSL2: there, a
+full-install test on a real machine does
+([How to record it](../how-to/record-real-machine-results.md)). Preflight,
+the installer and `pinka doctor` name as *pending verification* an
+environment whose latest test did not pass or that has none, and likewise a
+release the support matrix marks so (Ubuntu 26.04) by its distribution tests.
 [How to test the distributions](../how-to/test-distributions.md) has the
 commands.
 

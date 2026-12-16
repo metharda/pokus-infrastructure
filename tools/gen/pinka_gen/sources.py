@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pinka_test_distros import real_machine
 from pinka_test_distros import results as test_results
 from pinka_test_distros import targets as test_targets
 from pinka_test_distros.harness import STAGES as TEST_STAGES
+
+from pinka_preflight.detect.os_release import OsRelease
+from pinka_preflight.matrix import match_os
 
 VERSIONS_LOCK_PREFIX = "@versions.lock:"
 # The lock's mark of a value not verified yet (pinka_gen.versions imports this module).
@@ -255,16 +259,62 @@ def pending_verification(
     return not all(_passed_every_stage(latest.get(t.id)) for t in mine)
 
 
+def environment_pending(
+    matrix: dict[str, Any],
+    name: str,
+    targets: test_targets.TargetFile,
+    runs: list[dict[str, Any]],
+    installs: list[dict[str, str]],
+) -> bool:
+    """Whether an environment marked pending verification is still pending.
+
+    It is, unless the latest run that counts for it passed; a later failing
+    run brings it back. For ``vm``, that is the latest ``make test-distros``
+    run of any target on a supported release (every test VM is a ``vm``
+    environment), which must have passed every stage. For ``baremetal`` and
+    ``wsl2`` it is the latest full-install test on a bare-metal host or a WSL2
+    host.
+
+    Args:
+        matrix: The support matrix (lock references resolved).
+        name: The environment.
+        targets: ``tests/distros/targets.yml``.
+        runs: ``tests/distros/results.yml`` (:func:`test_results.load`).
+        installs: ``tests/real-machine/results.yml`` (:func:`real_machine.load`).
+
+    Returns:
+        True while pending.
+
+    Raises:
+        ValueError: If no test verifies the environment.
+    """
+    if name == "vm":
+        supported = {
+            t.id
+            for t in targets.targets
+            if match_os(matrix, OsRelease(id=t.os_id, version_id=t.version_id))["tier"]
+            == "supported"
+        }
+        return not _passed_every_stage(test_results.latest_of(runs, supported))
+    if name not in real_machine.COUNTED_ROLES:
+        raise ValueError(
+            f"the support matrix marks the environment {name} pending_verification; no test"
+            " verifies it"
+        )
+    latest = real_machine.latest(installs, name)
+    return latest is None or latest["result"] != "passed"
+
+
 def _passed_every_stage(record: dict[str, Any] | None) -> bool:
     stages = (record or {}).get("stages") or {}
     return all(stages.get(stage) == "passed" for stage in TEST_STAGES)
 
 
 def tier_text(rule: dict[str, Any]) -> str:
-    """A compiled OS rule's tier as the generated pages show it.
+    """The tier of a compiled OS rule or environment as the generated pages show it.
 
     Args:
-        rule: An OS rule of :func:`support_matrix`.
+        rule: An OS rule or an environment of :func:`support_matrix`.
 
     Returns:
         The tier, with "(pending verification)" while the rule is pending.
@@ -295,7 +345,10 @@ def support_matrix_json(root: Path) -> str:
     on a fixed release, the lock's driver pins of the rule's release keys. A
     rule marked ``pending_verification`` keeps it only while the latest
     ``make test-distros`` run of its targets has not passed
-    (:func:`pending_verification`, from ``tests/distros/results.yml``).
+    (:func:`pending_verification`, from ``tests/distros/results.yml``). An
+    environment marked so keeps it only while the latest run that counts for it
+    has not passed (:func:`environment_pending`, from the same file and
+    ``tests/real-machine/results.yml``).
 
     Args:
         root: Component root.
@@ -305,8 +358,8 @@ def support_matrix_json(root: Path) -> str:
 
     Raises:
         TypeError: If the support matrix is not a mapping.
-        ValueError: From :func:`bootstrap_installs_nvidia_driver` and
-            :func:`pending_verification`.
+        ValueError: From :func:`bootstrap_installs_nvidia_driver`,
+            :func:`pending_verification` and :func:`environment_pending`.
     """
     lock = load_yaml(root / "versions.lock.yml")
     matrix = jsonable(load_yaml(root / "preflight/support-matrix.yml"))
@@ -316,7 +369,9 @@ def support_matrix_json(root: Path) -> str:
     drivers = load_yaml(root / "ansible/component-sources.yml")["components"]["nvidia_driver"]
     lock_drivers = dict(lock["packages"]["nvidia_driver"])
     targets = test_targets.load(root / "tests/distros/targets.yml")
-    latest = test_results.latest(test_results.load(root / "tests/distros/results.yml"))
+    runs = test_results.load(root / "tests/distros/results.yml")
+    latest = test_results.latest(runs)
+    installs = real_machine.load(root / "tests/real-machine/results.yml")
     for rule in resolved["os"]:
         if rule.get("pending_verification"):
             rule["pending_verification"] = pending_verification(rule, targets, latest)
@@ -329,10 +384,16 @@ def support_matrix_json(root: Path) -> str:
                 lock_drivers,
                 rule_distros(rule),
             )
+    for name, environment in resolved["environment"].items():
+        if environment.get("pending_verification"):
+            environment["pending_verification"] = environment_pending(
+                resolved, name, targets, runs, installs
+            )
     return dump_json(
         resolved,
         "preflight/support-matrix.yml, ansible/component-sources.yml and versions.lock.yml"
-        " (nvidia_driver) and tests/distros/results.yml (pending_verification)",
+        " (nvidia_driver), tests/distros/results.yml and tests/real-machine/results.yml"
+        " (pending_verification)",
     )
 
 
