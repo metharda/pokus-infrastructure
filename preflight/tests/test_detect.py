@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import TempRootCase, runner
 
@@ -503,7 +504,7 @@ class ConflictsTest(TempRootCase):
 
     def test_zypper_pid_and_processes(self) -> None:
         self.put("/run/zypp.pid", "4242\n")
-        self.mkdir("/proc/4242")
+        self.put("/proc/4242/comm", "example\n")
         self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
 
     def test_pkg_process_and_pacman_lock(self) -> None:
@@ -511,6 +512,93 @@ class ConflictsTest(TempRootCase):
         self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
         self.put("/var/lib/pacman/db.lck")
         self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
+
+    PYTHON = "/usr/bin/python3"
+    DAEMON = "/usr/share/unattended-upgrades/unattended-upgrade-shutdown"
+    UPGRADE = "/usr/bin/unattended-upgrade"
+
+    def process(self, pid: int, comm: str, *argv: str) -> None:
+        self.put(f"/proc/{pid}/comm", comm + "\n")
+        self.put(f"/proc/{pid}/cmdline", "".join(f"{arg}\0" for arg in argv))
+
+    def busy(self, fs: FileSystem | None = None) -> str | None:
+        """The message and the remediation of package_manager_busy."""
+        report = conflicts.detect_conflicts(
+            fs or self.fs(),
+            runner(),
+            env_class="baremetal",
+            os_id="ubuntu",
+            systemd_pid1=True,
+            gpu_linux_driver_in_wsl=False,
+            adopt_incus=False,
+        )
+        found = [c for c in report.conflicts if c.id == "package_manager_busy"]
+        self.assertLessEqual(len(found), 1)
+        return f"{found[0].message}. {found[0].remediation}" if found else None
+
+    def test_the_idle_daemon_of_unattended_upgrades_is_not_busy(self) -> None:
+        # The kernel cuts the names of both programs to unattended-upgr.
+        for python in (self.PYTHON, "/usr/bin/python3.13"):
+            with self.subTest(python=python):
+                self.process(70, "unattended-upgr", python, self.DAEMON, "--wait-for-signal")
+                self.assertEqual(self.detect(), [])
+
+    def test_a_real_upgrade_is_busy_alone_and_beside_the_daemon(self) -> None:
+        upgrades = (
+            ("unattended-upgr", self.PYTHON, self.UPGRADE),
+            ("unattended-upgr", self.PYTHON, self.UPGRADE, "--download-only"),
+            ("apt", "apt", "upgrade"),
+            ("apt-get", "apt-get", "-y", "install", "jq"),
+            ("dpkg", "/usr/bin/dpkg", "--configure", "-a"),
+        )
+        for beside in (False, True):
+            if beside:  # with a lower and a higher PID than the upgrade's
+                for pid in (70, 90):
+                    self.process(
+                        pid, "unattended-upgr", self.PYTHON, self.DAEMON, "--wait-for-signal"
+                    )
+            for comm, *argv in upgrades:
+                with self.subTest(beside=beside, argv=argv):
+                    self.process(80, comm, *argv)
+                    self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
+                    self.assertIn("(pid 80)", self.busy() or "")
+        self.process(80, "bash", "bash")
+        self.assertEqual(self.detect(), [])
+        self.put("/var/lib/dpkg/updates/0001", "x")
+        self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
+
+    def test_an_unclear_process_is_busy(self) -> None:
+        for argv in (
+            (),  # a process that is starting or ending
+            (self.PYTHON,),
+            (self.PYTHON, self.DAEMON),  # at shutdown: it stops an upgrade or starts one
+            (self.PYTHON, self.DAEMON, "--stop-only"),
+            (self.PYTHON, self.DAEMON, "--wait-for-signal", "--debug"),
+            (self.PYTHON, self.UPGRADE, self.DAEMON, "--wait-for-signal"),
+            (self.PYTHON, self.UPGRADE, "--wait-for-signal"),
+            ("/bin/sh", self.DAEMON, "--wait-for-signal"),
+        ):
+            with self.subTest(argv=argv):
+                self.process(70, "unattended-upgr", *argv)
+                self.assertIn("unattended-upgr is running (pid 70)", self.busy() or "")
+        os.unlink(self.fs().host_path("/proc/70/cmdline"))
+        self.assertIn("unattended-upgr is running (pid 70)", self.busy() or "")
+        os.unlink(self.fs().host_path("/proc/70/comm"))
+        self.assertEqual(self.detect(), [("package_manager_busy", "needs_action")])
+        self.assertEqual(
+            self.busy(),
+            "process 70 cannot be read, so a running package operation cannot be ruled out."
+            " Run preflight with sudo.",
+        )
+        # A package manager that can be read is named first.
+        self.process(80, "apt", "apt", "upgrade")
+        self.assertIn("apt is running (pid 80). Wait for", self.busy() or "")
+        self.process(80, "bash", "bash")
+        # A process that ended after /proc was listed is no process.
+        os.rmdir(self.fs().host_path("/proc/70"))
+        fs = self.fs()
+        with mock.patch.object(fs, "listdir", lambda path: ["70"] if path == "/proc" else []):
+            self.assertIsNone(self.busy(fs))
 
     def test_a_docker_configuration_is_no_conflict(self) -> None:
         # A Docker Engine that existed before pinka is used as it is (components.py).

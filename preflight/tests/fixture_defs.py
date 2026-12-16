@@ -532,6 +532,15 @@ TCP_HEADER = (
 )
 
 
+def idle_unattended_upgrades(f: Fixture) -> None:
+    """unattended-upgrades.service is active: its daemon waits, no upgrade runs."""
+    f.files["/proc/812/comm"] = "unattended-upgr\n"  # the kernel's 15 characters
+    f.files["/proc/812/cmdline"] = (
+        b"/usr/bin/python3\0/usr/share/unattended-upgrades/unattended-upgrade-shutdown\0"
+        b"--wait-for-signal\0"
+    )
+
+
 def port_in_use(port: int, pid: str = "4242", comm: str = "example-server") -> Layer:
     """A process outside the lab listens on a lab port on 127.0.0.1."""
 
@@ -913,6 +922,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         baremetal(),
         kvm(),
         nvidia_pci("loaded"),
+        idle_unattended_upgrades,
         expected={
             "outcome": "supported",
             "provider": "baremetal",
@@ -1108,6 +1118,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         *base_ubuntu,
         baremetal(),
         kvm(),
+        idle_unattended_upgrades,
         expected={
             "outcome": "degraded",
             "provider": "baremetal",
@@ -1333,6 +1344,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         apparmor,
         baremetal(),
         kvm(),
+        idle_unattended_upgrades,
         expected={
             "tier": "supported",
             "family": "debian",

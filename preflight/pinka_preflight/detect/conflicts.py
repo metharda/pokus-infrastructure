@@ -30,6 +30,12 @@ PATH_MAX = 4096  # Linux: a longer path is not resolved
 PKG_PROCESSES = frozenset(
     {"apt", "apt-get", "dpkg", "unattended-upgr", "dnf", "dnf5", "yum", "rpm", "zypper", "pacman"}
 )
+# The daemon of unattended-upgrades.service: it waits for the host's shutdown to
+# stop a running upgrade or start one, always as a process of its own, and holds
+# no package operation itself. The kernel cuts its name to the same 15 characters
+# as that of unattended-upgrade, which does the upgrades, so only the command
+# line tells them apart.
+IDLE_DAEMON = ("unattended-upgrade-shutdown", "--wait-for-signal")
 
 
 @dataclass
@@ -109,6 +115,21 @@ def _musl(fs: FileSystem, runner: Runner) -> bool:
     return "musl" in (res.stdout + res.stderr).lower()
 
 
+def _waits_for_shutdown(fs: FileSystem, pid: str) -> bool:
+    """Whether a process is surely the idle daemon of unattended-upgrades.service.
+
+    False for a command line that is unreadable, empty or of any other form.
+    """
+    script, option = IDLE_DAEMON
+    # Run through its shebang: the interpreter, the script, its only option.
+    argv = (fs.read_text(f"/proc/{pid}/cmdline") or "").split("\0")
+    return (
+        argv[2:] == [option, ""]  # each ends with a NUL
+        and posixpath.basename(argv[0]).startswith("python3")
+        and posixpath.basename(argv[1]) == script
+    )
+
+
 def _package_manager_busy(fs: FileSystem) -> str | None:
     # TODO(verify): detection of an incomplete dnf transaction
     # needs the current dnf/dnf5 history output
@@ -123,8 +144,20 @@ def _package_manager_busy(fs: FileSystem) -> str | None:
     for entry in fs.listdir("/proc"):
         if entry.isdigit():
             comm = fs.read_first_line(f"/proc/{entry}/comm")
-            if comm in PKG_PROCESSES:
+            if comm in PKG_PROCESSES and not _waits_for_shutdown(fs, entry):
                 return f"package manager process {comm} is running (pid {entry})"
+    return None
+
+
+def _unreadable_process(fs: FileSystem) -> str | None:
+    """The first process that exists but whose name cannot be read, by its PID."""
+    for entry in fs.listdir("/proc"):
+        if (
+            entry.isdigit()
+            and fs.read_first_line(f"/proc/{entry}/comm") is None
+            and fs.is_dir(f"/proc/{entry}")  # it did not just end
+        ):
+            return entry
     return None
 
 
@@ -202,6 +235,16 @@ def detect_conflicts(
                 busy,
                 "Wait for the running package operation to finish or complete the interrupted one "
                 "(for example 'dpkg --configure -a'), then re-run preflight.",
+            )
+        )
+    elif unreadable := _unreadable_process(fs):
+        add(
+            Conflict(
+                "package_manager_busy",
+                "needs_action",
+                f"process {unreadable} cannot be read, so a running package operation cannot be "
+                "ruled out",
+                "Run preflight with sudo.",
             )
         )
     if gpu_linux_driver_in_wsl:
