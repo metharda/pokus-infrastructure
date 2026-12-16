@@ -406,6 +406,17 @@ def store_report(**changes: Any) -> dict[str, Any]:
     }
 
 
+def offline_report(**changes: Any) -> dict[str, Any]:
+    """The guest helper's offline build report of an instance without a network."""
+    return {
+        "steps": [{"name": "launch ptd-build-offline with only build-offline", "rc": 0}],
+        "devices": {"root": "disk"},
+        "interfaces": ["lo"],
+        "left": [],
+        **changes,
+    }
+
+
 def sandbox_report(**changes: Any) -> dict[str, Any]:
     """The guest helper's sandbox report of two isolated targets."""
     controls = [
@@ -492,6 +503,7 @@ class FakeIncus:
             "kept_backup": 0,
             "versions_now": SNAPSHOT["packages"][1:],
             "image_store": {},
+            "build_offline": offline_report(),
             "sandbox": sandbox_report(),
             "engines_missing": "",
             **behaviour,
@@ -673,16 +685,20 @@ class FakeIncus:
         return 0, json.dumps(answers[args[0]]) + "\n"
 
     def guest(self, args: tuple[str, ...]) -> tuple[int, str]:
-        if args[0] == "sandbox":
-            report = self.behaviour["sandbox"]
+        # The checks that answer with a report: what each is, and its behaviour.
+        checks = {"sandbox": "sandbox", "build-offline": "offline build"}
+        if args[0] in (*checks, "image-store"):
+            if args[0] == "image-store":
+                what, report = (
+                    "image store",
+                    self.behaviour["image_store"].get(
+                        args[args.index("--project") + 1], store_report()
+                    ),
+                )
+            else:
+                what, report = checks[args[0]], self.behaviour[args[0].replace("-", "_")]
             if report is None:
-                return 1, json.dumps({"ok": False, "error": "no sandbox report in time"}) + "\n"
-            return 0, json.dumps({"ok": True, **report}) + "\n"
-        if args[0] == "image-store":
-            project = args[args.index("--project") + 1]
-            report = self.behaviour["image_store"].get(project, store_report())
-            if report is None:
-                return 1, json.dumps({"ok": False, "error": "no image store report in time"}) + "\n"
+                return 1, json.dumps({"ok": False, "error": f"no {what} report in time"}) + "\n"
             return 0, json.dumps({"ok": True, **report}) + "\n"
         if args[0] == "wait-report":
             outcomes = [
@@ -859,6 +875,19 @@ def test_a_supported_target_does_not_consent(tmp_path: Path) -> None:
     assert not any("--accept-experimental" in s for s in fake.scripts())
 
 
+def assert_the_offline_build(
+    tmp_path: Path, calls: list[tuple[str, ...]], last_store: tuple[str, ...]
+) -> None:
+    """The offline build check: the sandbox's base image, after the image store checks, kept."""
+    (offline_call,) = [c for c in calls if c[1] == "exec" and "build-offline" in c]
+    args = offline_call[offline_call.index("build-offline") :]
+    assert args[args.index("--image") + 1] == sandbox_mod.base_image("x86_64")[1]
+    assert args[args.index("--remote") + 1] == "images"
+    assert calls.index(offline_call) > calls.index(last_store)
+    kept = json.loads((tmp_path / "out" / "debian-13" / "build-offline.json").read_text())
+    assert kept["interfaces"] == ["lo"]
+
+
 def test_the_reference_platform_stages(tmp_path: Path) -> None:
     test, fake = make_test(tmp_path, "debian-13")
     assert test.run()["error"] is None
@@ -922,6 +951,7 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
     assert args[args.index("--image") + 1] == sandbox_mod.base_image("x86_64")[1]
     assert args[args.index("--remote") + 1] == "images"
     assert args[args.index("--internet") + 1] == sandbox_mod.INTERNET
+    assert_the_offline_build(tmp_path, fake.calls, tried[-1])
     kept = json.loads((tmp_path / "out" / "debian-13" / "sandbox.json").read_text())
     assert kept["networks"] == ["r-aaaaaaaaaaaa", "r-bbbbbbbbbbbb"]
     assert fake.restarts == 3  # before the snapshot, in resume, after the uninstall
@@ -956,6 +986,16 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
             },
             "images",
             "bench: the client deletes the golden alias succeeded",
+        ),
+        (
+            {"build_offline": offline_report(interfaces=["eth0", "lo"])},
+            "images",
+            "build-offline: the instance's interfaces are ['eth0', 'lo'], not only lo",
+        ),
+        (
+            {"build_offline": None},
+            "images",
+            "the offline build check failed (exit 1): no offline build report in time",
         ),
         ({"sandbox": None}, "sandbox", "the sandbox check failed (exit 1): no sandbox report"),
         (
@@ -996,6 +1036,45 @@ def test_the_sandbox_stage_needs_a_pinned_base_image(tmp_path: Path) -> None:
     assert record["stages"]["sandbox"] == "failed"
     assert "pins no fingerprint of ubuntu-24.04 for riscv64" in record["error"]
     assert not any(c[1] == "exec" and "sandbox" in c for c in fake.calls)
+
+
+def test_an_offline_build_failure_keeps_the_image_store_problems(tmp_path: Path) -> None:
+    # one problem of the image store, then the offline check fails
+    steps = [
+        {**s, "rc": 0, "output": ""} if s["name"] == "the client deletes the golden alias" else s
+        for s in store_report()["steps"]
+    ]
+    test, _ = make_test(
+        tmp_path,
+        "debian-13",
+        keep="never",
+        image_store={"bench": store_report(steps=steps)},
+        build_offline=None,
+    )
+    record = test.run()
+    assert record["stages"]["images"] == "failed"
+    assert "bench: the client deletes the golden alias succeeded" in record["error"]
+    assert "build-offline: the offline build check failed (exit 1)" in record["error"]
+
+
+def test_the_offline_build_report_names_a_missing_base_image(tmp_path: Path) -> None:
+    # No base image pinned for the VM's architecture: the report names it.
+    test, _ = make_test(tmp_path, "debian-13", keep="never", arch="riscv64")
+    test.dir.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(
+        harness.StageError, match=re.escape("pins no fingerprint of ubuntu-24.04 for riscv64")
+    ):
+        test._build_offline()
+    kept = json.loads((test.dir / "build-offline.json").read_text())
+    assert "pins no fingerprint of ubuntu-24.04 for riscv64" in kept["error"]
+
+
+def test_the_offline_build_report_is_kept_after_a_failed_run(tmp_path: Path) -> None:
+    test, _ = make_test(tmp_path, "debian-13", keep="never", build_offline=None)
+    record = test.run()
+    assert record["stages"]["images"] == "failed"
+    kept = json.loads((tmp_path / "out" / "debian-13" / "build-offline.json").read_text())
+    assert "no offline build report in time" in kept["error"]
 
 
 def test_the_image_store_reports_are_kept_after_a_failed_run(tmp_path: Path) -> None:

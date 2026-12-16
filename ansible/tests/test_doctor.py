@@ -345,7 +345,17 @@ def test_incus_and_images() -> None:
     assert incus["pool"] == "pinka-targets"
     assert incus["backend"] == "lvm"
     assert incus["projects"] == ["bench", "build"]
-    assert {"name": "target-vm", "project": "bench"} in incus["profiles"]
+    # Every profile the incus role creates in bench and build
+    # (test_incus_role.test_profiles), target-vm only with vm_targets.
+    shared = [
+        {"name": "target-container", "project": "bench"},
+        {"name": "probe-client", "project": "bench"},
+        {"name": "build", "project": "build"},
+        {"name": "build-offline", "project": "build"},
+    ]
+    assert incus["profiles"] == [*shared, {"name": "target-vm", "project": "bench"}]
+    without = render(pinka_features={"gpu_inference": False, "vm_targets": False})
+    assert without["incus"]["profiles"] == shared
     assert incus["cert_dir"] == "/etc/pinka/incus"
     # incus.networks reads pinka's networks and projects from the install
     # record, not from the play's facts (bootstrap --tags doctor has none).

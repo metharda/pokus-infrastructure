@@ -216,6 +216,43 @@
     ingress: []
     egress: "{{ incus_run_acl_egress }}"
 
+# Incus checks a project's new limits against the instances already in it,
+# and refuses a limits.processes while a container there has none. Where a
+# project gets limits.processes for the first time (bench, on a lab installed
+# before it had one), its profiles get that one key first, so every instance
+# with those profiles carries it when the project's limit is set; the rest of
+# the profiles' settings follow the project, as on every run: a limit raised
+# together with its profiles' values must reach the project first.
+- name: Read the projects that exist
+  ansible.builtin.command:
+    argv: [incus, query, "/1.0/projects?recursion=1"]
+  register: incus_projects_now
+  changed_when: false
+  check_mode: false
+
+- name: Find the projects that get limits.processes for the first time
+  ansible.builtin.set_fact:
+    incus_processes_first: >-
+      {{ incus_projects | selectattr('config', 'contains', 'limits.processes')
+         | map(attribute='name')
+         | select('in', incus_projects_now.stdout | from_json
+                        | rejectattr('config', 'contains', 'limits.processes')
+                        | map(attribute='name') | list)
+         | list }}
+
+- name: Give the profiles of those projects their process limit first
+  pinka_incus_object:
+    kind: profile
+    name: "{{ item.name }}"
+    project: "{{ item.project }}"
+    config:
+      limits.processes: "{{ item.config['limits.processes'] }}"
+  loop: >-
+    {{ incus_profiles | selectattr('project', 'in', incus_processes_first)
+       | selectattr('config', 'contains', 'limits.processes') | list }}
+  loop_control:
+    label: "{{ item.project }}/{{ item.name }}"
+
 - name: Converge the projects
   pinka_incus_object:
     kind: project

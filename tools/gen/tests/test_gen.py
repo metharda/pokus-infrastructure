@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ import yaml
 from pinka_lab.cli import build_parser
 from pinka_test_distros.harness import STAGES as TEST_STAGES
 
-from pinka_gen import bootstrap, cli, lab, pages, sources
+from pinka_gen import bootstrap, cli, contract, lab, pages, sources
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,6 +29,27 @@ def test_resolve_lock_refs() -> None:
     }
     with pytest.raises(KeyError):
         sources.resolve_lock_refs("@versions.lock:missing", lock)
+
+
+def test_infras_incus_profiles_are_reserved_by_their_name_lines(tmp_path: Path) -> None:
+    assert contract.profile_names(ROOT / "incus" / "profiles") == {
+        "target-container",
+        "target-vm",
+        "probe-client",
+        "build",
+        "build-offline",
+    }
+    assert contract.profile_names(ROOT / "incus" / "profiles") <= contract._collected(ROOT)["incus"]
+    (tmp_path / "a.yaml.j2").write_text("# name: not this\nname: a-profile\nproject: bench\n")
+    (tmp_path / "b.yaml.j2").write_text('name: default\nproject: "user-{{ uid }}"\n')
+    (tmp_path / "c.yaml").write_text("name: not-a-template\n")
+    assert contract.profile_names(tmp_path) == {"a-profile"}  # Incus's own default is not infra's
+    (tmp_path / "d.yaml.j2").write_text("description: no name\n")
+    with pytest.raises(ValueError, match=re.escape("d.yaml.j2: 0 name lines, not one")):
+        contract.profile_names(tmp_path)
+    (tmp_path / "d.yaml.j2").write_text("name: one\nname: two\n")
+    with pytest.raises(ValueError, match=re.escape("d.yaml.j2: 2 name lines, not one")):
+        contract.profile_names(tmp_path)
 
 
 def test_committed_files_are_current() -> None:

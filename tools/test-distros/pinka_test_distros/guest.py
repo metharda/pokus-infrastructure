@@ -17,6 +17,9 @@ tries the image store and the target sandbox:
 * ``sandbox`` launches two targets with the target profile, each on a run
   network the run-network helper creates, and reports what each reaches as
   root (``target_probe.py``); it removes everything it created again.
+* ``build-offline`` launches an instance in ``build`` with only the
+  build-offline profile and reports its devices and the interfaces it has;
+  it removes everything it created again.
 """
 
 from __future__ import annotations
@@ -836,6 +839,118 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
     }
 
 
+# The offline build check (``build-offline``): one instance in the build
+# project, launched with the build-offline profile alone (``--profile``
+# replaces the project's default profile), as a platform's derived image
+# build without a network would be. Its calls: the copy and the launch with
+# LONG_TIMEOUT, fewer than 10 others with CALL_TIMEOUT, within the
+# harness's limit (offline.STAGE_TIMEOUT).
+OFFLINE_PROJECT = "build"
+OFFLINE_PROFILE = "build-offline"
+OFFLINE_INSTANCE = "ptd-build-offline"
+# The interfaces of the instance's own network namespace, read inside it.
+OFFLINE_INTERFACES = ("ls", "-1", "/sys/class/net")
+
+
+def _expanded_devices(done: subprocess.CompletedProcess[str] | None) -> dict[str, str] | None:
+    """Each device Incus expanded for an instance, its type by name; None when not read."""
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        instance = json.loads(done.stdout)
+    except ValueError:
+        return None
+    devices = instance.get("expanded_devices") if isinstance(instance, dict) else None
+    if not isinstance(devices, dict):
+        return None
+    return {
+        str(name): str(device.get("type")) if isinstance(device, dict) else ""
+        for name, device in devices.items()
+    }
+
+
+def build_offline(
+    image: str, remote: str, *, run: Run = incus, slow: Run = slow_incus
+) -> dict[str, Any]:
+    """An instance in ``build`` with only the build-offline profile: its devices and interfaces.
+
+    The image (the pinned base of the golden images, by fingerprint) is
+    copied from ``remote`` unless the image store has it. The instance
+    launches in ``build`` with ``build-offline`` alone; the check reads the
+    devices Incus expanded for it and lists ``/sys/class/net`` inside it as
+    root. The instance and a copied image are removed again, also after a
+    failure.
+
+    Args:
+        image: The image's fingerprint.
+        remote: The image server it comes from.
+        run: Root's incus CLI (argv, None), for the short calls.
+        slow: Root's incus CLI for the copy and the launch.
+
+    Returns:
+        ``steps`` (name, exit code, the end of the output), ``devices``
+        (each expanded device's type by name, or None when not read),
+        ``interfaces`` (sorted, or None when not read) and ``left`` (what
+        the check created and could not remove).
+    """
+    steps: list[dict[str, Any]] = []
+
+    def step(
+        name: str, argv: Sequence[str], *, long: bool = False
+    ) -> subprocess.CompletedProcess[str] | None:
+        try:
+            done = (slow if long else run)(argv, None)
+        except (OSError, subprocess.SubprocessError) as exc:
+            steps.append({"name": name, "rc": -1, "output": str(exc)[-300:]})
+            return None
+        output = (done.stderr or done.stdout).strip()
+        steps.append({"name": name, "rc": done.returncode, "output": output[-300:]})
+        return done
+
+    listed = _root_list(run, LIST_IMAGES)
+    if listed is None:
+        # Unknown whether the store has it: never copy over it nor delete it.
+        steps.append({"name": "list the images", "rc": 1, "output": "no list"})
+    had_image = listed is None or image in {str(i.get("fingerprint")) for i in listed}
+    within = ("--project", OFFLINE_PROJECT)
+    attempted = False
+    devices: dict[str, str] | None = None
+    interfaces: list[str] | None = None
+    try:
+        if not had_image:
+            step("copy the base image", ["image", "copy", f"{remote}:{image}", "local:"], long=True)
+        attempted = True
+        launch = ["launch", image, OFFLINE_INSTANCE, *within, "--profile", OFFLINE_PROFILE]
+        launched = step(f"launch {OFFLINE_INSTANCE} with only {OFFLINE_PROFILE}", launch, long=True)
+        if launched is not None and launched.returncode == 0:
+            query = ["query", f"/1.0/instances/{OFFLINE_INSTANCE}?project={OFFLINE_PROJECT}"]
+            devices = _expanded_devices(step("read its expanded devices", query))
+            inside = ["exec", OFFLINE_INSTANCE, *within, "--", *OFFLINE_INTERFACES]
+            listing = step("list its interfaces", inside)
+            if listing is not None and listing.returncode == 0:
+                interfaces = sorted(listing.stdout.split())
+    finally:
+        present = _root_list(run, ["list", *within, "--format", "json"])
+        there = {str(i.get("name")) for i in present} if present is not None else {OFFLINE_INSTANCE}
+        if attempted and OFFLINE_INSTANCE in there:
+            step(f"delete {OFFLINE_INSTANCE}", ["delete", "--force", OFFLINE_INSTANCE, *within])
+        if not had_image:
+            step("delete the base image", ["image", "delete", image, "--project", "default"])
+    instances = _root_list(run, ["list", *within, "--format", "json"])
+    images = _root_list(run, LIST_IMAGES)
+    left = sorted(
+        {f"instance {i.get('name')}" for i in instances or [] if i.get("name") == OFFLINE_INSTANCE}
+        | (
+            {f"image {image[:12]}"}
+            if not had_image and image in {str(i.get("fingerprint")) for i in images or []}
+            else set()
+        )
+        | ({"the instances (no list)"} if instances is None else set())
+        | ({"the images (no list)"} if images is None else set())
+    )
+    return {"steps": steps, "devices": devices, "interfaces": interfaces, "left": left}
+
+
 def emit(value: Mapping[str, Any] | None, what: str) -> int:
     """Print the result line; 1 when nothing came."""
     if value is None:
@@ -867,9 +982,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     box.add_argument("--image", required=True, help="the base image's fingerprint")
     box.add_argument("--remote", required=True)
     box.add_argument("--internet", required=True, help="a host on the internet")
+    offline = sub.add_parser("build-offline")
+    offline.add_argument("--image", required=True, help="the base image's fingerprint")
+    offline.add_argument("--remote", required=True)
     args = parser.parse_args(argv)
     if args.command == "sandbox":
         return emit(sandbox(args.image, args.remote, args.internet), "sandbox report")
+    if args.command == "build-offline":
+        return emit(build_offline(args.image, args.remote), "offline build report")
     if args.command == "image-store":
         tried = image_store(args.projects.split(","), args.project, args.address, args.server_cert)
         return emit(tried, "image store report")

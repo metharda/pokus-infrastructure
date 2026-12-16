@@ -8,6 +8,7 @@ description: pinka probe client
 config:
   limits.cpu: "{{ incus_probe_client.cpu }}"
   limits.memory: "{{ incus_probe_client.memory }}"
+  limits.processes: "{{ incus_probe_client.processes }}"
   security.guestapi: "false"
   boot.autostart: "false"
 devices:

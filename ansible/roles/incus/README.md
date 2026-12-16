@@ -44,15 +44,21 @@ Incus for benchmark targets and personal sandboxes:
   everything that leaves a run bridge (to the host, to other run networks, to
   the outside) is rejected except Incus's DHCP and DNS.
 - **Projects:** `bench` (restricted; nesting, proxy devices and snapshots
-  allowed; VMs only with `vm_targets`; its memory from
-  `incus_concurrent_targets`, each target with a probe client), `build`
+  allowed; VMs only with `vm_targets`; its memory, disk and
+  `limits.processes` from `incus_concurrent_targets`, each target with a
+  probe client), `build`
   (restricted to `pinka-build0`), and `user-<uid>` per researcher with the
   restrictions incus-user would set, resource limits and no GPU. Pokus Infrastructure creates
   the personal projects in advance because incus-user sets no limits and
   points its profile at a pool named `default`.
 - **Profiles:** `target-container`, `target-vm` (with `vm_targets`),
-  `probe-client` in `bench`, `build` in `build`, and the `default` profile of
-  each personal project. Target profiles set `security.guestapi=false`.
+  `probe-client` in `bench`, `build` and `build-offline` in `build`, and the
+  `default` profile of each personal project. Target profiles set
+  `security.guestapi=false`. `target-container` and `probe-client` set
+  `limits.processes` (4096 and 1024 by default); `target-vm` carries
+  `target-container`'s, which a VM's kernel never sees, because Incus 6.8
+  counts VMs in `bench`'s `limits.processes`. `build-offline` is `build`
+  without a network device, for builds without a network.
 - **API and trust:** HTTPS on `127.0.0.1:8443`; one restricted client
   certificate per platform service whose profile has Incus access, generated
   on the host from the active platform's rendering (`controller` for
@@ -94,7 +100,14 @@ Incus for benchmark targets and personal sandboxes:
 A new installation is initialized once from `incus/preseed.yaml.j2`; every
 run then converges the same objects with the role's module
 `pinka_incus_object` (create or update through `incus query`; it never
-deletes). The rendered preseed is kept in `/etc/pinka/incus/preseed.yaml`.
+deletes), the projects before their profiles. A project that gets
+`limits.processes` for the first time (`bench` on a lab installed before it
+had one) gets its profiles' process limit first: Incus refuses the project's
+limit while a container there has none (on Incus 6.8 a VM too). The run
+still stops with Incus's error when a container in `bench` (on Incus 6.8 a VM
+too) has no process limit from those profiles or its own, or when the
+instances there add up to more than the new limit. The
+rendered preseed is kept in `/etc/pinka/incus/preseed.yaml`.
 
 ## Variables
 

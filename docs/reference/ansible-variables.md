@@ -1551,14 +1551,14 @@ Most VMs at once in the bench and build projects (with the vm_targets feature).
 
 ### `incus_concurrent_targets`
 
-Targets that run at once; they size the bench project's memory and the memory preflight requires.
+Targets that run at once; they size the bench project's memory, disk and processes and the memory preflight requires.
 
 - Type: `int`
 - Default: `2`
 
 ### `incus_bench_limits`
 
-Overrides of bench's project limits, merged key by key with incus_bench_limits_defaults; a limits.disk set to null or empty is refused.
+Overrides of bench's project limits, merged key by key with incus_bench_limits_defaults; a limits.disk set to null or empty is refused, and limits.processes must be a whole number from 1 to 4294967295.
 
 - Type: `dict`
 - Default: `{}`
@@ -1580,7 +1580,7 @@ Derived; never set it (in host_vars, group_vars or extra vars): incus_target_con
 
 ### `incus_bench_limits_defaults`
 
-Project limits of bench (memory and disk from the concurrent targets, CPUs from cpuset_targets or the host's CPUs).
+Project limits of bench (memory, disk and processes from the concurrent targets, CPUs from cpuset_targets or the host's CPUs).
 
 - Type: `dict`
 - Default:
@@ -1595,7 +1595,8 @@ Project limits of bench (memory and disk from the concurrent targets, CPUs from 
         \ | pinka_size_bytes)\n       + (incus_profiles_merged.target_vm.size_state | pinka_size_bytes)\n\
         \       if pinka_features.vm_targets | default(false)\n       else (incus_profiles_merged.target_container.root_size\
         \ | pinka_size_bytes))\n      + (incus_profiles_merged.probe_client.root_size | pinka_size_bytes))\
-        \ }}B"}
+        \ }}B", limits.processes: "{{ (incus_concurrent_targets | int)\n   * ((incus_profiles_merged.target_container.processes\
+        \ | int)\n      + (incus_profiles_merged.probe_client.processes | int)) }}"}
     ```
 
 ### `incus_build_limits`
@@ -1619,17 +1620,17 @@ Project limits of build (disk for two build instances with their state volumes).
 
 ### `incus_target_container`
 
-Overrides of the target-container profile's sizes, merged key by key with incus_target_container_defaults.
+Overrides of the target-container profile's sizes and process limit, merged key by key with incus_target_container_defaults; processes must be a whole number from 1 to 4194304.
 
 - Type: `dict`
 - Default: `{}`
 
 ### `incus_target_container_defaults`
 
-Default limits and root disk of the target-container profile.
+Default limits, root disk and process limit (limits.processes) of the target-container profile; the target-vm profile carries the same process limit (Incus 6.8 counts VMs in bench's limits.processes).
 
 - Type: `dict`
-- Default: `{cpu: '1', memory: 1GiB, root_size: 8GiB}`
+- Default: `{cpu: '1', memory: 1GiB, root_size: 8GiB, processes: 4096}`
 
 ### `incus_target_vm`
 
@@ -1647,28 +1648,28 @@ Default limits, root disk and state volume of the target-vm profile.
 
 ### `incus_probe_client`
 
-Overrides of the probe-client profile's sizes, merged key by key with incus_probe_client_defaults.
+Overrides of the probe-client profile's sizes and process limit, merged key by key with incus_probe_client_defaults; processes must be a whole number from 1 to 4194304.
 
 - Type: `dict`
 - Default: `{}`
 
 ### `incus_probe_client_defaults`
 
-Limits and root disk of the probe-client profile.
+Limits, root disk and process limit (limits.processes) of the probe-client profile.
 
 - Type: `dict`
-- Default: `{cpu: '1', memory: 512MiB, root_size: 4GiB}`
+- Default: `{cpu: '1', memory: 512MiB, root_size: 4GiB, processes: 1024}`
 
 ### `incus_build_instance`
 
-Overrides of the build profile's sizes, merged key by key with incus_build_instance_defaults.
+Overrides of the build and build-offline profiles' sizes, merged key by key with incus_build_instance_defaults.
 
 - Type: `dict`
 - Default: `{}`
 
 ### `incus_build_instance_defaults`
 
-Limits, root disk and state volume (for a VM build) of the build profile.
+Limits, root disk and state volume (for a VM build) of the build profile and of build-offline, the same profile without a network device.
 
 - Type: `dict`
 - Default: `{cpu: '2', memory: 2GiB, root_size: 16GiB, size_state: 500MiB}`

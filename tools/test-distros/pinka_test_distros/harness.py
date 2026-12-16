@@ -34,7 +34,7 @@ from typing import Any
 import yaml
 
 from pinka_platform import contract as contract_mod
-from pinka_test_distros import imagestore, isolation, preexisting, refplat, snapshot
+from pinka_test_distros import imagestore, isolation, offline, preexisting, refplat, snapshot
 from pinka_test_distros import sandbox as sandbox_mod
 from pinka_test_distros.incus import Incus, IncusError, Result
 from pinka_test_distros.targets import Target
@@ -876,10 +876,14 @@ class Test:
             raise StageError(shown + more)
 
     def images(self) -> None:
-        """A client restricted like a platform service creates in the image store, never changes it.
+        """The image store and the offline build profile, as a platform uses them.
 
-        For each set of projects a profile's certificate is restricted to, and
-        each of its projects (pinka_test_distros.imagestore).
+        A client restricted like a platform service creates in the image
+        store, never changes it: for each set of projects a profile's
+        certificate is restricted to, and each of its projects
+        (pinka_test_distros.imagestore). Then an instance launched in
+        ``build`` with only the build-offline profile starts with nothing but
+        ``lo`` (pinka_test_distros.offline).
         """
         problems: list[str] = []
         reports: list[dict[str, Any]] = []
@@ -889,11 +893,35 @@ class Test:
         finally:
             text = json.dumps(reports, indent=2, sort_keys=True)
             (self.dir / "images.json").write_text(text + "\n", encoding="utf-8")
+        try:
+            problems += self._build_offline()
+        except StageError as exc:
+            problems.append(f"build-offline: {exc}")
         if problems:
             shown = "; ".join(problems[:SHOWN_PROBLEMS])
             extra = len(problems) - SHOWN_PROBLEMS
             more = f" and {extra} more" if extra > 0 else ""
             raise StageError(shown + more)
+
+    def _build_offline(self) -> list[str]:
+        """The guest helper's offline build check; its report goes to ``build-offline.json``."""
+        report: dict[str, Any] = {}
+        try:
+            try:
+                remote, image = sandbox_mod.base_image(self.settings.arch)
+            except sandbox_mod.SandboxError as exc:
+                raise StageError(str(exc)) from exc
+            argv = refplat.guest("build-offline", "--image", image, "--remote", remote)
+            report = self._answer(
+                "images", argv, "the offline build check", timeout=offline.STAGE_TIMEOUT
+            )
+        except StageError as exc:
+            report = {"error": str(exc)}
+            raise
+        finally:
+            text = json.dumps(report, indent=2, sort_keys=True)
+            (self.dir / "build-offline.json").write_text(text + "\n", encoding="utf-8")
+        return [f"build-offline: {problem}" for problem in offline.compare(report)]
 
     def _image_store(
         self, projects: list[str], project: str, reports: list[dict[str, Any]]

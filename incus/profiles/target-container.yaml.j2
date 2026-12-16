@@ -9,6 +9,9 @@ description: pinka benchmark target container
 config:
   limits.cpu: "{{ incus_target_container.cpu }}"
   limits.memory: "{{ incus_target_container.memory }}"
+  # The cgroup's pids.max (threads count): the bench project's limits.processes
+  # is the sum over the concurrent targets and their probe clients.
+  limits.processes: "{{ incus_target_container.processes }}"
   security.nesting: "false"
   # No /dev/incus inside targets (contracts.md#incus).
   security.guestapi: "false"

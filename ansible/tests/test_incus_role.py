@@ -405,8 +405,11 @@ def test_projects(desired: dict[str, Any]) -> None:
     assert bench["limits.memory"] == f"{2 * (2048 + 512)}MiB"
     # Their root disks with each VM target's 500 MiB state volume.
     assert bench["limits.disk"] == f"{2 * (16384 + 500 + 4096) * 2**20}B"  # exact bytes
+    # Their process limits: a target container's 4096 and a probe client's 1024.
+    assert bench["limits.processes"] == str(2 * (4096 + 1024))
     assert bench["restricted.snapshots"] == "block"
     build = by_name(projects, "build")["config"]
+    assert "limits.processes" not in build
     assert build["restricted.networks.access"] == "pinka-build0"
     # Two build instances, each with a VM's 500 MiB state volume.
     assert build["limits.disk"] == f"{2 * (16384 + 500) * 2**20}B"
@@ -476,6 +479,7 @@ def test_profiles(desired: dict[str, Any]) -> None:
         ("bench", "target-container"),
         ("bench", "probe-client"),
         ("build", "build"),
+        ("build", "build-offline"),
         ("bench", "target-vm"),
         ("user-1001", "default"),
         ("user-1002", "default"),
@@ -487,10 +491,167 @@ def test_profiles(desired: dict[str, Any]) -> None:
             assert profile["config"]["security.guestapi"] == "false"  # contracts.md#incus
             assert "eth0" not in profile["devices"]  # the platform adds the run network NIC
     assert by_name(profiles, "build")["devices"]["eth0"]["network"] == "pinka-build0"
+    # Every profile in bench has a process limit (Incus refuses a container
+    # there without one, and 6.8 a VM too); the VM's is a container's.
+    processes = {p["name"]: p["config"].get("limits.processes") for p in profiles}
+    assert processes["target-container"] == "4096"
+    assert processes["probe-client"] == "1024"
+    assert processes["target-vm"] == processes["target-container"]
+    assert processes["build"] is None and processes["build-offline"] is None
     vm_root = by_name(profiles, "target-vm")["devices"]["root"]
     assert (vm_root["size"], vm_root["size.state"]) == ("16GiB", "500MiB")
     assert by_name(profiles, "default", "user-1001")["devices"]["root"]["size"] == "4GiB"
     assert by_name(profiles, "default", "user-1002")["devices"]["eth0"]["network"] == "incusbr-1002"
+
+
+def test_build_offline_is_build_without_a_network_device(desired: dict[str, Any]) -> None:
+    # The build profile's limits, root disk and state volume, and no network
+    # device at all: not an eth0 whose type is none.
+    build = by_name(desired["incus_profiles"], "build", "build")
+    offline = by_name(desired["incus_profiles"], "build-offline", "build")
+    assert offline["config"] == build["config"]
+    assert offline["devices"] == {"root": build["devices"]["root"]}
+    root = offline["devices"]["root"]
+    assert (root["size"], root["size.state"]) == ("16GiB", "500MiB")
+    assert offline["description"] != build["description"]
+    facts = run_set_facts(
+        ROLES / "incus" / "tasks" / "desired.yml",
+        incus_vars(
+            vm_targets=False,
+            researchers=[],
+            incus_build_instance={"cpu": "4", "root_size": "20GiB"},
+        ),
+    )
+    offline = by_name(facts["incus_profiles"], "build-offline", "build")
+    assert offline["config"]["limits.cpu"] == "4"
+    assert offline["devices"]["root"]["size"] == "20GiB"
+
+
+def test_infras_profiles_are_reserved_incus_names(desired: dict[str, Any]) -> None:
+    reserved = load_yaml(INFRA / "contract" / "reserved-names.yml")["namespaces"]["incus"]
+    ours = {p["name"] for p in desired["incus_profiles"] if p["project"] in ("bench", "build")}
+    assert ours == {"target-container", "target-vm", "probe-client", "build", "build-offline"}
+    assert ours <= set(reserved["names"])
+    # Incus's own profile name in every project is not infra's.
+    assert "default" not in reserved["names"]
+    assert "profiles" in reserved["description"]
+
+
+@pytest.mark.parametrize(
+    ("variables", "processes"),
+    [
+        ({}, 2 * (4096 + 1024)),
+        ({"incus_concurrent_targets": 5}, 5 * (4096 + 1024)),
+        ({"incus_target_container": {"processes": 2048}}, 2 * (2048 + 1024)),
+        ({"incus_probe_client": {"processes": "512"}}, 2 * (4096 + 512)),
+        ({"incus_bench_limits": {"limits.processes": "30000"}}, 30000),
+    ],
+)
+@pytest.mark.parametrize("vm_targets", [True, False])
+def test_bench_processes_are_the_profiles_over_the_concurrent_targets(
+    variables: dict[str, Any], processes: int, vm_targets: bool
+) -> None:
+    facts = run_set_facts(
+        ROLES / "incus" / "tasks" / "desired.yml",
+        incus_vars(vm_targets=vm_targets, researchers=[], **variables),
+    )
+    bench = by_name(facts["incus_projects"], "bench")["config"]
+    assert bench["limits.processes"] == str(processes)
+    profiles = {p["name"]: p["config"] for p in facts["incus_profiles"]}
+    container = profiles["target-container"]["limits.processes"]
+    assert container == str((variables.get("incus_target_container") or {}).get("processes", 4096))
+    if vm_targets:
+        assert profiles["target-vm"]["limits.processes"] == container
+
+
+PROCESS_REFUSAL = "Refuse a process limit that is not a whole number from 1 to its bound"
+
+
+@pytest.mark.parametrize(
+    ("value", "most", "refused"),
+    [
+        (4096, 4194304, False),
+        ("4096", 4194304, False),
+        (1, 4194304, False),
+        (4194304, 4194304, False),  # the kernel's largest pids.max (PID_MAX_LIMIT)
+        (4194305, 4194304, True),
+        (4294967295, 4294967295, False),  # the largest project limit Incus takes
+        ("4294967296", 4294967295, True),
+        (None, 4194304, True),
+        ("", 4194304, True),
+        ("  ", 4194304, True),
+        (" 4096 ", 4194304, True),  # Incus refuses spaces (strconv.ParseInt)
+        ("4096\n", 4194304, True),
+        (0, 4194304, True),
+        ("0", 4194304, True),
+        ("-1", 4194304, True),  # Incus would read it as no limit
+        (-1, 4194304, True),
+        ("+5", 4194304, True),
+        ("0100", 4194304, True),
+        ("4096.5", 4194304, True),
+        (4096.0, 4194304, True),
+        ("4k", 4194304, True),
+        ("max", 4194304, True),
+        (True, 4194304, True),
+    ],
+)
+def test_a_process_limit_that_is_not_a_whole_number_from_1_to_its_bound_is_refused(
+    value: object, most: int, refused: bool
+) -> None:
+    tasks = yaml.safe_load((ROLES / "incus" / "tasks" / "budget.yml").read_text())
+    refuse = next(t for t in tasks if t["name"] == PROCESS_REFUSAL)
+    that = refuse["ansible.builtin.assert"]["that"]
+    scope = {"item": {"name": "incus_target_container processes", "value": value, "most": most}}
+    assert (not all(evaluate(f"({c})", scope) for c in that)) is refused
+
+
+def test_an_infinite_process_limit_stops_the_run() -> None:
+    # YAML's .inf has no whole number: the check fails with a templating error
+    # instead of its message, and the run stops all the same (for a profile's
+    # processes the bench sum's int filter already stops it before the check).
+    from ansible.errors import AnsibleTemplateError  # noqa: PLC0415 - heavy import
+
+    tasks = yaml.safe_load((ROLES / "incus" / "tasks" / "budget.yml").read_text())
+    refuse = next(t for t in tasks if t["name"] == PROCESS_REFUSAL)
+    that = refuse["ansible.builtin.assert"]["that"]
+    item = {"name": "incus_target_container processes", "value": float("inf"), "most": 4194304}
+    scope = {"item": item}
+    with pytest.raises(AnsibleTemplateError, match="cannot convert float infinity to integer"):
+        all(evaluate(f"({c})", scope) for c in that)
+
+
+def test_a_refused_process_limit_names_the_variable_its_value_and_bound() -> None:
+    tasks = yaml.safe_load((ROLES / "incus" / "tasks" / "budget.yml").read_text())
+    refuse = next(t for t in tasks if t["name"] == PROCESS_REFUSAL)
+    item = {"name": "incus_probe_client processes", "value": "-1", "most": 4194304}
+    message = template_value(refuse["ansible.builtin.assert"]["fail_msg"], {"item": item})
+    assert message.startswith(
+        'incus_probe_client processes is "-1", not a whole number from 1 to 4194304: '
+    )
+
+
+def test_every_process_limit_is_checked_with_its_bound() -> None:
+    tasks = yaml.safe_load((ROLES / "incus" / "tasks" / "budget.yml").read_text())
+    refuse = next(t for t in tasks if t["name"] == PROCESS_REFUSAL)
+    variables = incus_vars(
+        researchers=[],
+        incus_target_container={"processes": "2048"},
+        incus_bench_limits={"limits.processes": 30000},
+    )
+    facts = run_set_facts(ROLES / "incus" / "tasks" / "budget.yml", variables)
+    items = template_value(refuse["loop"], facts)
+    assert [(i["name"], i["value"], i["most"]) for i in items] == [
+        ("incus_target_container processes", "2048", 4194304),
+        ("incus_probe_client processes", 1024, 4194304),
+        ("incus_bench_limits limits.processes", 30000, 4294967295),
+    ]
+    that = refuse["ansible.builtin.assert"]["that"]
+    assert all(all(evaluate(f"({c})", {"item": i}) for c in that) for i in items)
+    # the default sum passes too
+    facts = run_set_facts(ROLES / "incus" / "tasks" / "budget.yml", incus_vars(researchers=[]))
+    items = template_value(refuse["loop"], facts)
+    assert str(items[2]["value"]) == str(2 * (4096 + 1024))
+    assert all(all(evaluate(f"({c})", {"item": i}) for c in that) for i in items)
 
 
 def test_no_vms_without_vm_targets() -> None:
@@ -688,12 +849,13 @@ def test_docker_facts_come_from_docker_info(
     assert evaluate(inner(facts["pinka_docker_data_root"]), scope) == root
 
 
-OVERRIDES = {
+OVERRIDES: dict[str, dict[str, Any]] = {
     "defaults": {},
     # another key only: the sizes keep their defaults (merged key by key)
     "another key": {
         "incus_target_vm": {"memory": "4GiB"},
         "incus_target_container": {"cpu": "2"},
+        "incus_probe_client": {"processes": 2048},
         "incus_user_limits": {"limits.cpu": "8"},
     },
     "sizes": {
@@ -846,6 +1008,74 @@ def holds(entry: dict[str, Any], scope: dict[str, Any]) -> bool:
     return all(evaluate(f"({c})", scope) for c in conditions)
 
 
+def current_projects(*names: str, processes: tuple[str, ...] = ()) -> str:
+    """What ``incus query /1.0/projects?recursion=1`` prints for these projects."""
+    return json.dumps(
+        [
+            {
+                "name": n,
+                "config": {"limits.disk": "1GiB"}
+                | ({"limits.processes": "1"} if n in processes else {}),
+            }
+            for n in names
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("now", "first"),
+    [
+        # a lab installed before bench had limits.processes: its profiles first
+        (current_projects("default", "bench", "build", "user-1001"), ["bench"]),
+        # bench has it already: the usual order (a raised limit reaches the project first)
+        (current_projects("default", "bench", "build", "user-1001", processes=("bench",)), []),
+        # bench does not exist yet: nothing to converge first
+        (current_projects("default"), []),
+    ],
+)
+def test_profiles_converge_first_where_a_project_gets_limits_processes(
+    desired: dict[str, Any], now: str, first: list[str]
+) -> None:
+    names = [
+        t["name"] for t in yaml.safe_load((ROLES / "incus" / "tasks" / "objects.yml").read_text())
+    ]
+    order = [
+        "Read the projects that exist",
+        "Find the projects that get limits.processes for the first time",
+        "Give the profiles of those projects their process limit first",
+        "Converge the projects",
+        "Converge the profiles",
+    ]
+    assert [n for n in names if n in order] == order
+    read = objects_task("Read the projects that exist")
+    assert read["ansible.builtin.command"]["argv"] == [
+        "incus",
+        "query",
+        "/1.0/projects?recursion=1",
+    ]
+    assert read["check_mode"] is False
+    assert "failed_when" not in read
+    find = objects_task("Find the projects that get limits.processes for the first time")
+    scope = {**desired, "incus_projects_now": {"stdout": now}}
+    found = template_value(find["ansible.builtin.set_fact"]["incus_processes_first"], scope)
+    assert found == first
+    # Only the process limit goes first (no description, no devices: the
+    # module leaves what it is not given), so a profile change Incus checks
+    # against the project's current limits still follows the project.
+    early = objects_task("Give the profiles of those projects their process limit first")
+    module = early["pinka_incus_object"]
+    assert set(module) == {"kind", "name", "project", "config"}
+    assert module["config"] == {"limits.processes": "{{ item.config['limits.processes'] }}"}
+    profiles = template_value(early["loop"], {**desired, "incus_processes_first": found})
+    assert [(p["project"], p["name"]) for p in profiles] == [
+        (p["project"], p["name"])
+        for p in desired["incus_profiles"]
+        if p["project"] in first and "limits.processes" in p["config"]
+    ]
+    if first:
+        assert {p["name"] for p in profiles} == {"target-container", "probe-client", "target-vm"}
+
+
 def nocow_scope(file_exists: bool, dir_exists: bool, fs: str, attrs: str) -> dict[str, Any]:
     block = objects_task(NOCOW_BLOCK)
     scope: dict[str, Any] = {
@@ -932,7 +1162,7 @@ def test_an_explicit_size_below_the_pools_is_refused(
     assert create["pinka_incus_object"]["update"] is False
 
 
-LIMIT_KEYS = ("limits.memory", "limits.cpu", "limits.instances", "limits.disk")
+LIMIT_KEYS = ("limits.memory", "limits.cpu", "limits.instances", "limits.disk", "limits.processes")
 
 
 @pytest.mark.parametrize("vm_targets", [True, False])
@@ -980,6 +1210,8 @@ def test_every_argument_templates_before_the_merge(vm_targets: bool, case: str) 
         sizes = facts[f"incus_{profile}"]
         assert rendered_profile["config"]["limits.memory"] == sizes["memory"], profile
         assert rendered_profile["devices"]["root"]["size"] == sizes["root_size"], profile
+        if profile in ("target_container", "probe_client"):
+            assert rendered_profile["config"]["limits.processes"] == str(sizes["processes"])
     if vm_targets:
         root = rendered_profiles["target_vm"]["devices"]["root"]
         assert root["size.state"] == facts["incus_target_vm"]["size_state"]
@@ -987,3 +1219,4 @@ def test_every_argument_templates_before_the_merge(vm_targets: bool, case: str) 
         # a target's memory plus the probe client's, for each concurrent target
         target = 4096 if vm_targets else 1024
         assert projects["bench"]["limits.memory"] == f"{2 * (target + 512)}MiB"
+        assert projects["bench"]["limits.processes"] == str(2 * (4096 + 2048))

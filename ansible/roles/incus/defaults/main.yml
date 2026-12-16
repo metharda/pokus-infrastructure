@@ -51,21 +51,28 @@ incus_run_acl_egress: >-
 # Most VMs at once in a project, when the vm_targets feature is on.
 incus_max_virtual_machines: 4
 
-# Targets that run at once: they size the bench
-# project's memory and the memory preflight requires.
+# Targets that run at once: they size the bench project's memory, disk and
+# processes and the memory preflight requires.
 incus_concurrent_targets: 2
 # The limits and sizes mappings below each come with a *_defaults mapping:
 # host_vars set only the keys they change (for example incus_user_limits:
 # {limits.cpu: "8"}), and budget.yml merges them key by key with the
 # defaults before anything renders. Preflight's pool sum takes the same
 # merged values from the plan bootstrap writes. A limits.disk set to null or
-# empty is refused.
+# empty is refused, and so is a process limit that is not a whole number
+# from 1 to its bound (budget.yml).
 #
 # Limits of the bench project (the sum over all its instances). Its memory is
 # the concurrent targets, each with a probe client, at the target-vm profile's
 # memory with vm_targets and the target-container profile's without (the
 # operator's choice, not a share of the host). Its CPUs are those of
-# cpuset_targets when set (the platform pins targets inside it).
+# cpuset_targets when set (the platform pins targets inside it). Its
+# processes are the concurrent targets' and their probe clients' process
+# limits: Incus then refuses a container in bench without one, and any
+# instance whose own would take the project past the sum (it still takes a
+# negative value, -1 as no limit, and counts it as it is in the sum; the
+# contract forbids a platform to set 0 or below on an instance or a
+# profile).
 incus_bench_limits: {}
 # The profiles merged key by key over their defaults: budget.yml sets the
 # profiles from it, and the limits below read it, so they evaluate the same
@@ -95,6 +102,12 @@ incus_bench_limits_defaults:
            if pinka_features.vm_targets | default(false)
            else (incus_profiles_merged.target_container.root_size | pinka_size_bytes))
           + (incus_profiles_merged.probe_client.root_size | pinka_size_bytes)) }}B
+  # The concurrent targets' and their probe clients' process limits (Incus's
+  # limits.processes, the cgroup's pids.max, which counts threads).
+  limits.processes: >-
+    {{ (incus_concurrent_targets | int)
+       * ((incus_profiles_merged.target_container.processes | int)
+          + (incus_profiles_merged.probe_client.processes | int)) }}
 # Limits of the build project: two build instances' root disks with their
 # state volumes (a build instance may be a VM), infra's build instance and one
 # build of the platform's at a time (the Incus pool holds it).
@@ -104,15 +117,18 @@ incus_build_limits_defaults:
     {{ 2 * ((incus_profiles_merged.build_instance.root_size | pinka_size_bytes)
             + (incus_profiles_merged.build_instance.size_state | pinka_size_bytes)) }}B
 # Defaults of the instance profiles; the platform sets per-blueprint values.
+# processes is the profile's limits.processes: a target's root cannot use up
+# the host's process IDs and disturb concurrent runs or the lab's services.
 incus_target_container: {}
-incus_target_container_defaults: {cpu: "1", memory: 1GiB, root_size: 8GiB}
+incus_target_container_defaults: {cpu: "1", memory: 1GiB, root_size: 8GiB, processes: 4096}
 # A VM target's state volume (size.state, Incus's default) counts in bench's
 # limits.disk and the pool's size.
 incus_target_vm: {}
 incus_target_vm_defaults: {cpu: "2", memory: 2GiB, root_size: 16GiB, size_state: 500MiB}
 incus_probe_client: {}
-incus_probe_client_defaults: {cpu: "1", memory: 512MiB, root_size: 4GiB}
+incus_probe_client_defaults: {cpu: "1", memory: 512MiB, root_size: 4GiB, processes: 1024}
 # A build instance may be a VM: its state volume counts in build's limits.disk.
+# The build and build-offline profiles both take these values.
 incus_build_instance: {}
 incus_build_instance_defaults: {cpu: "2", memory: 2GiB, root_size: 16GiB, size_state: 500MiB}
 

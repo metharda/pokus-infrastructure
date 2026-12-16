@@ -188,13 +188,38 @@ DESCRIPTIONS = {
     "accounts_groups": "Accounts and groups; also every account or group already on the host.",
     "units": "systemd units, targets and slices (names without .service).",
     "containers": "Container names.",
-    "incus": "Incus networks, network ACLs, interfaces, projects and storage pools.",
+    "incus": "Incus networks, network ACLs, interfaces, projects, profiles and storage pools.",
     "postgresql_roles": "PostgreSQL roles.",
     "postgresql_databases": "PostgreSQL databases.",
     "commands": "Commands; also every command already on the PATH.",
     "platform_names": "Platform names.",
 }
 _UNIT_RE = re.compile(r"^(pinka-[a-z0-9@-]+?)\.(service|timer|socket|target|slice)\.j2\Z")
+# A profile template's name line; a personal project's default profile is
+# Incus's own name in every project, not infra's.
+_PROFILE_RE = re.compile(r"^name: ([a-z0-9-]+)$", re.MULTILINE)
+INCUS_OWN_PROFILES = {"default"}
+
+
+def profile_names(directory: Path) -> set[str]:
+    """The names of infra's Incus profiles, one per template's ``name:`` line.
+
+    Args:
+        directory: ``incus/profiles``.
+
+    Returns:
+        Every profile name but Incus's own ``default``.
+
+    Raises:
+        ValueError: When a template has no name line or more than one.
+    """
+    found: set[str] = set()
+    for template in sorted(directory.glob("*.yaml.j2")):
+        names = _PROFILE_RE.findall(template.read_text(encoding="utf-8"))
+        if len(names) != 1:
+            raise ValueError(f"{template}: {len(names)} name lines, not one")
+        found |= set(names) - INCUS_OWN_PROFILES
+    return found
 
 
 def _collected(root: Path) -> dict[str, set[str]]:
@@ -227,6 +252,7 @@ def _collected(root: Path) -> dict[str, set[str]]:
         RUN_ACL,
         group_vars["pinka_vm_otlp"]["interface"],
     }
+    found["incus"] |= profile_names(root / "incus/profiles")
     postgres = load_yaml(root / "ansible/roles/postgres/defaults/main.yml")
     found["postgresql_roles"].add(postgres["postgres_monitor_role"])
     return found

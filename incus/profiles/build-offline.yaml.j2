@@ -1,0 +1,20 @@
+# Managed by pinka (incus/profiles/build-offline.yaml.j2). Local changes will be overwritten.
+#
+# Image builds without a network: the build profile's limits, root disk and
+# state volume, and no network device at all (not a NIC whose type is none),
+# so an instance launched with only this profile has nothing but lo.
+name: build-offline
+project: build
+description: pinka image build without a network
+config:
+  limits.cpu: "{{ incus_build_instance.cpu }}"
+  limits.memory: "{{ incus_build_instance.memory }}"
+  security.nesting: "true"
+  boot.autostart: "false"
+devices:
+  root:
+    type: disk
+    path: /
+    pool: "{{ incus_pool_name }}"
+    size: "{{ incus_build_instance.root_size }}"
+    size.state: "{{ incus_build_instance.size_state }}"

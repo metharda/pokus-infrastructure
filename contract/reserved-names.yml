@@ -85,14 +85,18 @@ namespaces:
     patterns:
       - pinka-job-*
   incus:
-    description: Incus networks, network ACLs, interfaces, projects and storage pools.
+    description: Incus networks, network ACLs, interfaces, projects, profiles and storage pools.
     names:
       - bench
       - build
+      - build-offline
       - pinka-build0
       - pinka-otlp0
       - pinka-run-default
       - pinka-targets
+      - probe-client
+      - target-container
+      - target-vm
     patterns:
       - r-*
   postgresql_roles:

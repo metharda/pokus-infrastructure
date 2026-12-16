@@ -39,6 +39,39 @@
   loop_control:
     label: "{{ item.key }}"
 
+# Incus takes limits.processes as a whole number, written as such (it
+# refuses a value with spaces). The role's bounds are stricter than Incus's:
+# 0 would leave a container no process at all, and Incus would accept a
+# negative value (-1 as no limit), so the role takes 1 and up; the kernel
+# refuses a container's pids.max above 4194304 (PID_MAX_LIMIT), and Incus a
+# project's limits.processes above 4294967295. A value written otherwise
+# than as its own whole number (spaces, a sign, leading zeros, a fraction, a
+# unit) is refused before Incus sees it.
+- name: Refuse a process limit that is not a whole number from 1 to its bound
+  ansible.builtin.assert:
+    that:
+      - (item.value | string) == (item.value | int | string)
+      - (item.value | int) >= 1
+      - (item.value | int) <= item.most
+    fail_msg: >-
+      {{ item.name }} is {{ item.value | string | to_json }}, not a whole number from 1 to
+      {{ item.most }}: Incus takes limits.processes as one, and the bench project's
+      limits.processes is the sum of the target-container and probe-client profiles' over
+      the concurrent targets.
+    quiet: true
+  loop:
+    - name: incus_target_container processes
+      value: "{{ incus_target_container.processes | default(none) }}"
+      most: 4194304
+    - name: incus_probe_client processes
+      value: "{{ incus_probe_client.processes | default(none) }}"
+      most: 4194304
+    - name: incus_bench_limits limits.processes
+      value: "{{ incus_bench_limits['limits.processes'] | default(none) }}"
+      most: 4294967295
+  loop_control:
+    label: "{{ item.name }}"
+
 # incus_pool_volume_size: auto takes the volume.size preflight computed for
 # this host (requirements.pool of the host profile bootstrap passes).
 - name: Decide the pool's image volume size

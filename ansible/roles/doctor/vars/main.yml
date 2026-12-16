@@ -95,7 +95,7 @@ doctor_incus:
   projects: [bench, build]
   profiles: >-
     {{ [{'name': 'target-container', 'project': 'bench'}, {'name': 'probe-client', 'project': 'bench'},
-        {'name': 'build', 'project': 'build'}]
+        {'name': 'build', 'project': 'build'}, {'name': 'build-offline', 'project': 'build'}]
        + ([{'name': 'target-vm', 'project': 'bench'}] if pinka_features.vm_targets | default(false) else []) }}
   cert_dir: "{{ incus_cert_dir }}"
   certificates: "{{ incus_service_certificates + [incus_metrics_certificate] }}"

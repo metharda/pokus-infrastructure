@@ -119,7 +119,7 @@
 - name: Render the shared profiles
   ansible.builtin.set_fact:
     incus_profiles: "{{ incus_profiles + [lookup('ansible.builtin.template', pinka_dir ~ '/incus/profiles/' ~ item ~ '.yaml.j2') | from_yaml] }}"
-  loop: "{{ ['target-container', 'probe-client', 'build'] + (['target-vm'] if pinka_features.vm_targets else []) }}"
+  loop: "{{ ['target-container', 'probe-client', 'build', 'build-offline'] + (['target-vm'] if pinka_features.vm_targets else []) }}"
 
 - name: Render the default profiles of the personal projects
   ansible.builtin.set_fact:
