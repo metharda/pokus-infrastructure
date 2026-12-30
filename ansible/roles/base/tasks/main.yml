@@ -50,6 +50,15 @@
   community.general.timezone:
     name: UTC
 
+# Only some distributions' systemd package brings it.
+- name: Create journald's drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Configure journald (persistent, size-limited)
   ansible.builtin.template:
     src: journald.conf.j2

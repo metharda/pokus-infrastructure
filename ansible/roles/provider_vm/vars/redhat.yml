@@ -3,7 +3,7 @@
 # TODO(verify): package and service names (Fedora and EL mirrors are not
 # reachable from the build environment).
 provider_vm_guest_agents:
-  kvm: {packages: [qemu-guest-agent], service: qemu-guest-agent}
-  qemu: {packages: [qemu-guest-agent], service: qemu-guest-agent}
+  kvm: {packages: [qemu-guest-agent], service: qemu-guest-agent, device: /dev/virtio-ports/org.qemu.guest_agent.0}
+  qemu: {packages: [qemu-guest-agent], service: qemu-guest-agent, device: /dev/virtio-ports/org.qemu.guest_agent.0}
   vmware: {packages: [open-vm-tools], service: vmtoolsd}
-  microsoft: {packages: [hyperv-daemons], service: hypervkvpd}
+  microsoft: {packages: [hyperv-daemons], service: hypervkvpd, device: /dev/vmbus/hv_kvp}

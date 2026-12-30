@@ -40,6 +40,7 @@
     privatekey_path: "{{ incus_cert_dir }}/{{ item.short }}/client.key"
     common_name: "{{ item.name }}"
   register: incus_csrs
+  changed_when: false  # made anew in memory by every run; the host does not change
   loop: "{{ incus_service_certificates + [incus_metrics_certificate] }}"
   loop_control:
     label: "{{ item.short }}"

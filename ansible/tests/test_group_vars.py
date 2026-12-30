@@ -69,6 +69,7 @@ def test_the_lab_and_system_layouts_have_their_owners_groups_modes_and_acls() ->
     system = {e["path"]: (e["owner"], e["group"], e["mode"]) for e in DATA["pinka_system_layout"]}
     assert system["/etc/pinka"] == ("root", "root", "0755")
     assert system["/etc/pinka/secrets"] == ("root", "root", "0711")
+    assert system["/usr/local/libexec/pinka"] == ("root", "root", "0755")
     # Deployment: root-only mirrors, staging and records.
     assert system["/etc/pinka/platform"] == ("root", "root", "0755")
     for root_only in ("/var/lib/pinka/git", "/var/lib/pinka/staging", "/var/lib/pinka/platforms"):

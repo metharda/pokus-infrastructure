@@ -814,6 +814,10 @@ def test_secrets_and_directories() -> None:
     }
     assert dirs[layout.QA_ATTESTATIONS_DIR]["group"] == "allprof-ctl"
     assert dirs[layout.POSTGRES_PASSWORD_DIR]["mode"] == "0711"
+    # The role creates these directories before it writes the files.
+    files = [f["path"] for f in [*document["config_files"], *document["secrets"]]]
+    assert files and {str(Path(f).parent) for f in files} <= set(dirs)
+    assert layout.QA_TRUSTED_KEYS_DIR in dirs
 
 
 def test_stale_units_of_the_same_platform() -> None:

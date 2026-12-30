@@ -126,6 +126,7 @@ accounts and groups that own them are listed in
 | `/var/lib/pinka/git/` | root:root | 0700 | — | root-only Git mirrors of the platform and content sources |
 | `/var/lib/pinka/staging/` | root:root | 0700 | — | root-only run directories of deployments |
 | `/var/lib/pinka/platforms/` | root:root | 0700 | — | deployment and retirement records per platform |
+| `/usr/local/libexec/pinka/` | root:root | 0755 | — | programs the lab's units and tools run |
 | `/var/cache/pinka/` | root:root | 0755 | — | caches |
 | `/var/cache/pinka/uv/` | pinka-build:pinka-build | 0700 | — | uv cache of the platform builds |
 | `/srv/pinka/` | root:pinka | 2775 | — | research space root |

@@ -15,8 +15,10 @@ import re
 from typing import Any
 
 import pytest
+from test_destinations import Destinations
 
 from ansible_testlib import (
+    FAMILIES,
     GROUP_VARS,
     INFRA,
     ROLES,
@@ -867,3 +869,40 @@ def test_exactly_the_containers_the_contract_names_reach_the_socket_directories(
         "/run/pinka/postgres": {"core/postgres", "core/postgres_exporter"},
         "/run/pinka/postgres-reader": {"core/postgres", "observability/grafana"},
     }
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_mount_points_inside_read_only_mounts_exist(family: str) -> None:
+    """Docker makes a missing mount point only where the mount above it is writable.
+
+    A mount below a read-only one of a directory that a role makes therefore needs
+    its mount point there too, under no condition the directory does not have.
+    """
+    found = Destinations(family)
+    layout = LAYOUTS[0]
+    nested = []
+    for project in PROJECTS:
+        for name, service in load_yaml(INFRA / "compose" / project / "compose.yml")[
+            "services"
+        ].items():
+            read_only = [v for v in service.get("volumes", []) if is_read_only(v)]
+            for kind, source, above in mounts({"volumes": read_only}):
+                for _, _, target in mounts(service):
+                    if kind != "bind" or target == above or not within(target, above):
+                        continue
+                    for directory in host_path(source, project, layout):
+                        if directory not in found.named:
+                            continue
+                        point = directory + target[len(above) :]
+                        nested.append((f"{project}/{name}", target))
+                        for when in found.made[directory]:
+                            assert any(made <= when for made in found.made.get(point, [])), (
+                                f"{project}/{name}: nothing creates {point}"
+                            )
+    assert nested == [("observability/prometheus", "/etc/prometheus/incus")]
+
+
+def is_read_only(volume: Any) -> bool:
+    if isinstance(volume, str):
+        return "ro" in volume.rpartition(":")[2].split(",")
+    return bool(volume.get("read_only"))

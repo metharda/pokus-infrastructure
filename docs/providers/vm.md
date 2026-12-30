@@ -26,6 +26,13 @@ hypervisor can shut the VM down cleanly and report its state:
 | VMware | `open-vm-tools` | `open-vm-tools` |
 | Microsoft Hyper-V | `linux-cloud-tools-virtual` (Ubuntu), `hyperv-daemons` (Debian) | `hyperv-daemons` |
 
+On KVM and QEMU the agent needs the channel `org.qemu.guest_agent.0`, which
+the hypervisor gives the VM only when it is configured (libvirt: a `<channel>`
+of type `unix` with that target name). On Hyper-V it needs the integration
+service *Data Exchange*. Without it the agent is installed but does not run, and
+nothing else of the lab depends on it. Once the VM has it, the agent starts by
+itself, at the latest at the next boot.
+
 The package names for the SUSE and Arch families, and for the Red Hat family,
 are still being verified; the role lists them in
 `ansible/roles/provider_vm/vars/<family>.yml`.

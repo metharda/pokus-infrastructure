@@ -295,6 +295,16 @@ def test_ignore_errors_is_justified() -> None:
                     assert "#" in line or previous.strip().startswith("#"), f"{path}:{number + 1}"
 
 
+def test_results_made_anew_in_memory_are_no_change() -> None:
+    """A ``*_pipe`` module that is not given its last result makes a new one every run.
+
+    It then reports "changed" although nothing on the host changed. None is given it.
+    """
+    tasks = [(role, t) for role, _, t in all_tasks() if any(k.endswith("_pipe") for k in t)]
+    assert len(tasks) >= 2
+    assert [(role, t["name"]) for role, t in tasks if t.get("changed_when") is not False] == []
+
+
 def test_site_applies_every_role_tagged_with_its_name() -> None:
     applied: dict[str, list[str]] = {}
     for _, path, task in all_tasks():

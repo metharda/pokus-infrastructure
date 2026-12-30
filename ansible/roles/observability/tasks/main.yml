@@ -184,6 +184,9 @@
     - {path: "{{ observability_config_dir }}"}
     - {path: "{{ observability_config_dir }}/otel"}
     - {path: "{{ observability_config_dir }}/prometheus"}
+    # The mount point of Prometheus's copy of the Incus metrics certificate:
+    # Docker cannot make it inside the read-only mount above it.
+    - {path: "{{ observability_config_dir }}/prometheus/incus"}
     - {path: "{{ observability_config_dir }}/loki"}
     - {path: "{{ observability_config_dir }}/tempo"}
     - {path: "{{ observability_config_dir }}/grafana"}

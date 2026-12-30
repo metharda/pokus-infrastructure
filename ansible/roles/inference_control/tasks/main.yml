@@ -50,6 +50,7 @@
         basic_constraints_critical: true
         extended_key_usage: [serverAuth, clientAuth]
       register: inference_control_csr
+      changed_when: false  # made anew in memory by every run; the host does not change
 
     - name: Issue the self-signed certificate
       community.crypto.x509_certificate:

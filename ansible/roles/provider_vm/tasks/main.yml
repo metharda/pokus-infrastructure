@@ -21,11 +21,21 @@
       vars:
         pkg_packages: "{{ provider_vm_guest_agents[host_profile.environment.hypervisor].packages }}"
 
-    - name: Enable the guest agent
+    - name: Look for the device the guest agent talks through
+      ansible.builtin.stat:
+        path: "{{ provider_vm_guest_agents[host_profile.environment.hypervisor].device }}"
+        get_checksum: false
+      register: provider_vm_agent_device
+      when: provider_vm_guest_agents[host_profile.environment.hypervisor].device is defined
+
+    # A hypervisor may give the VM no channel for the agent. Its unit then
+    # cannot start; the package's udev rule or the next boot starts it once the
+    # device is there.
+    - name: Enable the guest agent, and start it where it has its device
       ansible.builtin.systemd_service:
         name: "{{ provider_vm_guest_agents[host_profile.environment.hypervisor].service }}"
         enabled: true
-        state: started
+        state: "{{ 'started' if (provider_vm_agent_device.stat | default({'exists': true})).exists else omit }}"
       when: >-
         not ansible_check_mode
         or provider_vm_guest_agents[host_profile.environment.hypervisor].service in pinka_present.units
