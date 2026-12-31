@@ -2,7 +2,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # bootstrap.sh stops when pinka_versions_lock_sha256 is not the sha256 of
 # versions.lock.yml.
-pinka_versions_lock_sha256: "79609563cb716292cf16270cfd0d0a39fe48ce3cb9cdd7e773db81fd4029224b"
+pinka_versions_lock_sha256: "f80c917f7c159ff75d057f732b7b4cca40bd6fb3518dea60234b5097c57a0b5c"
 pinka_versions:
   schema_version: 1
   verified_on: '2026-10-05'
@@ -428,7 +428,9 @@ pinka_versions:
       releases and Leap 16.0: make lock-pins at 2026-12-10T05:37:45Z, from the repositories of ansible/component-sources.yml
       for both architectures (openSUSE''s, SUSE''s and NVIDIA''s with repomd.xml''s signature by the pinned
       key, Fedora''s and EPEL''s with repomd.xml''s sha256 as Fedora''s metalink states it over HTTPS),
-      each index''s hash checked. verified_on is the oldest of these reads.'
+      each index''s hash checked. dkms on the RHEL-compatible releases: make lock-pins at 2026-12-30T15:43:28Z,
+      the same way; the version pinned on 2026-12-10 had left EPEL''s indexes. verified_on is the oldest
+      of these reads.'
     docker:
       ubuntu-24.04:
         docker-ce: 5:29.8.2-1~ubuntu.24.04~noble
@@ -583,7 +585,7 @@ pinka_versions:
         libnvidia-ml: 3:580.196.07-1.el9
         libnvidia-cfg: 3:580.196.07-1.el9
         libnvidia-gpucomp: 3:580.196.07-1.el9
-        dkms: 3.4.4-1.el9
+        dkms: 3.5.1-1.el9
       el-10:
         kmod-nvidia-open-dkms: 3:580.196.07-1.el10
         nvidia-driver-cuda: 3:580.196.07-1.el10
@@ -594,7 +596,7 @@ pinka_versions:
         libnvidia-ml: 3:580.196.07-1.el10
         libnvidia-cfg: 3:580.196.07-1.el10
         libnvidia-gpucomp: 3:580.196.07-1.el10
-        dkms: 3.4.4-1.el10_3
+        dkms: 3.5.1-1.el10_3
       opensuse-leap-15.6: TODO(verify)
       opensuse-leap-16.0:
         nvidia-open-driver-G06-signed-kmp-default: 580.196.07_k6.12.0_160000.41-160000.1.1

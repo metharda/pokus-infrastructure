@@ -507,7 +507,9 @@ packages:
     ansible/component-sources.yml for both architectures (openSUSE's,
     SUSE's and NVIDIA's with repomd.xml's signature by the pinned key,
     Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states
-    it over HTTPS), each index's hash checked.
+    it over HTTPS), each index's hash checked. dkms on the RHEL-compatible
+    releases: make lock-pins at 2026-12-30T15:43:28Z, the same way; the
+    version pinned on 2026-12-10 had left EPEL's indexes.
     verified_on is the oldest of these reads.
   docker:
     ubuntu-24.04:
@@ -636,8 +638,9 @@ packages:
     # (make lock-pins at 2026-12-10T05:37:45Z) take the Ubuntu pins' release,
     # 580.196.07, so the same GPU list holds, the same on x86_64 and aarch64:
     # on the RHEL-compatible releases NVIDIA's CUDA repository's compute-only
-    # set (epoch 3) and EPEL's dkms, the newest there (kmod-nvidia-open-dkms
-    # requires dkms 3.1.8 or later); on Leap 16.0 openSUSE's signed open kmp,
+    # set (epoch 3) and EPEL's dkms, the newest there on 2026-12-30
+    # (kmod-nvidia-open-dkms requires dkms 3.1.8 or later); on Leap 16.0
+    # openSUSE's signed open kmp,
     # built for the kernel 6.12.0-160000.41, and NVIDIA's userspace packages.
     # Leap 15.6's signed kmp stops at 580.126.18 (update/leap/15.6/sle), so
     # Leap 15.6 stays unverified and its driver is installed by hand, as on
@@ -659,7 +662,7 @@ packages:
       libnvidia-ml: "3:580.196.07-1.el9"
       libnvidia-cfg: "3:580.196.07-1.el9"
       libnvidia-gpucomp: "3:580.196.07-1.el9"
-      dkms: "3.4.4-1.el9"
+      dkms: "3.5.1-1.el9"
     el-10:
       kmod-nvidia-open-dkms: "3:580.196.07-1.el10"
       nvidia-driver-cuda: "3:580.196.07-1.el10"
@@ -670,7 +673,7 @@ packages:
       libnvidia-ml: "3:580.196.07-1.el10"
       libnvidia-cfg: "3:580.196.07-1.el10"
       libnvidia-gpucomp: "3:580.196.07-1.el10"
-      dkms: "3.4.4-1.el10_3"
+      dkms: "3.5.1-1.el10_3"
     opensuse-leap-15.6: "TODO(verify)"
     opensuse-leap-16.0:
       nvidia-open-driver-G06-signed-kmp-default: "580.196.07_k6.12.0_160000.41-160000.1.1"
