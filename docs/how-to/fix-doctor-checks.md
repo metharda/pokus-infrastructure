@@ -152,8 +152,15 @@ The nftables table `inet pinka_filter`, the firewalld zones `pinka-tailnet`
 and `pinka-run` or ufw are missing or inactive, the access guard's table
 `inet pinka_access_guard` (every backend; it drops what the owner consented
 to close) is missing, or the `DOCKER-USER` rules that let Incus bridges pass
-Docker's forwarding policy are missing. Run bootstrap with `--tags firewall`
-and see [How to configure the firewall backend](firewall-and-selinux.md).
+Docker's forwarding policy are missing. Run bootstrap with
+`--tags firewall,doctor` (`doctor` writes down which firewall the lab uses) and
+see [How to configure the firewall backend](firewall-and-selinux.md).
+
+"filters too, without the lab's rules" means that ufw or firewalld was turned
+on after the last bootstrap run, or does not start at boot (`systemctl
+is-enabled ufw`), and drops what the lab needs. Once it starts at boot, the same
+command puts the lab's rules into that firewall
+([Turn ufw or firewalld on later](firewall-and-selinux.md#turn-ufw-or-firewalld-on-later)).
 
 ## `network.tailscale`: Tailscale is not as expected {#check-network-tailscale}
 

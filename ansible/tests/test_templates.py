@@ -1189,8 +1189,41 @@ def test_firewall_units() -> None:
             return [line.split("=", 1)[1] for line in lines if line.startswith(f"{key}=")]
 
         loads = [f"/usr/sbin/nft -f /etc/pinka/nftables/{name}" for name in files]
+        if backend != "nftables":
+            # A host that took up ufw or firewalld after the install: pinka's own
+            # table goes (added first, so that a missing one is no failure).
+            drop = "'add table inet pinka_filter; delete table inet pinka_filter'"
+            loads.insert(0, f"/usr/sbin/nft {drop}")
         assert values("ExecStart") == values("ExecReload") == loads, backend
         assert values("ExecStop") == [f"/usr/sbin/nft delete table inet {t}" for t in tables]
+
+
+def test_a_changed_backend_takes_effect_at_once() -> None:
+    """Also after a run that stopped before the handler that reloads the unit."""
+    tasks = {t["name"]: t for t in load_yaml(ROLES / "firewall" / "tasks" / "access_guard.yml")}
+    names = list(tasks)
+    look = tasks["Look for pinka's nftables table"]
+    reload = tasks["Load or remove pinka's nftables table after a change of the backend"]
+    assert look["ansible.builtin.command"] == "/usr/sbin/nft list table inet pinka_filter"
+    assert (look["register"], look["failed_when"]) == ("firewall_filter_table", False)
+    assert look["when"] == reload["when"][0] == "not ansible_check_mode"
+    assert names.index("Enable pinka-nftables.service") < names.index(look["name"])
+    assert names.index(look["name"]) < names.index(reload["name"])
+    assert reload["ansible.builtin.systemd_service"]["state"] == "reloaded"
+    for backend, loaded, reloads in (
+        ("nftables", True, False),
+        ("nftables", False, True),
+        ("ufw", False, False),
+        ("ufw", True, True),
+        ("firewalld", True, True),
+    ):
+        scope = firewall_vars(
+            pinka_firewall_backend=backend,
+            ansible_check_mode=False,
+            firewall_filter_table={"rc": 0 if loaded else 1},
+        )
+        conditions = [template_value("{{ " + when + " }}", scope) for when in reload["when"]]
+        assert all(conditions) is reloads, (backend, loaded)
 
 
 # --- ssh, sudoers ------------------------------------------------------------

@@ -518,6 +518,14 @@ def check_install_path(ctx: Context) -> Outcome:
     return failed(f"the install's access path is open: {path} from outside the tailnet, as {user}")
 
 
+# The host's own firewalls: the command that asks one whether it filters, and the
+# first line it then prints.
+HOST_FIREWALLS = (
+    ("firewalld", ["firewall-cmd", "--state"], "running"),
+    ("ufw", ["ufw", "status"], "Status: active"),
+)
+
+
 def check_firewall(ctx: Context) -> Outcome:
     """The lab's firewall rules are in place (backend, access guard, Docker compatibility rules)."""
     backend = str(ctx.config.get("firewall", "backend", default="nftables"))
@@ -526,6 +534,15 @@ def check_firewall(ctx: Context) -> Outcome:
         table = ctx.system.run(["nft", "list", "table", "inet", "pinka_filter"])
         if not table.ok:
             problems.append("nftables table inet pinka_filter is missing")
+        if ctx.config.get("firewall", "follows_host", default=False):
+            # Both then filter, and the host's own drops what the lab needs.
+            for name, argv, state in HOST_FIREWALLS:
+                if ctx.system.run(argv).stdout.splitlines()[:1] == [state]:
+                    problems.append(
+                        f"{name} filters too, without the lab's rules (targets lose DHCP and "
+                        "DNS there): it was turned on after the last bootstrap run, or does "
+                        "not start at boot"
+                    )
     elif backend == "firewalld":
         for name in FIREWALLD_ZONES:
             if not ctx.system.run(["firewall-cmd", "--info-zone", name]).ok:
@@ -3499,9 +3516,10 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         "network.firewall",
-        "The lab's firewall, its access guard and the Docker compatibility rules are present.",
+        "The lab's firewall, its access guard and the Docker compatibility rules are present, "
+        "and no other firewall of the host filters without the lab's rules.",
         "error",
-        "Run bootstrap with --tags firewall.",
+        "Run bootstrap with --tags firewall,doctor.",
         check_firewall,
     ),
     Check(

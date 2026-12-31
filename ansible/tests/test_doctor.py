@@ -168,6 +168,8 @@ def test_full_node_description() -> None:
     assert re.fullmatch(r"[a-z0-9./-]+@sha256:[0-9a-f]{64}", data["gpu"]["image"])
     assert data["tailscale"] == {"enabled": True, "hostname": "pinka-lab", "tag": "tag:pinka-lab"}
     assert data["firewall"]["incus_bridge_patterns"][:2] == ["r-*", "pinka-build0"]
+    assert data["firewall"]["follows_host"] is True
+    assert render(firewall_backend="nftables")["firewall"]["follows_host"] is False
     assert data["opa"]["url"] == "http://127.0.0.1:8181"
     assert data["observability"]["loki"] == "http://127.0.0.1:18702"
     assert data["vllm"]["health_url"] == "http://127.0.0.1:18704/health"

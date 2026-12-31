@@ -38,7 +38,10 @@ enforcing.
     `active_manager` is the firewall manager that was running (`firewalld`,
     `ufw` or `null`); `backend` is what Pokus Infrastructure uses with
     `firewall_backend: auto`: firewalld if active, else ufw if active, else
-    pinka's own nftables table.
+    pinka's own nftables table. ufw counts as active when `sudo ufw status` says
+    so and `systemctl is-enabled ufw` says `enabled`, so that it filters after
+    the next boot too. Ubuntu starts `ufw.service` on every host, but ships ufw
+    turned off.
 
 2. To use another backend, set it in
    `ansible/inventory/host_vars/<machine>.yml`, and to accept SSH on an
@@ -53,14 +56,37 @@ enforcing.
     `<machine>` is this host's host_vars name and `<interface>` a network
     interface name from `ip link`.
 
-3. Apply the firewall role:
+3. Apply the firewall role, and let doctor know the backend:
 
     <!-- qa:skip reason="provisions the lab host" -->
     ```bash
-    sudo ./bootstrap/bootstrap.sh --machine <machine> --tags firewall
+    sudo ./bootstrap/bootstrap.sh --machine <machine> --tags firewall,doctor
     ```
 
     `<machine>` is this host.
+
+## Turn ufw or firewalld on later
+
+If you turn on a firewall manager after the lab was installed, both filter:
+pinka's table keeps the lab closed as before, and the new one also drops what
+it has no rule for, such as DHCP and DNS for targets. Doctor reports it
+(`network.firewall`).
+
+1. Allow your own SSH access first, if it does not come over the tailnet (for
+   ufw: `sudo ufw allow in on <interface> to any port 22 proto tcp`), then turn
+   the manager on, also for the next boot (for ufw: `sudo ufw enable` and
+   `sudo systemctl enable ufw`).
+2. Run bootstrap again. It puts the lab's rules into that firewall and removes
+   the table `inet pinka_filter`:
+
+    <!-- qa:skip reason="provisions the lab host" -->
+    ```bash
+    sudo ./bootstrap/bootstrap.sh --machine <machine> --tags firewall,doctor
+    ```
+
+`<interface>` is the interface you log in through and `<machine>` this host.
+When you turn the manager off again, the same command brings pinka's table back.
+Until it has run, the lab has no firewall, so run it right away.
 
 ## Inspect the rules
 

@@ -12,6 +12,10 @@ Default ACLs (`default_acl`) give the `pinka` group read and write access to
 new files in `datasets/` and `shared/`. `state/<service>/` directories are
 created by the service roles with the container's user ID.
 
+Root and the platform builds have a uv cache each (`/var/cache/pinka/uv-root`,
+`uv-build`). The role removes `/var/cache/pinka/uv`, which both used in earlier
+versions, whole: nothing in it is trusted or kept.
+
 Before the research space, the role creates the parents of the path
 `pinka_root` leads to (its symbolic links followed, the lab root's own
 included, which creating the research space follows) that do not exist yet,

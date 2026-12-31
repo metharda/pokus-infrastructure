@@ -464,8 +464,10 @@ Host paths outside pinka_root (absolute).
     - {path: /usr/local/libexec/pinka, owner: root, group: root, mode: '0755', notes: programs
         the lab's units and tools run}
     - {path: /var/cache/pinka, owner: root, group: root, mode: '0755', notes: caches}
-    - {path: /var/cache/pinka/uv, owner: pinka-build, group: pinka-build, mode: '0700', notes: uv
-        cache of the platform builds}
+    - {path: /var/cache/pinka/uv-root, owner: root, group: root, mode: '0700', notes: 'uv cache
+        of bootstrap and the models role, root''s alone'}
+    - {path: /var/cache/pinka/uv-build, owner: pinka-build, group: pinka-build, mode: '0700',
+      notes: uv cache of the platform builds}
     ```
 
 ### `pinka_default_ports`

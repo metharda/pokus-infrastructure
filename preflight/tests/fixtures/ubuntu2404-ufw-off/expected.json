@@ -1,0 +1,5 @@
+{
+  "conflicts": [],
+  "firewall_backend": "nftables",
+  "outcome": "supported"
+}

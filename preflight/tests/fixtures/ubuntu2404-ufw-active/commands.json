@@ -45,6 +45,11 @@
       "stderr": "",
       "stdout": "active\n"
     },
+    "systemctl is-enabled ufw": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "enabled\n"
+    },
     "systemctl is-system-running": {
       "rc": 0,
       "stderr": "",
@@ -74,6 +79,11 @@
       "rc": 0,
       "stderr": "",
       "stdout": "       Server: 192.0.2.123\n       Offset: +1.250ms\n"
+    },
+    "ufw status": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "Status: active\n"
     }
   },
   "cpu_count": 24,

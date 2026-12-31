@@ -14,6 +14,15 @@
   loop_control:
     label: "{{ item.path }}"
 
+# Root and the platform builds once shared this cache, which belongs to
+# pinka-build. Neither uses it now, and nothing in it is kept: that account may
+# have put anything there. The module removes a link itself, never what it
+# leads to, also when a directory becomes a link while it works.
+- name: Remove the uv cache that root and the platform builds shared
+  ansible.builtin.file:
+    path: /var/cache/pinka/uv
+    state: absent
+
 # The lab root's parents that do not exist yet are created root's alone
 # (root:root 0755), from the top down; those that exist are left as they are.
 # They are the parents of the path the lab root's path leads to, its symbolic

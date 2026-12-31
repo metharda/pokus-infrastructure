@@ -481,6 +481,29 @@ class NetworkTest(Base):
         system.commands["ip6tables -n -L DOCKER-USER"] = (0, "")
         self.assertOutcome(run(checks.check_firewall, system), "fail", "ip6tables DOCKER-USER")
 
+    def test_a_firewall_turned_on_after_the_last_bootstrap(self) -> None:
+        for name, command, on, off in (
+            ("ufw", "ufw status", (0, "Status: active\n"), (0, "Status: inactive\n")),
+            # firewall-cmd writes "not running" to stderr.
+            ("firewalld", "firewall-cmd --state", (0, "running\n"), (252, "")),
+            ("firewalld", "firewall-cmd --state", (0, "running\n"), (252, "not running\n")),
+        ):
+            system = self.firewall()
+            system.commands[command] = off
+            self.assertOutcome(
+                run(checks.check_firewall, system, firewall__follows_host=True), "pass"
+            )
+            system.commands[command] = on
+            self.assertOutcome(
+                run(checks.check_firewall, system, firewall__follows_host=True),
+                "fail",
+                f"{name} filters too, without the lab's rules",
+            )
+            # host_vars names the backend: the owner looks after the other one.
+            self.assertOutcome(
+                run(checks.check_firewall, system, firewall__follows_host=False), "pass"
+            )
+
     def test_other_firewall_backends(self) -> None:
         guard = {"nft list table inet pinka_access_guard": (0, "table inet pinka_access_guard {}")}
         zones = {

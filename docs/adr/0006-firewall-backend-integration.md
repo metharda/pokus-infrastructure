@@ -26,7 +26,9 @@ distribution's tooling and break whatever else the operator configured.
 
 1. The backend is chosen per host: firewalld if it is active, else ufw if it
    is active, else pinka's own nftables table. `firewall_backend` in host_vars
-   overrides the choice.
+   overrides the choice. ufw counts as active when it filters now and
+   after the next boot, not when only `ufw.service` runs: Ubuntu starts that with
+   ufw turned off.
 2. Pokus Infrastructure (pinka) only ever changes **its own** objects: the `inet pinka_filter` table
    (loaded by `pinka-nftables.service` from `/etc/pinka/nftables/pinka.nft`),
    the `pinka-tailnet` firewalld zone, or ufw rules commented `pinka`.

@@ -11,10 +11,15 @@ Type=oneshot
 RemainAfterExit=yes
 {% if pinka_firewall_backend == 'nftables' %}
 ExecStart=/usr/sbin/nft -f /etc/pinka/nftables/pinka.nft
+{% else %}
+# The host's own firewall filters: a table left from the nftables backend goes.
+ExecStart=/usr/sbin/nft 'add table inet pinka_filter; delete table inet pinka_filter'
 {% endif %}
 ExecStart=/usr/sbin/nft -f /etc/pinka/nftables/access-guard.nft
 {% if pinka_firewall_backend == 'nftables' %}
 ExecReload=/usr/sbin/nft -f /etc/pinka/nftables/pinka.nft
+{% else %}
+ExecReload=/usr/sbin/nft 'add table inet pinka_filter; delete table inet pinka_filter'
 {% endif %}
 ExecReload=/usr/sbin/nft -f /etc/pinka/nftables/access-guard.nft
 {% if pinka_firewall_backend == 'nftables' %}

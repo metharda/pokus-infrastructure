@@ -11,9 +11,15 @@ tempo -config.verify); these tests keep their structure from drifting.
 from __future__ import annotations
 
 import configparser
+import contextlib
 import ipaddress
 import json
+import os
 import re
+import stat
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -716,9 +722,68 @@ def test_the_query_proxy_container() -> None:
         "./config/query-proxy:/etc/query-proxy:ro",
         "/run/pinka/query:/run/query",
     ]
-    command = proxy["entrypoint"][-1]
-    assert command.startswith("umask 0117 && ")  # the socket becomes 0660
-    assert "rm -f /run/query/query.sock" in command
+
+
+# What nginx does at its start, in its order: it makes the socket, gives it mode
+# 0666 whatever the umask, and only then writes its PID.
+FAKE_NGINX = """#!{python}
+import os, pathlib, socket, sys, time
+assert sys.argv[1:] == ["-c", "/etc/query-proxy/nginx.conf", "-g", "daemon off;"]
+run, tmp = pathlib.Path(os.environ["RUN"]), pathlib.Path(os.environ["TMP"])
+assert not (tmp / "nginx.pid").exists()
+s = socket.socket(socket.AF_UNIX)
+s.bind(str(run / "query.sock"))
+time.sleep(0.3)  # longer than the shell waits between two looks
+os.chmod(run / "query.sock", 0o666)
+(tmp / "nginx.pid").write_text(f"{{os.getpid()}}\\n")
+time.sleep(60)
+"""
+
+
+def test_the_query_socket_is_for_its_group_only(tmp_path: Path) -> None:
+    """The container's own start command, run on the host with a stand-in for nginx."""
+    proxy = load_yaml(INFRA / "compose/observability/compose.yml")["services"]["query_proxy"]
+    shell, flag, command = proxy["entrypoint"]
+    assert (shell, flag) == ("/bin/sh", "-c")
+    conf = render_file(CONFIG / "query-proxy/nginx.conf.j2", obs_vars())
+    assert "pid /tmp/nginx.pid;" in conf
+    run, tmp, bin_dir = (tmp_path / name for name in ("run", "tmp", "bin"))
+    for directory in (run, tmp, bin_dir):
+        directory.mkdir()
+    # Left over from a crash.
+    (run / "query.sock").write_text("")
+    (tmp / "nginx.pid").write_text("1\n")
+    (bin_dir / "nginx").write_text(FAKE_NGINX.format(python=sys.executable))
+    (bin_dir / "nginx").chmod(0o755)
+    command = command.replace("/run/query/", f"{run}/").replace(
+        "/tmp/nginx.pid",  # noqa: S108 - the container's own tmpfs
+        f"{tmp}/nginx.pid",
+    )
+    # nginx makes its temporary directories 0700; a umask would take the search
+    # permission, and a request body that goes to a file would fail.
+    assert "umask" not in command
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "RUN": str(run),
+        "TMP": str(tmp),
+    }
+    with subprocess.Popen([shell, flag, command], env=env) as process:
+        try:
+            deadline = time.monotonic() + 20
+            mode, pid_file = None, tmp / "nginx.pid"
+            while mode != 0o660 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                with contextlib.suppress(FileNotFoundError):  # removed at the start
+                    if pid_file.read_text() in ("1\n", ""):
+                        continue
+                    # The stand-in's own PID: it is done with the socket.
+                    mode = stat.S_IMODE((run / "query.sock").stat().st_mode)
+            assert mode == 0o660
+            assert stat.S_ISSOCK((run / "query.sock").stat().st_mode)
+            assert process.poll() is None
+        finally:
+            process.kill()
 
 
 def proxy_locations() -> list[tuple[re.Pattern[str], set[str], str]]:

@@ -166,7 +166,7 @@ class Paths:
     records: Path = Path("/var/lib/pinka/platforms")
     srv: Path = Path("/srv/pinka")
     etc_platform: Path = Path("/etc/pinka/platform")
-    uv_cache: Path = Path("/var/cache/pinka/uv")
+    uv_cache: Path = Path("/var/cache/pinka/uv-build")
     bin: Path = Path("/usr/local/bin")
     secrets: Path = Path("/etc/pinka/secrets")
     signing: Path = Path("/etc/pinka/signing")
@@ -1051,8 +1051,10 @@ def build(
     final = Path(plan["release"]["target"])
     before = snapshot(staged)
     agents = agent_packages(staged, int(contract.caps["manifest_bytes"]))
-    paths.uv_cache.mkdir(parents=True, exist_ok=True)
     build_uid, build_gid = owners.uid(owners.build_user), owners.gid(owners.build_group)
+    if not paths.uv_cache.exists():  # the layout role has not run since an upgrade
+        paths.uv_cache.mkdir(mode=0o700, parents=True)
+        os.chown(paths.uv_cache, build_uid, build_gid)
     _chown_tree(staged, build_uid, build_gid)
     created_mount_point = not final.exists()
     final.mkdir(parents=True, exist_ok=True)  # the bind mount's target

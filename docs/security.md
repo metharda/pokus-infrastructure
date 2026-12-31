@@ -115,6 +115,10 @@ Researchers have real accounts on the host.
 - The firewall role integrates with the backend the host already uses and
   never flushes tables owned by Docker, Incus, LXD, Podman, firewalld or ufw
   ([ADR-0006](adr/0006-firewall-backend-integration.md)).
+- Root and the platform builds each have a uv cache of their own
+  (`/var/cache/pinka/uv-root` and `uv-build`): uv installs what it finds
+  unpacked in its cache, so an account that writes there chooses what is
+  installed. `pinka-build`, which runs a release's code, reaches only its own.
 - On WSL2, interop and the automount of Windows drives are off, and nothing
   in the lab calls Windows programs.
 

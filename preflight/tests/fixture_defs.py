@@ -802,6 +802,21 @@ def active(unit: str) -> Layer:
     return apply
 
 
+def ufw(enabled: bool) -> Layer:
+    """ufw as Ubuntu ships it (its service active, its rules not loaded) or turned on."""
+
+    def apply(f: Fixture) -> None:
+        f.cmd("systemctl is-active ufw", "active\n")
+        f.cmd("systemctl is-enabled ufw", "enabled\n")
+        f.cmd("ufw status", f"Status: {'active' if enabled else 'inactive'}\n")
+        f.files["/etc/ufw/ufw.conf"] = (
+            "# /etc/ufw/ufw.conf\n#\n\n# Set to yes to start on boot.\n"
+            f"ENABLED={'yes' if enabled else 'no'}\n\nLOGLEVEL=low\n"
+        )
+
+    return apply
+
+
 def no_dmthin(f: Fixture) -> None:
     """Neither btrfs nor dm_thin_pool."""
     f.files["/proc/filesystems"] = "".join(
@@ -1884,7 +1899,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
     )
     fx["ubuntu2404-ufw-active"] = build(
         *base_ubuntu,
-        active("ufw"),
+        ufw(enabled=True),
         baremetal(),
         kvm(),
         nvidia_pci("loaded"),
@@ -1894,6 +1909,15 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "conflicts": [],
             "mac": ["apparmor", "enabled"],
         },
+    )
+    # Ubuntu's own state: the service runs, ufw is turned off and filters nothing.
+    fx["ubuntu2404-ufw-off"] = build(
+        *base_ubuntu,
+        ufw(enabled=False),
+        baremetal(),
+        kvm(),
+        nvidia_pci("loaded"),
+        expected={"outcome": "supported", "firewall_backend": "nftables", "conflicts": []},
     )
     arm = build(
         *base_ubuntu,

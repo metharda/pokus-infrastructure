@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import grp
 import json
 import os
 import pwd
@@ -835,6 +836,29 @@ def test_an_agent_environment_with_more_than_its_package_is_refused(
         deploy.build(plan, paths, CONTRACT, FakeUv(plan, agent_extra=["hatchling"]))
     assert codes(exc) == ["agent-env-extra"]
     assert "hatchling" in exc.value.problems[0].message
+
+
+@pytest.mark.parametrize("made", [False, True])
+def test_a_missing_build_cache_is_made_for_the_build_account(
+    repo: Path, paths: deploy.Paths, monkeypatch: pytest.MonkeyPatch, made: bool
+) -> None:
+    """The layout role makes it; a run of this role alone after an upgrade comes first."""
+    plan = prepare(paths, uv_release(repo))
+    if made:  # left as it is
+        paths.uv_cache.mkdir(parents=True)
+        paths.uv_cache.chmod(0o711)
+    account = pwd.getpwnam("nobody")  # another one than the owner of the releases
+    plan["owners"].update(build_user="nobody", build_group=grp.getgrgid(account.pw_gid).gr_name)
+    given: dict[Path, tuple[int, int]] = {}
+
+    def record(path: Any, uid: int, gid: int, **_options: Any) -> None:
+        given.setdefault(Path(path), (uid, gid))
+
+    monkeypatch.setattr(os, "chown", record)
+    monkeypatch.setattr(os, "lchown", record)
+    deploy.build(plan, paths, CONTRACT, FakeUv(plan))
+    assert given.get(paths.uv_cache) == (None if made else (account.pw_uid, account.pw_gid))
+    assert paths.uv_cache.stat().st_mode & 0o777 == (0o711 if made else 0o700)
 
 
 @pytest.mark.parametrize("phase", ["fetch", "build"])

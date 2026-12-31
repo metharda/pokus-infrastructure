@@ -60,3 +60,20 @@
     daemon_reload: true
   # In check mode the unit above is not written (pinka_present: platform_facts).
   when: not ansible_check_mode or 'pinka-nftables.service' in pinka_present.units
+
+# The unit runs already when the backend of an installed lab changes, so starting
+# it loads nothing, and the handler above is lost when a run stops before it.
+- name: Look for pinka's nftables table
+  ansible.builtin.command: /usr/sbin/nft list table inet pinka_filter
+  register: firewall_filter_table
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Load or remove pinka's nftables table after a change of the backend
+  ansible.builtin.systemd_service:
+    name: pinka-nftables.service
+    state: reloaded
+  when:
+    - not ansible_check_mode
+    - (firewall_filter_table.rc == 0) != (pinka_firewall_backend == 'nftables')

@@ -230,6 +230,8 @@
         tailnet_ports: "{{ doctor_tailnet_ports }}"
       firewall:
         backend: "{{ pinka_firewall_backend }}"
+        # The backend is the host's own firewall, not one host_vars names.
+        follows_host: "{{ firewall_backend == 'auto' }}"
         incus_bridge_patterns: "{{ firewall_incus_bridge_patterns if doctor_runs_lab else [] }}"
       tailscale:
         enabled: true

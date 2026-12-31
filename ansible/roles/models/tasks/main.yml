@@ -19,7 +19,7 @@
         creates: "{{ models_venv }}/bin/python"
       environment: &models_uv_env
         UV_NO_CONFIG: "1"
-        UV_CACHE_DIR: /var/cache/pinka/uv
+        UV_CACHE_DIR: /var/cache/pinka/uv-root  # root's own, as in bootstrap
         UV_PYTHON_DOWNLOADS: never
 
     - name: Copy the hash-locked requirements

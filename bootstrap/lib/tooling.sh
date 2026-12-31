@@ -14,7 +14,9 @@ readonly PINKA_PYTHON=$PINKA_PYTHON_DIR/bin/python3
 readonly ANSIBLE_VENV=$PINKA_OPT/ansible-venv
 readonly ANSIBLE_COLLECTIONS=$PINKA_OPT/ansible-collections
 readonly INSTALLER_VENV=$PINKA_OPT/installer-venv
-readonly UV_CACHE=/var/cache/pinka/uv
+# Root's uv installs what it finds in its cache, so no other account may write
+# there: the platform builds, which run as pinka-build, have a cache of their own.
+readonly UV_CACHE=/var/cache/pinka/uv-root
 readonly SHA256_RE='^[0-9a-f]{64}$'
 # download: attempts in all, and the seconds before the second and the third.
 readonly DOWNLOAD_TRIES=3
@@ -171,7 +173,8 @@ install_uv() {
 # install_python: install the pinned CPython with uv and link /opt/pinka/python/bin/python3.
 install_python() {
   local minor=${PINKA_PYTHON_VERSION%.*}
-  install -d -m 0755 "$PINKA_PYTHON_DIR" "$UV_CACHE"
+  install -d -m 0755 "$PINKA_PYTHON_DIR"
+  install -d -m 0700 "$UV_CACHE"
   if ! uv_env python install "$PINKA_PYTHON_VERSION"; then
     log_error "uv could not install CPython $PINKA_PYTHON_VERSION"
     return "$EXIT_TOOLING"

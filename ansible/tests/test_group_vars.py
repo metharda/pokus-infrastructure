@@ -74,7 +74,8 @@ def test_the_lab_and_system_layouts_have_their_owners_groups_modes_and_acls() ->
     assert system["/etc/pinka/platform"] == ("root", "root", "0755")
     for root_only in ("/var/lib/pinka/git", "/var/lib/pinka/staging", "/var/lib/pinka/platforms"):
         assert system[root_only] == ("root", "root", "0700"), root_only
-    assert system["/var/cache/pinka/uv"] == ("pinka-build", "pinka-build", "0700")
+    assert system["/var/cache/pinka/uv-root"] == ("root", "root", "0700")
+    assert system["/var/cache/pinka/uv-build"] == ("pinka-build", "pinka-build", "0700")
 
 
 def test_infra_accounts() -> None:

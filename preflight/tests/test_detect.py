@@ -466,8 +466,10 @@ class ConflictsTest(TempRootCase):
                 "snap list lxd": "lxd\n",
                 "systemctl is-active podman.socket": "active\n",
                 "systemctl is-active ufw": "active\n",
+                "systemctl is-enabled ufw": "enabled\n",
             }
         )
+        self.put("/etc/ufw/ufw.conf", "ENABLED=yes\n")
         report = conflicts.detect_conflicts(
             self.fs(),
             r,
@@ -481,6 +483,67 @@ class ConflictsTest(TempRootCase):
         self.assertEqual(ids, [("snap_docker", "blocking")])
         self.assertEqual(report.firewall_backend, "ufw")
         self.assertTrue(report.infos)
+
+    def test_ufw_counts_only_when_it_is_turned_on(self) -> None:
+        def backend(
+            conf: str | None,
+            status: str = "Status: active\n\nTo\n",
+            active: str = "active",
+            enabled: str = "enabled",
+        ) -> tuple[str | None, str]:
+            if conf is not None:
+                self.put("/etc/ufw/ufw.conf", conf)
+            report = conflicts.detect_conflicts(
+                self.fs(),
+                runner(
+                    {
+                        "ufw status": status,
+                        "systemctl is-active ufw": f"{active}\n",
+                        "systemctl is-enabled ufw": f"{enabled}\n",
+                    }
+                ),
+                env_class="baremetal",
+                os_id="ubuntu",
+                systemd_pid1=True,
+                gpu_linux_driver_in_wsl=False,
+                adopt_incus=False,
+            )
+            return report.firewall_manager, report.firewall_backend
+
+        off, on = (None, "nftables"), ("ufw", "ufw")
+        self.assertEqual(backend(None), off)
+        for conf in (
+            "ENABLED=no\n",
+            "# ENABLED=yes\nENABLED=no\n",
+            "ENABLED=yes\nENABLED=no\n",
+            "ENABLED=Yes\n",  # ufw's own service takes only yes and YES
+            "NOT_ENABLED=yes\n",
+            "ENABLED =yes\n",
+            "ENABLED=yes#on\n",
+            "LOGLEVEL=low\n",
+            "",
+        ):
+            self.assertEqual(backend(conf), off, conf)
+        for conf in (
+            "ENABLED=yes\n",
+            "#\nENABLED=no\nENABLED=yes\nLOGLEVEL=low\n",
+            'ENABLED="yes"\n',
+            "ENABLED=YES  # on\n",
+            "  export ENABLED=yes; x=1\n",
+        ):
+            self.assertEqual(backend(conf), on, conf)
+        yes, inactive = "ENABLED=yes\n", "Status: inactive\n"
+        # After "apt install ufw; ufw enable" the service first runs at the next boot.
+        self.assertEqual(backend(yes, active="inactive"), on)
+        # After "systemctl stop ufw"; the file edited by hand, and nothing loaded yet.
+        self.assertEqual(backend(yes, inactive, "inactive"), off)
+        self.assertEqual(backend(yes, inactive), off)
+        # Nothing loads its rules at the next boot, or the package is gone.
+        self.assertEqual(backend(yes, enabled="disabled"), off)
+        self.assertEqual(backend(yes, "", "inactive", "not-found"), off)
+        # Without root ufw says nothing: its service has to do.
+        self.assertEqual(backend(yes, ""), on)
+        self.assertEqual(backend(yes, "", "inactive"), off)
 
     def test_immutable_variants(self) -> None:
         self.assertEqual(self.detect(os_id="ubuntu-core"), [("immutable_os", "blocking")])

@@ -166,8 +166,10 @@ services:
   # query endpoints of Prometheus, Loki and Tempo and answers 403 to
   # everything else. Platform services reach it through
   # /run/pinka/query.sock (a link to query/query.sock, 0660, group
-  # pinka-query; the umask makes the mode), Grafana through its loopback
-  # port. A socket left over from a crash is removed before nginx starts.
+  # pinka-query), Grafana through its loopback port. A socket left over from
+  # a crash is removed before nginx starts. nginx gives every socket mode 0666
+  # whatever the umask; the shell in the background takes others' access away
+  # once nginx has written its PID, which it does after it made the socket.
   query_proxy:
     <<: *hardened
     profiles: [stores]
@@ -179,7 +181,10 @@ services:
     entrypoint:
       - /bin/sh
       - -c
-      - umask 0117 && rm -f /run/query/query.sock && exec nginx -c /etc/query-proxy/nginx.conf -g 'daemon off;'
+      - >-
+        rm -f /run/query/query.sock /tmp/nginx.pid || exit 1;
+        (until [ -s /tmp/nginx.pid ]; do sleep 0.1; done; chmod 0660 /run/query/query.sock) &
+        exec nginx -c /etc/query-proxy/nginx.conf -g 'daemon off;'
     tmpfs: [/tmp]
     volumes:
       - ./config/query-proxy:/etc/query-proxy:ro

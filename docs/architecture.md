@@ -128,7 +128,8 @@ accounts and groups that own them are listed in
 | `/var/lib/pinka/platforms/` | root:root | 0700 | — | deployment and retirement records per platform |
 | `/usr/local/libexec/pinka/` | root:root | 0755 | — | programs the lab's units and tools run |
 | `/var/cache/pinka/` | root:root | 0755 | — | caches |
-| `/var/cache/pinka/uv/` | pinka-build:pinka-build | 0700 | — | uv cache of the platform builds |
+| `/var/cache/pinka/uv-root/` | root:root | 0700 | — | uv cache of bootstrap and the models role, root's alone |
+| `/var/cache/pinka/uv-build/` | pinka-build:pinka-build | 0700 | — | uv cache of the platform builds |
 | `/srv/pinka/` | root:pinka | 2775 | — | research space root |
 | `/srv/pinka/platforms/` | root:root | 0755 | — | per platform: releases/&lt;ref&gt;/, content/&lt;package&gt;/&lt;ref&gt;/, state/ |
 | `/srv/pinka/restricted/` | root:pinka-restricted | 0750 | — | restricted data per platform, files 0640 |

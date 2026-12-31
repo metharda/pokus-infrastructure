@@ -117,6 +117,7 @@ class FixtureTreeTest(unittest.TestCase):
             "rhel8-cgroup-v1",
             "fedora-selinux-enforcing-firewalld",
             "ubuntu2404-ufw-active",
+            "ubuntu2404-ufw-off",
             "ubuntu2404-aarch64-no-gpu",
             "ubuntu2404-no-dmthin",
             "ubuntu2404-btrfs-no-dmthin",

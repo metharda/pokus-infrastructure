@@ -53,9 +53,10 @@ the full matrix is in [Component sources](../reference/component-sources.md).
 
 ## Firewall and MAC
 
-- **Firewall:** ufw if it is active (common on Ubuntu desktops), otherwise
-  pinka's own nftables table. firewalld is used if you installed and enabled
-  it. See [How to configure the firewall backend and SELinux](../how-to/firewall-and-selinux.md).
+- **Firewall:** ufw if it is turned on (`ufw status` says `active`; Ubuntu ships
+  it turned off), otherwise pinka's own nftables table. firewalld is used if
+  you installed and enabled it. See
+  [How to configure the firewall backend and SELinux](../how-to/firewall-and-selinux.md).
 - **MAC:** AppArmor. Docker and Incus ship their own profiles; Pokus Infrastructure (pinka) disables
   nothing.
 

@@ -72,9 +72,35 @@ class ConflictReport:
     infos: list[str] = field(default_factory=list)
 
 
+UFW_ENABLED_RE = re.compile(r"\s*(?:export\s+)?ENABLED=([^\s;]*)")
+
+
 def _active(runner: Runner, unit: str) -> bool:
     res = runner.run(["systemctl", "is-active", unit])
     return res.stdout.strip() == "active"
+
+
+def _ufw_active(fs: FileSystem, runner: Runner) -> bool:
+    """Ufw filters now and after the next boot.
+
+    ``ufw.service`` alone says less. Ubuntu starts it on every host, and with ufw
+    turned off it loads nothing and stays active all the same. Only ufw itself can
+    tell whether its rules are loaded; it answers root alone, so without root its
+    service has to do. Its rules load at boot when ``ufw.conf`` turns it on (read
+    here as the service's shell reads it) and the service is enabled, which
+    ``ufw enable`` does not do. In every other case pinka's own table filters.
+    """
+    value = ""
+    for line in (fs.read_text("/etc/ufw/ufw.conf") or "").splitlines():
+        match = UFW_ENABLED_RE.match(line)
+        if match:
+            value = match.group(1).strip("\"'")
+    if value not in ("yes", "YES"):
+        return False
+    if runner.run(["systemctl", "is-enabled", "ufw"]).stdout.strip() != "enabled":
+        return False
+    status = runner.run(["ufw", "status"]).stdout.splitlines()[:1]
+    return status == ["Status: active"] or (not status and _active(runner, "ufw"))
 
 
 def _docker_desktop(fs: FileSystem, runner: Runner) -> str | None:
@@ -208,7 +234,8 @@ def detect_conflicts(
             )
         )
     for unit in ("firewalld", "ufw"):
-        if report.firewall_manager is None and _active(runner, unit):
+        active = _ufw_active(fs, runner) if unit == "ufw" else _active(runner, unit)
+        if report.firewall_manager is None and active:
             report.firewall_manager = unit
             report.firewall_backend = unit
             report.infos.append(f"{unit} is active; the firewall role integrates with it")
