@@ -3,7 +3,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # shellcheck disable=SC2034 # read by tooling.sh
 
-readonly PINKA_LOCK_SHA256=f80c917f7c159ff75d057f732b7b4cca40bd6fb3518dea60234b5097c57a0b5c
+readonly PINKA_LOCK_SHA256=0e8db674f4c8bb29e1cb4e281aba4fd219f44d7f29c0c5b8aa7cae52a0b38d21
 readonly PINKA_UV_VERSION=0.12.23
 readonly PINKA_UV_URL_X86_64=https://github.com/astral-sh/uv/releases/download/0.12.23/uv-x86_64-unknown-linux-gnu.tar.gz
 readonly PINKA_UV_SHA256_X86_64=9167d72b3319674b6303c4cbe071854bba13ebdf3d76b1a7cbdc175471fb66d6

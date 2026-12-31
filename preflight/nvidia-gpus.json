@@ -2,7 +2,7 @@
   "_generated_from": "versions.lock.yml (nvidia_driver_gpus) by tools/gen (make generate); do not edit",
   "schema_version": 1,
   "drivers": {
-    "580.196.07": {
+    "580.196.11": {
       "open_module": [
         "1E02",
         "1E04",

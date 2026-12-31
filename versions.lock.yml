@@ -494,16 +494,16 @@ packages:
     its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at
     2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index,
     each with the signed InRelease and the index sha256 checked. The NVIDIA
-    driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z,
+    driver on the Ubuntu releases: make lock-pins at 2026-12-31T06:40:38Z,
     the newest version both archive.ubuntu.com (amd64) and
     ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted
     pocket, each with the signed InRelease and the index sha256 checked.
     Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z,
     the version of the apt releases in each release's primary index for both
     architectures, with repomd.xml's signature and the index sha256 checked.
-    Docker on openSUSE Leap, Incus on Fedora and Leap 15.6 and the NVIDIA
-    driver on the RHEL-compatible releases and Leap 16.0: make lock-pins at
-    2026-12-10T05:37:45Z, from the repositories of
+    Docker on openSUSE Leap and Incus on Fedora and Leap 15.6: make lock-pins
+    at 2026-12-10T05:37:45Z; the NVIDIA driver on the RHEL-compatible releases
+    and Leap 16.0: at 2026-12-31T06:40:38Z; all from the repositories of
     ansible/component-sources.yml for both architectures (openSUSE's,
     SUSE's and NVIDIA's with repomd.xml's signature by the pinned key,
     Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states
@@ -632,57 +632,57 @@ packages:
     # Bare-metal and VM hosts with install_nvidia_driver: auto.
     # Branch 580 is the one that provides CUDA 13.0, which the pinned
     # vLLM image needs; Ubuntu's restricted pocket (-updates and -security,
-    # amd64 and arm64) read on 2026-12-04, when the versions pinned on
-    # 2026-10-05 and 2026-11-12 were no longer in the index; one upstream
-    # release on every Ubuntu release, so one GPU list. The rpm releases
-    # (make lock-pins at 2026-12-10T05:37:45Z) take the Ubuntu pins' release,
-    # 580.196.07, so the same GPU list holds, the same on x86_64 and aarch64:
+    # amd64 and arm64) read on 2026-12-31, when the versions pinned on
+    # 2026-12-04 were no longer in the index; one upstream release on every
+    # Ubuntu release, so one GPU list. The rpm releases (make lock-pins at
+    # 2026-12-31T06:40:38Z) take the Ubuntu pins' release, 580.196.11, so the
+    # same GPU list holds, the same on x86_64 and aarch64:
     # on the RHEL-compatible releases NVIDIA's CUDA repository's compute-only
     # set (epoch 3) and EPEL's dkms, the newest there on 2026-12-30
     # (kmod-nvidia-open-dkms requires dkms 3.1.8 or later); on Leap 16.0
     # openSUSE's signed open kmp,
-    # built for the kernel 6.12.0-160000.41, and NVIDIA's userspace packages.
+    # built for the kernel 6.12.0-160000.42, and NVIDIA's userspace packages.
     # Leap 15.6's signed kmp stops at 580.126.18 (update/leap/15.6/sle), so
     # Leap 15.6 stays unverified and its driver is installed by hand, as on
     # Debian and Fedora, which have no verified driver source.
-    ubuntu-24.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.24.04.1"}
-    ubuntu-22.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.22.04.1"}
+    ubuntu-24.04: {nvidia-driver-580-open: "580.196.11-0ubuntu0.24.04.1"}
+    ubuntu-22.04: {nvidia-driver-580-open: "580.196.11-0ubuntu0.22.04.1"}
     # After the others: lock-pins reads the GPU list from the first release.
-    ubuntu-26.04: {nvidia-driver-580-open: "580.196.07-0ubuntu0.26.04.1"}
+    ubuntu-26.04: {nvidia-driver-580-open: "580.196.11-0ubuntu0.26.04.1"}
     debian-13: "TODO(verify)"
     fedora-43: "TODO(verify)"
     fedora-44: "TODO(verify)"
     el-9:
-      kmod-nvidia-open-dkms: "3:580.196.07-1.el9"
-      nvidia-driver-cuda: "3:580.196.07-1.el9"
-      nvidia-driver-cuda-libs: "3:580.196.07-1.el9"
-      nvidia-kmod-common: "3:580.196.07-1.el9"
-      nvidia-modprobe: "3:580.196.07-1.el9"
-      nvidia-persistenced: "3:580.196.07-1.el9"
-      libnvidia-ml: "3:580.196.07-1.el9"
-      libnvidia-cfg: "3:580.196.07-1.el9"
-      libnvidia-gpucomp: "3:580.196.07-1.el9"
+      kmod-nvidia-open-dkms: "3:580.196.11-1.el9"
+      nvidia-driver-cuda: "3:580.196.11-1.el9"
+      nvidia-driver-cuda-libs: "3:580.196.11-1.el9"
+      nvidia-kmod-common: "3:580.196.11-1.el9"
+      nvidia-modprobe: "3:580.196.11-1.el9"
+      nvidia-persistenced: "3:580.196.11-1.el9"
+      libnvidia-ml: "3:580.196.11-1.el9"
+      libnvidia-cfg: "3:580.196.11-1.el9"
+      libnvidia-gpucomp: "3:580.196.11-1.el9"
       dkms: "3.5.1-1.el9"
     el-10:
-      kmod-nvidia-open-dkms: "3:580.196.07-1.el10"
-      nvidia-driver-cuda: "3:580.196.07-1.el10"
-      nvidia-driver-cuda-libs: "3:580.196.07-1.el10"
-      nvidia-kmod-common: "3:580.196.07-1.el10"
-      nvidia-modprobe: "3:580.196.07-1.el10"
-      nvidia-persistenced: "3:580.196.07-1.el10"
-      libnvidia-ml: "3:580.196.07-1.el10"
-      libnvidia-cfg: "3:580.196.07-1.el10"
-      libnvidia-gpucomp: "3:580.196.07-1.el10"
+      kmod-nvidia-open-dkms: "3:580.196.11-1.el10"
+      nvidia-driver-cuda: "3:580.196.11-1.el10"
+      nvidia-driver-cuda-libs: "3:580.196.11-1.el10"
+      nvidia-kmod-common: "3:580.196.11-1.el10"
+      nvidia-modprobe: "3:580.196.11-1.el10"
+      nvidia-persistenced: "3:580.196.11-1.el10"
+      libnvidia-ml: "3:580.196.11-1.el10"
+      libnvidia-cfg: "3:580.196.11-1.el10"
+      libnvidia-gpucomp: "3:580.196.11-1.el10"
       dkms: "3.5.1-1.el10_3"
     opensuse-leap-15.6: "TODO(verify)"
     opensuse-leap-16.0:
-      nvidia-open-driver-G06-signed-kmp-default: "580.196.07_k6.12.0_160000.41-160000.1.1"
-      nvidia-compute-utils-G06: "580.196.07-lp160.49.1"
-      nvidia-compute-G06: "580.196.07-lp160.49.1"
-      nvidia-common-G06: "580.196.07-lp160.49.1"
-      libnvidia-gpucomp-G06: "580.196.07-lp160.49.1"
-      nvidia-modprobe: "580.196.07-lp160.2.1"
-      nvidia-persistenced: "580.196.07-lp160.2.1"
+      nvidia-open-driver-G06-signed-kmp-default: "580.196.11_k6.12.0_160000.42-160000.1.1"
+      nvidia-compute-utils-G06: "580.196.11-lp160.52.1"
+      nvidia-compute-G06: "580.196.11-lp160.52.1"
+      nvidia-common-G06: "580.196.11-lp160.52.1"
+      libnvidia-gpucomp-G06: "580.196.11-lp160.52.1"
+      nvidia-modprobe: "580.196.11-lp160.2.3"
+      nvidia-persistenced: "580.196.11-lp160.2.3"
   tailscale:
     # make lock-pins on 2026-10-17: the newest version in the signed index of
     # each apt release, the same on x86_64 and aarch64 (the upstream release
@@ -717,23 +717,23 @@ nvidia_driver_gpus:
   # NVIDIA's supported-gpus.json of the release; make lock-pins pins and
   # cross-checks them, make lock-check reads the package again and recomputes
   # them. A driver release without a list installs no driver automatically.
-  verified_on: 2026-12-04
+  verified_on: 2026-12-31
   source: >-
-    make lock-pins at 2026-12-04T17:55:23Z (the signed index, the package's and the
+    make lock-pins at 2026-12-31T06:47:31Z (the signed index, the package's and the
     list's sha256 and the cross-checks of each entry's comment)
   releases:
-    "580.196.07":
-      # supported-gpus.json of NVIDIA driver 580.196.07, from Ubuntu's
-      # nvidia-kernel-common-580 580.196.07-0ubuntu0.24.04.1 (noble-updates restricted:
+    "580.196.11":
+      # supported-gpus.json of NVIDIA driver 580.196.11, from Ubuntu's
+      # nvidia-kernel-common-580 580.196.11-0ubuntu0.24.04.1 (noble-updates restricted:
       # InRelease signed by the Ubuntu archive keyring; Packages.xz sha256
-      # ca344fb68fe35b59b8cf0003e8502832a06fa9d6b108e5d054d12d89758394aa)
+      # 0bfe6d8396710af152a8cfb34414742c3ccc88fc0dbd9dc668c8c066475f3f3d)
       # cross-checked: the 290 open-module IDs equal NVIDIA's open-gpu-kernel-modules
-      # README at tag 580.196.07 and the Modaliases of nvidia-driver-580-open; the 450
+      # README at tag 580.196.11 and the Modaliases of nvidia-driver-580-open; the 450
       # current IDs equal the Modaliases of nvidia-driver-580
-      # the same file in ubuntu-22.04 (580.196.07-0ubuntu0.22.04.1)
-      # the same file in ubuntu-26.04 (580.196.07-0ubuntu0.26.04.1)
-      source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.196.07-0ubuntu0.24.04.1_amd64.deb
-      package_sha256: 25e7c36011b383804bdecf3f0f939b8fa75b77e9ad692213c75956b9d4b3aab4
+      # the same file in ubuntu-22.04 (580.196.11-0ubuntu0.22.04.1)
+      # the same file in ubuntu-26.04 (580.196.11-0ubuntu0.26.04.1)
+      source: https://archive.ubuntu.com/ubuntu/pool/restricted/n/nvidia-graphics-drivers-580/nvidia-kernel-common-580_580.196.11-0ubuntu0.24.04.1_amd64.deb
+      package_sha256: 2be2df1c48d33113d5fe8b4ed3e96a609a17e166745d9602f18eee1073dfa7ab
       path: usr/share/doc/nvidia-kernel-common-580/supported-gpus.json
       sha256: f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e
       open_module: [
@@ -790,9 +790,9 @@ nvidia_driver_kernels:
   # older build. make lock-pins computes it from the signed primary index
   # the kmp pin comes from (the release's own repositories); make lock-check
   # recomputes it.
-  verified_on: 2026-12-10
+  verified_on: 2026-12-31
   source: >-
-    make lock-pins at 2026-12-10T09:07:05Z: openSUSE's
+    make lock-pins at 2026-12-31T06:40:38Z: openSUSE's
     distribution/leap/16.0/repo/oss, its repomd.xml signed by the pinned
     openSUSE key and the primary index's hash checked; the ksym(...)
     requirements of the pinned nvidia-open-driver-G06-signed-kmp-default

@@ -1235,8 +1235,8 @@ def test_every_verified_driver_pin_has_the_gpu_list_of_its_release(lock: dict[st
     # An rpm release's driver release is that of its pins at the driver's
     # version: dkms is not built per release, and the kmp's kernel suffix is
     # not part of the release.
-    assert "no GPU list for 580.196.07 in" in found[4][2]
-    assert "no GPU list for 580.196.07 in" in found[6][2]
+    assert "no GPU list for 580.196.11 in" in found[4][2]
+    assert "no GPU list for 580.196.11 in" in found[6][2]
 
 
 def test_a_pinned_gpu_list_is_recomputed_and_a_package_gone_is_a_warning(

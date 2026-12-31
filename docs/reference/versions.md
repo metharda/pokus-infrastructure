@@ -117,7 +117,7 @@ Verified on 2026-10-05. Source: Keys downloaded from the listed URLs and fingerp
 
 ## Packages
 
-Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Docker's and the toolkit's rpm pins were found by make lock-pins at 2026-12-09T16:02:36Z in the primary index of each release's repository for both architectures, with repomd.xml's signature by the pinned key and the index's hash checked. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-04T17:52:16Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release's primary index for both architectures, with repomd.xml's signature and the index sha256 checked. Docker on openSUSE Leap, Incus on Fedora and Leap 15.6 and the NVIDIA driver on the RHEL-compatible releases and Leap 16.0: make lock-pins at 2026-12-10T05:37:45Z, from the repositories of ansible/component-sources.yml for both architectures (openSUSE's, SUSE's and NVIDIA's with repomd.xml's signature by the pinned key, Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states it over HTTPS), each index's hash checked. dkms on the RHEL-compatible releases: make lock-pins at 2026-12-30T15:43:28Z, the same way; the version pinned on 2026-12-10 had left EPEL's indexes. verified_on is the oldest of these reads.
+Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.docker.com (apt Packages and rpm repodata for amd64/x86_64 and arm64/aarch64), the NVIDIA container toolkit repository (gh-pages branch of NVIDIA/libnvidia-container); the newest version in each index. Docker's and the toolkit's rpm pins were found by make lock-pins at 2026-12-09T16:02:36Z in the primary index of each release's repository for both architectures, with repomd.xml's signature by the pinned key and the index's hash checked. Tailscale on the apt releases: make lock-pins at 2026-10-17T22:47:21Z, with the signed InRelease and the index sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container toolkit and Tailscale on the versions of the other releases, each found in its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at 2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index, each with the signed InRelease and the index sha256 checked. The NVIDIA driver on the Ubuntu releases: make lock-pins at 2026-12-31T06:40:38Z, the newest version both archive.ubuntu.com (amd64) and ports.ubuntu.com/ubuntu-ports (arm64) list in each release's restricted pocket, each with the signed InRelease and the index sha256 checked. Tailscale on the rpm releases: make lock-pins at 2026-12-09T16:02:36Z, the version of the apt releases in each release's primary index for both architectures, with repomd.xml's signature and the index sha256 checked. Docker on openSUSE Leap and Incus on Fedora and Leap 15.6: make lock-pins at 2026-12-10T05:37:45Z; the NVIDIA driver on the RHEL-compatible releases and Leap 16.0: at 2026-12-31T06:40:38Z; all from the repositories of ansible/component-sources.yml for both architectures (openSUSE's, SUSE's and NVIDIA's with repomd.xml's signature by the pinned key, Fedora's and EPEL's with repomd.xml's sha256 as Fedora's metalink states it over HTTPS), each index's hash checked. dkms on the RHEL-compatible releases: make lock-pins at 2026-12-30T15:43:28Z, the same way; the version pinned on 2026-12-10 had left EPEL's indexes. verified_on is the oldest of these reads.
 
 ### docker
 
@@ -234,40 +234,40 @@ Verified on 2026-10-05. Source: Repository indexes read on 2026-10-05: download.
 
 | Release | Package | Version |
 | --- | --- | --- |
-| ubuntu-24.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.24.04.1` |
-| ubuntu-22.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.22.04.1` |
-| ubuntu-26.04 | nvidia-driver-580-open | `580.196.07-0ubuntu0.26.04.1` |
+| ubuntu-24.04 | nvidia-driver-580-open | `580.196.11-0ubuntu0.24.04.1` |
+| ubuntu-22.04 | nvidia-driver-580-open | `580.196.11-0ubuntu0.22.04.1` |
+| ubuntu-26.04 | nvidia-driver-580-open | `580.196.11-0ubuntu0.26.04.1` |
 | debian-13 | — | TODO(verify) |
 | fedora-43 | — | TODO(verify) |
 | fedora-44 | — | TODO(verify) |
-| el-9 | kmod-nvidia-open-dkms | `3:580.196.07-1.el9` |
-| el-9 | nvidia-driver-cuda | `3:580.196.07-1.el9` |
-| el-9 | nvidia-driver-cuda-libs | `3:580.196.07-1.el9` |
-| el-9 | nvidia-kmod-common | `3:580.196.07-1.el9` |
-| el-9 | nvidia-modprobe | `3:580.196.07-1.el9` |
-| el-9 | nvidia-persistenced | `3:580.196.07-1.el9` |
-| el-9 | libnvidia-ml | `3:580.196.07-1.el9` |
-| el-9 | libnvidia-cfg | `3:580.196.07-1.el9` |
-| el-9 | libnvidia-gpucomp | `3:580.196.07-1.el9` |
+| el-9 | kmod-nvidia-open-dkms | `3:580.196.11-1.el9` |
+| el-9 | nvidia-driver-cuda | `3:580.196.11-1.el9` |
+| el-9 | nvidia-driver-cuda-libs | `3:580.196.11-1.el9` |
+| el-9 | nvidia-kmod-common | `3:580.196.11-1.el9` |
+| el-9 | nvidia-modprobe | `3:580.196.11-1.el9` |
+| el-9 | nvidia-persistenced | `3:580.196.11-1.el9` |
+| el-9 | libnvidia-ml | `3:580.196.11-1.el9` |
+| el-9 | libnvidia-cfg | `3:580.196.11-1.el9` |
+| el-9 | libnvidia-gpucomp | `3:580.196.11-1.el9` |
 | el-9 | dkms | `3.5.1-1.el9` |
-| el-10 | kmod-nvidia-open-dkms | `3:580.196.07-1.el10` |
-| el-10 | nvidia-driver-cuda | `3:580.196.07-1.el10` |
-| el-10 | nvidia-driver-cuda-libs | `3:580.196.07-1.el10` |
-| el-10 | nvidia-kmod-common | `3:580.196.07-1.el10` |
-| el-10 | nvidia-modprobe | `3:580.196.07-1.el10` |
-| el-10 | nvidia-persistenced | `3:580.196.07-1.el10` |
-| el-10 | libnvidia-ml | `3:580.196.07-1.el10` |
-| el-10 | libnvidia-cfg | `3:580.196.07-1.el10` |
-| el-10 | libnvidia-gpucomp | `3:580.196.07-1.el10` |
+| el-10 | kmod-nvidia-open-dkms | `3:580.196.11-1.el10` |
+| el-10 | nvidia-driver-cuda | `3:580.196.11-1.el10` |
+| el-10 | nvidia-driver-cuda-libs | `3:580.196.11-1.el10` |
+| el-10 | nvidia-kmod-common | `3:580.196.11-1.el10` |
+| el-10 | nvidia-modprobe | `3:580.196.11-1.el10` |
+| el-10 | nvidia-persistenced | `3:580.196.11-1.el10` |
+| el-10 | libnvidia-ml | `3:580.196.11-1.el10` |
+| el-10 | libnvidia-cfg | `3:580.196.11-1.el10` |
+| el-10 | libnvidia-gpucomp | `3:580.196.11-1.el10` |
 | el-10 | dkms | `3.5.1-1.el10_3` |
 | opensuse-leap-15.6 | — | TODO(verify) |
-| opensuse-leap-16.0 | nvidia-open-driver-G06-signed-kmp-default | `580.196.07_k6.12.0_160000.41-160000.1.1` |
-| opensuse-leap-16.0 | nvidia-compute-utils-G06 | `580.196.07-lp160.49.1` |
-| opensuse-leap-16.0 | nvidia-compute-G06 | `580.196.07-lp160.49.1` |
-| opensuse-leap-16.0 | nvidia-common-G06 | `580.196.07-lp160.49.1` |
-| opensuse-leap-16.0 | libnvidia-gpucomp-G06 | `580.196.07-lp160.49.1` |
-| opensuse-leap-16.0 | nvidia-modprobe | `580.196.07-lp160.2.1` |
-| opensuse-leap-16.0 | nvidia-persistenced | `580.196.07-lp160.2.1` |
+| opensuse-leap-16.0 | nvidia-open-driver-G06-signed-kmp-default | `580.196.11_k6.12.0_160000.42-160000.1.1` |
+| opensuse-leap-16.0 | nvidia-compute-utils-G06 | `580.196.11-lp160.52.1` |
+| opensuse-leap-16.0 | nvidia-compute-G06 | `580.196.11-lp160.52.1` |
+| opensuse-leap-16.0 | nvidia-common-G06 | `580.196.11-lp160.52.1` |
+| opensuse-leap-16.0 | libnvidia-gpucomp-G06 | `580.196.11-lp160.52.1` |
+| opensuse-leap-16.0 | nvidia-modprobe | `580.196.11-lp160.2.3` |
+| opensuse-leap-16.0 | nvidia-persistenced | `580.196.11-lp160.2.3` |
 
 ### tailscale
 
@@ -307,17 +307,17 @@ Verified on 2026-10-17. Source: make lock-pins at 2026-10-17T22:47:21Z: build 20
 
 ## NVIDIA driver GPU lists
 
-Verified on 2026-12-04. Source: make lock-pins at 2026-12-04T17:55:23Z (the signed index, the package's and the list's sha256 and the cross-checks of each entry's comment)
+Verified on 2026-12-31. Source: make lock-pins at 2026-12-31T06:47:31Z (the signed index, the package's and the list's sha256 and the cross-checks of each entry's comment)
 
 A driver is installed automatically only for a GPU whose PCI device ID is in the open-module list of the pinned release ([Bare-metal hosts](../providers/baremetal.md#which-gpus-get-a-driver)).
 
 | Driver release | File | sha256 | Open-module IDs | Proprietary-only IDs |
 | --- | --- | --- | --- | --- |
-| `580.196.07` | `usr/share/doc/nvidia-kernel-common-580/supported-gpus.json` | `f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e` | 290 | 160 |
+| `580.196.11` | `usr/share/doc/nvidia-kernel-common-580/supported-gpus.json` | `f8d43b150af4c2de345023994312f06d3bf4d94b70d800112056b34d82ba785e` | 290 | 160 |
 
 ## NVIDIA driver kernels
 
-Verified on 2026-12-10. Source: make lock-pins at 2026-12-10T09:07:05Z: openSUSE's distribution/leap/16.0/repo/oss, its repomd.xml signed by the pinned openSUSE key and the primary index's hash checked; the ksym(...) requirements of the pinned nvidia-open-driver-G06-signed-kmp-default against the ksym(...) provides of every kernel-default build there, per architecture, in rpm's order: the oldest build from which on every newer build provides them all.
+Verified on 2026-12-31. Source: make lock-pins at 2026-12-31T06:40:38Z: openSUSE's distribution/leap/16.0/repo/oss, its repomd.xml signed by the pinned openSUSE key and the primary index's hash checked; the ksym(...) requirements of the pinned nvidia-open-driver-G06-signed-kmp-default against the ksym(...) provides of every kernel-default build there, per architecture, in rpm's order: the oldest build from which on every newer build provides them all.
 
 The oldest kernel build from which on the pinned kernel module package of a release loads into every build; the play stops when the running kernel is older ([SUSE family](../distros/suse.md#nvidia-driver)).
 
