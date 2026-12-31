@@ -22,7 +22,7 @@ machine has it, before anything is installed.
 `preflight/requirements.yml` lists every part of the lab with the memory and
 CPU it needs and the disk it takes, each with its source and whether it is
 `estimated` or `measured`. `make generate` compiles it, with the container
-images' sizes of `versions.lock.yml`, the golden images' estimates in their
+images' sizes of `versions.lock.yml`, the golden images' sizes in their
 `image.yaml`, the target profiles of the incus role, the serving profiles'
 GPU minimums (`vllm/profiles/`), the models' VRAM estimates
 (`models.catalog.yml`) and the configured defaults, into
@@ -237,7 +237,7 @@ What is known at install time is checked per mount point, item by item:
   the file system keeps free after the install's other items, below the
   reserve, a warning (doctor's `incus.pool.loop_space_low`); below three image
   volumes, an operator action (`incus.pool.loop_space_full`);
-- each golden image to build, its estimate from its `image.yaml`, twice:
+- each golden image to build, its size from its `image.yaml`, twice:
   the export below the research space and Incus's image store.
 
 What is already on the host (a pulled image, a downloaded model, a built
@@ -246,7 +246,7 @@ counts nothing, so preflight gives the same answer on
 a re-run. When a mount point is short, the host is `unsupported` and the
 shortfall is listed with the largest items first, the ones to shrink, for
 example, with an explicit `incus_pool_size: 300GiB` on a host with 100 GiB
-free, `the Incus pool (loop file): 300.0 GiB, missing 282.3 GiB on /`. The
+free, `the Incus pool (loop file): 300.0 GiB, missing 280.5 GiB on /`. The
 free space kept beside a loop file and the pool's computed size are never
 shrunk: free space on that file system, put the pool on a dedicated device,
 or move what else is there. The check is preflight's alone, so it applies
@@ -262,11 +262,11 @@ its free space rounded down and what is missing rounded up, to a tenth of a
 GiB, so none of them shows a fit where preflight refuses; where it fits, to
 the nearest tenth. Each is rounded on its own, so the need less the free
 space can read up to 0.2 GiB more than what is missing. So 0.001 GiB short
-of the 264.6 GiB that setup needs reads `/ has 264.5 GiB free and these
-choices need 264.6 GiB there`, and the summary's line `264.5 GiB free, 264.6
+of the 260.9 GiB that setup needs reads `/ has 260.8 GiB free and these
+choices need 260.9 GiB there`, and the summary's line `260.8 GiB free, 260.9
 GiB needed at install, 0.1 GiB missing`. The summary's Hardware section
 shows each file system's free space as measured, to the nearest tenth
-(`264.6 GiB free` there).
+(`260.9 GiB free` there).
 
 Under WSL2 the free space preflight measures is the WSL virtual disk's
 (`ext4.vhdx`, which grows up to its maximum size), not the Windows drive's:
@@ -301,8 +301,8 @@ and source, is in `preflight/requirements.yml`; the summary and the
 installer's capacity plan show the parts.
 
 `volume.size` (`incus_pool_volume_size: auto`) is just above the largest
-unpacked image of the blueprints in `images/`: the largest estimate times
-2.5, rounded up, plus 1 GiB for the volume's filesystem, 3 GiB with the
+unpacked image of the blueprints in `images/`: the largest exported size
+times 3.5, rounded up, plus 1 GiB for the volume's filesystem, 3 GiB with the
 default blueprints. Incus refuses an image larger than it, so an image a
 researcher imports, or the platform derives, that is larger cannot be used
 until you raise it; raising it raises the pool's size, so grow the pool

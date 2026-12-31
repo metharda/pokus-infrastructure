@@ -6,7 +6,8 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
 - Input: the blueprints `images/<blueprint>/` (`image.yaml`, schema
   `tools/lockcheck/schema/image-blueprint.schema.json`; `cloud-init.yaml`;
   `provision.yml`; `files/`; `tests/`) and the pins of `versions.lock.yml`:
-  `incus_base_images` (the upstream base by fingerprint per architecture),
+  `incus_base_images` (the upstream base: its root file system by address,
+  sha256 and size, and the image's fingerprint, per architecture),
   `binaries.otelcol_contrib` (the in-image agent package) and
   `containers.target_images` (container images that blueprints with a
   container engine pull by digest).
@@ -29,11 +30,12 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
   4. run the blueprint's tests and record the installed packages;
   5. run the leakage lint (`check`): the build fails on every finding the
      build added that no allow rule covers;
-  6. clean (`files/image-clean.sh`: package caches, shell histories, logs,
-     cloud-init state, machine-id, SSH host keys, host name and the build's
-     own files), stop, and `incus publish` with the alias and the properties
-     `pinka.recipe_commit` (the repository commit, `-dirty` appended when the
-     repository had uncommitted changes), `pinka.built_at` and `pinka.base_fingerprint`,
+  6. clean (`files/image-clean.sh`: package caches, shell histories, logs
+     and logrotate's record of them, cloud-init state, machine-id, SSH host
+     keys, host name and the build's own files), stop, and `incus publish`
+     with the alias and the properties `pinka.recipe_commit` (the
+     repository commit, `-dirty` appended when the repository had
+     uncommitted changes), `pinka.built_at` and `pinka.base_fingerprint`,
      plus Incus's `requirements.nesting` (the blueprint's `nesting`) and
      `description` (a published image starts from its base's metadata, so
      these are always set rather than inherited);
@@ -43,9 +45,16 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
   image files, `SHA256SUMS` and `build.json` (written last), which lists
   every package the build installed (name, version, architecture) for the
   environment fingerprint. Only an image built in the same run is exported.
-  The upstream base is exported once to
-  `/srv/pinka/images/_upstream/<base>/<fingerprint>/` with `SHA256SUMS` and
-  `source.json`, because public image servers rotate their images.
+  The upstream base is fetched once into
+  `/srv/pinka/images/_upstream/<base>/<fingerprint>/`, with `SHA256SUMS` and
+  `source.json` (written last), and imported from there.
+- `/usr/local/libexec/pinka/image-files fetch` downloads the base's root file
+  system, checks its size and sha256, writes the metadata Incus needs
+  (`meta-<fingerprint>.tar`: `metadata.yaml` and the cloud-init templates, the
+  same bytes on every host) and checks the fingerprint of the two together. A
+  transport error, a download that breaks off among them, is tried again, up
+  to 3 attempts; a refused certificate and a file with another size or sha256
+  never are.
 - `/usr/local/libexec/pinka/image-files verify` recomputes an export's
   fingerprint (the sha256 of the tarball, or of the metadata followed by the
   root file system) and writes `SHA256SUMS`.

@@ -10,8 +10,8 @@ base: {blueprint: base}
 type: container
 nesting: false
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.6
+# measured on x86_64: 277 MiB on 2026-12-30, 276 MiB on 2026-12-31.
+estimated_size_gib: 0.28
 packages: [nginx, gunicorn, python3-flask]
 docker_images: []
 services: [nginx, webapp]

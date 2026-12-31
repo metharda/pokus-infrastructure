@@ -1,11 +1,11 @@
 """The ``sandbox`` stage: two targets on two run networks, as a compromised target sees them.
 
-The guest helper (``guest.py sandbox``) copies the golden images' pinned
-base image (``versions.lock.yml`` ``incus_base_images``, by fingerprint for
-the VM's architecture), has the run-network helper create two run
-networks, launches a target on each in ``bench`` with the target profile,
-and runs the in-target probe in each as root. This module names the image
-and compares the report with what a target may reach: Incus's DNS on its
+The guest helper (``guest.py sandbox``) fetches the golden images' pinned
+base image (``versions.lock.yml`` ``incus_base_images``, for the VM's
+architecture) with the images role's own helper, has the run-network helper
+create two run networks, launches a target on each in ``bench`` with the
+target profile, and runs the in-target probe in each as root. This module
+names the image and compares the report with what a target may reach: Incus's DNS on its
 own bridge and its own listener (which shows that it listens), nothing
 else. Every address outside the run networks is first tried from the lab
 host itself (the controls): a check of an address the lab host cannot
@@ -20,6 +20,7 @@ filter nothing may pass.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -30,13 +31,13 @@ INFRA = Path(__file__).resolve().parents[3]
 LOCK = INFRA / "versions.lock.yml"
 # The base image of the golden images the targets are made from.
 BASE_IMAGE = "ubuntu-24.04"
-# A host on the internet: the image server the lab host copies the base from.
-INTERNET = "images.linuxcontainers.org"
-# The stage's limit: five calls of guest.LONG_TIMEOUT (the copy, two
-# launches, two probes), fewer than 30 of guest.CALL_TIMEOUT, the address
+# A host on the internet: the server the lab host downloads the base from.
+INTERNET = "cloud-images.ubuntu.com"
+# The stage's limit: six calls of guest.LONG_TIMEOUT (the fetch, the import,
+# two launches, two probes), fewer than 30 of guest.CALL_TIMEOUT, the address
 # wait, the name lookup of the internet host and the controls, cleanup
 # included, with a margin.
-STAGE_TIMEOUT = 4500.0
+STAGE_TIMEOUT = 5100.0
 # The forwarding counters' chains (guest.EGRESS_CHAINS): before and after
 # every forward filter.
 CHAINS = ("tried", "passed")
@@ -75,7 +76,8 @@ def base_image(arch: str, lock: Path = LOCK) -> tuple[str, str]:
         lock: ``versions.lock.yml``.
 
     Returns:
-        ``(remote, fingerprint)``.
+        ``(base, fingerprint)``: the image as the images role hands it to its
+        helper (``image-files fetch --base``, JSON), and its fingerprint.
 
     Raises:
         SandboxError: When the lock pins none.
@@ -87,7 +89,13 @@ def base_image(arch: str, lock: Path = LOCK) -> tuple[str, str]:
         raise SandboxError(
             f"versions.lock.yml pins no fingerprint of {BASE_IMAGE} for {arch} (incus_base_images)"
         )
-    return str(entry.get("remote") or ""), fingerprint
+    base = {
+        **entry["rootfs"][arch],
+        "name": BASE_IMAGE,
+        "architecture": arch,
+        **{key: entry[key] for key in ("release", "variant", "build")},
+    }
+    return json.dumps(base, sort_keys=True), fingerprint
 
 
 def compare(report: Mapping[str, Any]) -> list[str]:

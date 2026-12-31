@@ -5,10 +5,11 @@
   "description": "What each part of the lab needs, for the requirements computed from the operator's choices. Every number carries its basis (estimated or measured) and its source.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "image_unpack_factor", "components", "training_cap", "disk", "pool", "images", "growth"],
+  "required": ["schema_version", "image_unpack_factor", "golden_unpack_factor", "components", "training_cap", "disk", "pool", "images", "growth"],
   "properties": {
     "schema_version": {"const": 1},
     "image_unpack_factor": {"type": "number", "minimum": 1},
+    "golden_unpack_factor": {"type": "number", "minimum": 1},
     "components": {
       "type": "array",
       "minItems": 1,

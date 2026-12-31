@@ -20,10 +20,12 @@ import yaml
 from pinka_test_distros import guest, sandbox, target_probe
 from test_templates import nft_check
 
+from pinka_lockcheck import baseimage
 from pinka_platform import layout
 
 INFRA = Path(__file__).resolve().parents[3]
 IMAGE = "a" * 64
+BASE = '{"name": "ubuntu-24.04"}'
 SOURCE = "the in-target probe's source"
 
 
@@ -120,6 +122,13 @@ def test_the_probe_runs_as_a_script_on_its_document(tmp_path: Path) -> None:
 # --- the guest helper's check -----------------------------------------------------------------
 
 
+def fetched(directory: Path, base: str, image: str) -> subprocess.CompletedProcess[str]:
+    """The images role's helper: the base image's files are in the directory."""
+    assert directory.is_dir() and (base, image) == (BASE, IMAGE)
+    files = [f"meta-{image}.tar", f"{image}.squashfs"]
+    return subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "files": files}), "")
+
+
 class Host:
     """The lab host's incus CLI, nft and run-network helper, as the check sees them."""
 
@@ -165,8 +174,9 @@ class Host:
             if "image-list" in self.refuse:
                 return self.done(argv, rc=1)
             return self.done(argv, [{"fingerprint": f} for f in self.images])
-        if argv[:2] == ["image", "copy"]:
-            self.images.append(argv[2].split(":", 1)[1])
+        if argv[:2] == ["image", "import"]:
+            assert [Path(f).name for f in argv[2:4]] == [f"meta-{IMAGE}.tar", f"{IMAGE}.squashfs"]
+            self.images.append(IMAGE)
             return self.done(argv)
         if argv[:2] == ["image", "delete"]:
             self.images.remove(argv[2])
@@ -284,10 +294,11 @@ def check(host: Host, reached: bool = True) -> dict[str, Any]:
 
     report = guest.sandbox(
         IMAGE,
-        "images",
+        BASE,
         "images.example.com",
         run=host.run,
         slow=host.run,
+        fetch=fetched,
         firewall=host.firewall,
         helper=host.helper,
         names=lambda: next(names),
@@ -324,8 +335,11 @@ def test_two_targets_on_two_run_networks_and_nothing_left() -> None:
         ]
         for name, net in zip(guest.SANDBOX_TARGETS, NETWORKS, strict=True)
     ]
-    # The image was copied by fingerprint from its server, and deleted again.
-    assert ["image", "copy", f"images:{IMAGE}", "local:"] in host.calls
+    # The image was fetched by its pin, imported, and deleted again.
+    assert [s["name"] for s in report["steps"]][:2] == [
+        "fetch the base image",
+        "import the base image",
+    ]
     assert ["image", "delete", IMAGE, "--project", "default"] in host.calls
     assert report["left"] == [] and not host.images and not host.instances
     assert host.ruleset is None
@@ -418,18 +432,35 @@ def test_counters_that_count_nothing_show_nothing() -> None:
     assert report["left"] == []
 
 
-def test_an_image_already_there_is_neither_copied_nor_deleted() -> None:
+def test_an_image_already_there_is_neither_fetched_nor_deleted() -> None:
     host = Host(image=True)
     report = check(host)
     assert sandbox.compare(report) == []
-    assert not any(c[:2] in (["image", "copy"], ["image", "delete"]) for c in host.calls)
+    assert not any(c[:2] in (["image", "import"], ["image", "delete"]) for c in host.calls)
+    assert "fetch the base image" not in [s["name"] for s in report["steps"]]
     assert host.images == [IMAGE]
+
+
+def test_the_check_ends_within_the_stage() -> None:
+    # Six calls with the long limit (the fetch is not an incus call), the others
+    # with the short one.
+    host = Host()
+    check(host)
+    long_calls = [
+        c for c in host.calls if c[0] == "launch" or c[:2] == ["image", "import"] or SOURCE in c
+    ]
+    assert len(long_calls) == 5
+    others = len(host.calls) + len(host.requests) - len(long_calls)
+    assert others < 30
+    budget = 6 * guest.LONG_TIMEOUT + 30 * guest.CALL_TIMEOUT + guest.ADDRESS_WAIT
+    assert budget < sandbox.STAGE_TIMEOUT
 
 
 def test_an_image_store_that_gives_no_list_is_never_written() -> None:
     host = Host(image=True, refuse=["image-list"])
     report = check(host)
-    assert not any(c[:2] in (["image", "copy"], ["image", "delete"]) for c in host.calls)
+    assert not any(c[:2] in (["image", "import"], ["image", "delete"]) for c in host.calls)
+    assert "fetch the base image" not in [s["name"] for s in report["steps"]]
     assert "step failed: list the images (exit 1: no list)" in sandbox.compare(report)
 
 
@@ -509,10 +540,11 @@ def test_cleanup_runs_after_an_error() -> None:
     with pytest.raises(RuntimeError):
         guest.sandbox(
             IMAGE,
-            "images",
+            BASE,
             "images.example.com",
             run=host.run,
             slow=host.run,
+            fetch=fetched,
             firewall=host.firewall,
             helper=host.helper,
             names=iter(NETWORKS).__next__,
@@ -573,10 +605,11 @@ def test_the_default_control_is_the_in_target_probe_s_tcp_check(
     host = Host()
     report = guest.sandbox(
         IMAGE,
-        "images",
+        BASE,
         "images.example.com",
         run=host.run,
         slow=host.run,
+        fetch=fetched,
         firewall=host.firewall,
         helper=host.helper,
         names=iter(NETWORKS).__next__,
@@ -600,14 +633,14 @@ def test_the_sandbox_command(
 ) -> None:
     seen: list[tuple[str, str, str]] = []
 
-    def fake(image: str, remote: str, internet: str) -> dict[str, Any]:
-        seen.append((image, remote, internet))
+    def fake(image: str, base: str, internet: str) -> dict[str, Any]:
+        seen.append((image, base, internet))
         return {"left": []}
 
     monkeypatch.setattr(guest, "sandbox", fake)
-    argv = ["sandbox", "--image", IMAGE, "--remote", "images", "--internet", "example.com"]
+    argv = ["sandbox", "--image", IMAGE, "--base", BASE, "--internet", "example.com"]
     assert guest.main(argv) == 0
-    assert seen == [(IMAGE, "images", "example.com")]
+    assert seen == [(IMAGE, BASE, "example.com")]
     assert json.loads(capsys.readouterr().out) == {"ok": True, "left": []}
 
 
@@ -626,8 +659,8 @@ def good_report(**changes: Any) -> dict[str, Any]:
         ({"egress": []}, "the forwarding counters of r-aaaaaaaaaaaa were not read"),
         ({"left": ["instance ptd-sandbox-b"]}, "left behind: instance ptd-sandbox-b"),
         (
-            {"steps": [{"name": "copy the base image", "rc": 1, "output": "no such image"}]},
-            "step failed: copy the base image (exit 1: no such image)",
+            {"steps": [{"name": "fetch the base image", "rc": 1, "output": "HTTP 404"}]},
+            "step failed: fetch the base image (exit 1: HTTP 404)",
         ),
     ],
 )
@@ -688,7 +721,11 @@ def test_the_base_image_is_the_golden_images_pinned_base(tmp_path: Path) -> None
     lock = yaml.safe_load((INFRA / "versions.lock.yml").read_text(encoding="utf-8"))
     pinned = lock["incus_base_images"]["images"][sandbox.BASE_IMAGE]
     for arch in ("x86_64", "aarch64"):
-        assert sandbox.base_image(arch) == (pinned["remote"], pinned["fingerprints"][arch])
+        base, fingerprint = sandbox.base_image(arch)
+        # What the images role hands its helper (test_images.py compares that).
+        assert json.loads(base) == baseimage.describe(sandbox.BASE_IMAGE, pinned, arch)
+        assert fingerprint == pinned["fingerprints"][arch]
+        assert f"https://{sandbox.INTERNET}/" in base
     assert pinned["type"] == "container"
     for bad in ("", "unverified", "A" * 64, "a" * 63):
         pinned["fingerprints"]["x86_64"] = bad
@@ -696,7 +733,6 @@ def test_the_base_image_is_the_golden_images_pinned_base(tmp_path: Path) -> None
         path.write_text(yaml.safe_dump(lock), encoding="utf-8")
         with pytest.raises(sandbox.SandboxError, match=r"pins no fingerprint of ubuntu-24\.04"):
             sandbox.base_image("x86_64", path)
-    assert sandbox.INTERNET == "images.linuxcontainers.org"
 
 
 def test_the_guest_and_the_comparison_name_the_same_checks() -> None:

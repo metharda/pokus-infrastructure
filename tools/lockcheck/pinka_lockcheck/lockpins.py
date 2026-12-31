@@ -49,10 +49,12 @@ before it is committed. It covers:
 * the DCGM exporter image: the newest release tag on nvcr.io, cross-checked
   with the release's own ``hack/versions.env`` on GitHub, and its index
   digest and platforms;
-* the Incus base images of the golden image pipeline: the newest build of
-  each pinned alias on images.linuxcontainers.org, whose fingerprint (the
-  sha256 of the metadata and root file system together) is computed from the
-  downloads and must equal the index;
+* the base images of the golden image pipeline: the newest dated build of
+  Canonical's cloud image of the pinned release and variant. Its
+  ``SHA256SUMS`` must carry a valid signature of the cloud image keyring of
+  the machine (``/usr/share/keyrings``) and name the root file system's
+  sha256, which is computed from the download too, together with the
+  fingerprint (:mod:`pinka_lockcheck.baseimage`);
 * GitHub's SSH host keys: from GitHub's meta API, GitHub's documentation and
   the server itself (``ssh-keyscan``); every reachable source must agree, at
   least two must be reachable, and each fingerprint is computed from its key.
@@ -101,7 +103,7 @@ from typing import Any
 
 import yaml
 
-from pinka_lockcheck import aptindex, checks, net, nvidia_gpus, openpgp, rpmindex
+from pinka_lockcheck import aptindex, baseimage, checks, net, nvidia_gpus, openpgp, rpmindex
 
 # The components whose apt releases come from a vendor repository, and the
 # repository keys this tool pins (the other vendor keys come from the lock).
@@ -183,13 +185,13 @@ DCGM_IMAGE = "nvcr.io/nvidia/k8s/dcgm-exporter"
 DCGM_VERSIONS = "https://raw.githubusercontent.com/NVIDIA/dcgm-exporter/{tag}/hack/versions.env"
 # Release tags of the exporter since 4.8.4 are its own version only.
 DCGM_TAG_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)\Z")
-IMAGE_REMOTES = {"images": "https://images.linuxcontainers.org"}
-SIMPLESTREAMS = "/streams/v1/images.json"
-# The fingerprint field and the root file system of each image type.
-IMAGE_TYPES = {
-    "container": ("combined_squashfs_sha256", "squashfs"),
-    "virtual-machine": ("combined_disk-kvm-img_sha256", "disk-kvm.img"),
+# Canonical's dated cloud image builds per variant, and the keyring that signs them.
+CLOUD_IMAGES = {
+    "minimal": "https://cloud-images.ubuntu.com/minimal/releases/{release}/",
+    "server": "https://cloud-images.ubuntu.com/releases/{release}/",
 }
+CLOUD_KEYRING = "/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg"
+CLOUD_BUILD_RE = re.compile(r'href="release-([0-9]{8}(?:\.[0-9]+)?)/"')
 GITHUB_META = "https://api.github.com/meta"
 GITHUB_DOCS = "https://raw.githubusercontent.com/github/docs/main/data/reusables/ssh/{name}.md"
 SSH_KEY_TYPES = ("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa")
@@ -215,15 +217,6 @@ class NotBuiltError(PinError):
     leaves as ``TODO(verify)`` may still be in this state; any other failure
     is one.
     """
-
-
-def _hash_into(url: str, digest: Any) -> None:  # noqa: ANN401 - a hashlib object
-    class _Sink:
-        def write(self, chunk: bytes) -> int:
-            digest.update(chunk)
-            return len(chunk)
-
-    net.sha256_of_url(url, out=_Sink())  # type: ignore[arg-type]
 
 
 def _keyscan(host: str) -> str | None:
@@ -256,22 +249,25 @@ class Network:
 
     Attributes:
         download: ``url -> content`` (small files).
-        hash_into: Streams a URL into a hash object (large files).
+        stream: Streams a URL into a file-like object and returns its sha256
+            (large files).
         registry_json: ``(image, path) -> (headers, JSON)`` from a registry's v2 API
             (header names in lower case).
         keyscan: ``host -> ssh-keyscan output``, or None when it cannot run.
         gpgv: ``(keyring, signed) -> signed text``, the text gpgv verified (its
             output); raises :class:`PinError` on a bad signature.
-        read_file: ``path -> content`` of a local file (the Ubuntu archive keyring).
+        read_file: ``path -> content`` of a local file (the keyrings of the
+            Ubuntu archive and of its cloud images).
         extract: ``(deb, path) -> content`` of a file inside a Debian package.
         now: The current time (aware), for the release files' ``Valid-Until``.
         verify_detached: ``(keyring, signature, data)``; raises
-            :class:`rpmindex.RpmIndexError` on a bad signature (``repomd.xml``).
+            :class:`rpmindex.RpmIndexError` on a bad signature (``repomd.xml``,
+            the cloud images' ``SHA256SUMS``).
         zstd: Decompresses zstd data (an rpm primary index).
     """
 
     download: Callable[[str], bytes] = net.download
-    hash_into: Callable[[str, Any], None] = _hash_into
+    stream: baseimage.Stream = net.sha256_of_url
     registry_json: Callable[[str, str], tuple[Mapping[str, str], Any]] = net.registry_json
     keyscan: Callable[[str], str | None] = _keyscan
     gpgv: Callable[[bytes, bytes], str] = _gpgv
@@ -964,78 +960,75 @@ def pin_dcgm(network: Network) -> ImagePin:
 
 @dataclass
 class BaseImagePin:
-    """The fingerprints of one pinned base image.
+    """The newest build of one pinned base image.
 
     Attributes:
         name: The key under ``incus_base_images.images``.
+        build: The build's date.
+        rootfs: ``{arch: {url, sha256, size}}``.
         fingerprints: ``{arch: fingerprint}``.
         notes: Lines for the review.
     """
 
     name: str
+    build: str
+    rootfs: dict[str, dict[str, Any]]
     fingerprints: dict[str, str]
     notes: list[str]
 
 
 def pin_base_image(network: Network, name: str, entry: Mapping[str, Any]) -> BaseImagePin:
-    """The newest build of a pinned alias, its fingerprint computed from the downloads.
+    """The newest build of a base image, checked against Canonical's signed sums.
 
     Raises:
-        PinError: If the alias, a build or its files are missing, or the sums differ.
+        PinError: If the builds, the signature or a root file system are
+            missing or do not check out.
     """
-    server = IMAGE_REMOTES.get(str(entry["remote"]))
-    if server is None:
-        raise PinError(f"{name}: unknown remote {entry['remote']!r}")
-    field_name, root_type = IMAGE_TYPES[str(entry["type"])]
-    streams = json.loads(network.download(server + SIMPLESTREAMS))
-    fingerprints: dict[str, str] = {}
-    notes = []
-    for arch in entry["fingerprints"]:
-        apt_arch = APT_ARCHES[arch]
-        products = [
-            p
-            for p in streams.get("products", {}).values()
-            if entry["alias"] in str(p.get("aliases", "")).split(",") and p.get("arch") == apt_arch
-        ]
-        if len(products) != 1:
-            raise PinError(
-                f"{name}: {len(products)} products with alias {entry['alias']} ({apt_arch})"
-            )
-        builds = products[0].get("versions") or {}
-        candidates = [
-            (version, items)
-            for version, build in sorted(builds.items())
-            if (items := build.get("items") or {})
-        ]
-        if not candidates:
-            raise PinError(f"{name}: no build of {entry['alias']} ({apt_arch})")
-        version, items = candidates[-1]
-        meta = next((i for i in items.values() if i.get("ftype") == "incus.tar.xz"), None)
-        root = next((i for i in items.values() if i.get("ftype") == root_type), None)
-        if meta is None or root is None or not meta.get(field_name):
-            raise PinError(
-                f"{name}: build {version} ({apt_arch}) lacks its metadata or root file system"
-            )
-        digest = hashlib.sha256()
-        for item in (meta, root):
-            network.hash_into(f"{server}/{item['path']}", digest)
-        computed = digest.hexdigest()
-        if computed != meta[field_name]:
-            raise PinError(
-                f"{name}: build {version} ({apt_arch}) sums to {computed}, "
-                f"the index says {meta[field_name]}"
-            )
-        fingerprints[arch] = computed
-        notes.append(
-            f"{arch}: build {version} of {len(builds)} on the server "
-            f"({', '.join(sorted(builds))}); the fingerprint computed from incus.tar.xz and "
-            "the root file system equals the index"
-        )
-    notes.append(
-        "the server keeps only its newest builds (a few days): pin right before the first "
-        "golden image build; afterwards the lab's export serves the base"
+    server = CLOUD_IMAGES[str(entry["variant"])].format(release=entry["release"])
+    listing = network.download(server).decode(errors="replace")
+    builds = sorted(
+        set(CLOUD_BUILD_RE.findall(listing)), key=lambda b: [int(part) for part in b.split(".")]
     )
-    return BaseImagePin(name, fingerprints, notes)
+    if not builds:
+        raise PinError(f"{name}: no dated build on {server}")
+    build = builds[-1]
+    base = f"{server}release-{build}/"
+    sums = network.download(base + "SHA256SUMS")
+    try:
+        keyring = network.read_file(CLOUD_KEYRING)
+    except OSError as exc:
+        raise PinError(
+            f"the cloud image keyring {CLOUD_KEYRING} cannot be read ({exc}); install it"
+            " (Ubuntu's package ubuntu-keyring)"
+        ) from exc
+    try:
+        network.verify_detached(keyring, network.download(base + "SHA256SUMS.gpg"), sums)
+    except rpmindex.RpmIndexError as exc:
+        raise PinError(f"{base}SHA256SUMS: {exc}") from exc
+    listed = {
+        file.lstrip("*"): sha256
+        for sha256, _, file in (line.partition(" ") for line in sums.decode().splitlines())
+    }
+    newest = {**entry, "build": build, "rootfs": {}}
+    pin = BaseImagePin(name, build, {}, {}, [])
+    for arch in entry["fingerprints"]:
+        suffix = f"-{entry['variant']}-cloudimg-{APT_ARCHES[arch]}.squashfs"
+        files = [file for file in listed if file.endswith(suffix)]
+        if len(files) != 1:
+            raise PinError(f"{name}: {len(files)} files *{suffix} in {base}SHA256SUMS")
+        url = base + files[0]
+        found = baseimage.measure(url, baseimage.describe(name, newest, arch), network.stream)
+        if found.sha256 != listed[files[0]]:
+            raise PinError(
+                f"{url}: its sha256 is {found.sha256}, SHA256SUMS says {listed[files[0]]}"
+            )
+        pin.rootfs[arch] = {"url": url, "sha256": found.sha256, "size": found.size}
+        pin.fingerprints[arch] = found.fingerprint
+    pin.notes.append(
+        f"build {build}, the newest of {len(builds)} on {server} (the oldest: {builds[0]}); "
+        "SHA256SUMS signed by the cloud image keyring, each sha256 computed from the download"
+    )
+    return pin
 
 
 # --- GitHub's SSH host keys ---------------------------------------------------------------------
@@ -1649,7 +1642,7 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
             continue
         rendered = ", ".join(f"{platform}: {size}" for platform, size in sorted(sizes.items()))
         out.append(f"{name}: {{sizes: {{{rendered}}}}}")
-    out.append("# --- incus_base_images.images.<name>.fingerprints")
+    out.append("# --- incus_base_images.images.<name>")
     for name, entry in lock["incus_base_images"]["images"].items():
         try:
             base = pin_base_image(network, name, entry)
@@ -1657,7 +1650,11 @@ def run(  # noqa: PLR0912, PLR0915 - one block per section
             failed.append(f"incus_base_images.images.{name}: {exc}")
             out.append(f"# {name}: NOT PINNED: {exc}")
             continue
-        out += [f"{name}:", *_comment(base.notes, "  "), "  fingerprints:"]
+        out += [f"{name}:", *_comment(base.notes, "  "), f'  build: "{base.build}"', "  rootfs:"]
+        for arch, root in base.rootfs.items():
+            out += [f"    {arch}:", f'      url: "{root["url"]}"']
+            out += [f'      sha256: "{root["sha256"]}"', f"      size: {root['size']}"]
+        out += ["  fingerprints:"]
         out += [f'    {arch}: "{fp}"' for arch, fp in base.fingerprints.items()]
     out.append("# --- nvidia_driver_gpus.releases")
     try:

@@ -30,5 +30,9 @@ images_leakage_patterns:
 images_leakage_allow:
   # "default", "DefaultLimitCORE", "default_server": every distribution file has them.
   - {match: "(?i)default"}
+  # Three CD-ROM drives of 1994 in the comments of sysstat's device names.
+  - {match: "(?<![A-Za-z0-9_-])(?:CDU-535|CM-205|CM-206)(?![A-Za-z0-9_-])", path: "etc/sysstat/sysstat\\.ioconf"}
+  # Character sets in the lists of the package locales, which PostgreSQL brings.
+  - {match: "(?<![A-Za-z0-9_-])(?:ISO-8859-[0-9]{1,2}|TIS-620)(?![A-Za-z0-9_-])", path: "etc/locale\\.(?:alias|gen)"}
   # Comments of the stock Redis configuration ("in the worst scenario").
   - {match: "(?i)scenarios?", path: "etc/redis/redis\\.conf"}

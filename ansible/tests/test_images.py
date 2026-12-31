@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import bz2
+import errno
 import gzip
 import hashlib
 import io
@@ -17,8 +18,12 @@ import json
 import lzma
 import os
 import re
+import ssl
 import tarfile
+import urllib.error
+import urllib.request
 from collections.abc import Callable
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +46,7 @@ from ansible_testlib import (
     render_file,
     template_value,
 )
-from pinka_lockcheck import checks
+from pinka_lockcheck import baseimage, checks
 
 IMAGES = INFRA / "images"
 SCHEMA = INFRA / "tools" / "lockcheck" / "schema" / "image-blueprint.schema.json"
@@ -643,6 +648,35 @@ def test_benign_words_are_cut_out_and_the_rest_is_checked(text: str, expected: l
     assert added(text) == expected
 
 
+def test_sysstat_names_three_old_drives() -> None:
+    """Comments of a stock file with words of a scenario identifier's form."""
+    path = "etc/sysstat/sysstat.ioconf"
+    assert added("# CDU-535, CM-205 and CM-206 CD-ROM drives\n", path) == []
+    assert added("SCN-001 XCM-205 CM-205-x CM-2051\n", path) == [
+        "CM-205-x",
+        "CM-2051",
+        "SCN-001",
+        "XCM-205",
+    ]
+    assert added("CM-205\n", "etc/sysstat/sysstat") == ["CM-205"]
+
+
+@pytest.mark.parametrize("path", ["etc/locale.alias", "etc/locale.gen"])
+def test_the_locale_lists_name_character_sets(path: str) -> None:
+    """PostgreSQL brings the package locales, which the base image lacks."""
+    assert (
+        added("et_EE.ISO-8859-15 ISO-8859-15\nbokmal nb_NO.ISO-8859-1\nth_TH TIS-620\n", path) == []
+    )
+    assert added("SCN-001 ISO-8859-150 ISO-8859-1-x TIS-6201 ISO-8860-1\n", path) == [
+        "ISO-8859-1-x",
+        "ISO-8859-150",
+        "ISO-8860-1",
+        "SCN-001",
+        "TIS-6201",
+    ]
+    assert added("ISO-8859-1\n", "etc/locale.conf") == ["ISO-8859-1"]
+
+
 def test_path_limited_allow_rules() -> None:
     comment = "# lose data in the worst scenario\n"
     assert added(comment, "etc/redis/redis.conf") == []
@@ -819,6 +853,223 @@ def test_helper_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     )
     assert image_files.main(["verify", "--dir", str(tmp_path), "--fingerprint", "f" * 64]) == 1
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+# --- the pinned base image ----------------------------------------------------------------
+
+UPSTREAM = LOCK["incus_base_images"]["images"]["ubuntu-24.04"]
+ROOTFS = b"a root file system"
+METADATA_SHA256 = "5b444a057dd218976088129fc6157d416408439a24b97da580797c48c70285e2"
+
+
+def role_base(arch: str) -> dict[str, Any]:
+    """The base image as the role hands it to its helper (upstream.yml, templated)."""
+    facts = task("upstream.yml", "Describe the upstream export")["ansible.builtin.set_fact"]
+    variables = {
+        "images_upstream": UPSTREAM,
+        "images_spec": spec("base"),
+        "ansible_facts": {"architecture": arch},
+    }
+    value = evaluate(expression(facts["images_upstream_base"]), variables)
+    assert isinstance(value, dict)
+    return value
+
+
+def pinned(data: bytes = ROOTFS) -> tuple[dict[str, Any], str]:
+    """A base image whose root file system is ``data``, and its fingerprint."""
+    base = role_base("x86_64") | {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+    return base, hashlib.sha256(image_files.base_metadata(base) + data).hexdigest()
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+def test_the_role_and_the_lock_tools_describe_the_same_base_image(arch: str) -> None:
+    assert role_base(arch) == baseimage.describe("ubuntu-24.04", UPSTREAM, arch)
+    assert set(role_base(arch)) == set(image_files.BASE_KEYS)
+
+
+def test_the_metadata_of_the_base_image_is_the_same_bytes_everywhere() -> None:
+    """Another tarball would be another fingerprint: the lock's pins would be wrong.
+
+    A change of the metadata changes these sums: renew the fingerprints in
+    versions.lock.yml with it and raise every blueprint's version.
+    """
+    base = dict(zip(image_files.BASE_KEYS, ("ubuntu-24.04", "noble", "minimal"), strict=False))
+    base |= {"build": "20261211", "architecture": "x86_64"}
+    data = image_files.base_metadata(base)
+    assert hashlib.sha256(data).hexdigest() == METADATA_SHA256
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        members = tar.getmembers()
+        meta = yaml.safe_load(tar.extractfile("metadata.yaml") or b"")
+    assert members[0].name == "metadata.yaml"
+    assert {(m.uid, m.gid, m.uname, m.gname, m.mtime) for m in members} == {
+        (0, 0, "", "", meta["creation_date"])
+    }
+    # Incus fills in the host name and cloud-init's seed; every template it names is there.
+    used = {t["template"] for t in meta["templates"].values()}
+    assert {f"templates/{name}" for name in used} == {m.name for m in members if "/" in m.name}
+    assert {f"/var/lib/cloud/seed/nocloud-net/{f}" for f in ("user-data", "meta-data")} <= set(
+        meta["templates"]
+    )
+    # Nothing of the lab's in what every target is made from.
+    assert b"pinka" not in data.lower()
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [("name", "a\nb"), ("release", ""), ("build", "today"), ("variant", "x: y"), ("build", None)],
+)
+def test_the_metadata_takes_only_names_and_dates(key: str, value: object) -> None:
+    with pytest.raises(ValueError, match=f"the base image's {key} is"):
+        image_files.base_metadata(role_base("x86_64") | {key: value})
+
+
+def test_fetch_makes_the_export_of_the_base_image(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, fingerprint = pinned()
+
+    def get(url: str, path: Path, sha256: str, size: int) -> None:
+        assert (url, sha256, size) == (base["url"], base["sha256"], base["size"])
+        path.write_bytes(ROOTFS)
+
+    monkeypatch.setattr(image_files.fetch, "__defaults__", (get,))
+    args = ["--dir", str(tmp_path), "--fingerprint", fingerprint]
+    # What a run that stopped halfway left is written again.
+    (tmp_path / f"{fingerprint}.squashfs").write_bytes(b"half")
+    (tmp_path / f"meta-{fingerprint}.tar").write_bytes(b"")
+    (tmp_path / "SHA256SUMS").write_text("of another file\n")
+    assert image_files.main(["fetch", *args, "--base", json.dumps(base)]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["files"] == [f"meta-{fingerprint}.tar", f"{fingerprint}.squashfs"]
+    assert (tmp_path / f"{fingerprint}.squashfs").read_bytes() == ROOTFS
+    assert f"{base['sha256']}  {fingerprint}.squashfs" in (tmp_path / "SHA256SUMS").read_text()
+    # What the role checks before every import.
+    assert image_files.main(["verify", *args]) == 0
+    capsys.readouterr()
+    # The metadata of another build does not make the pinned fingerprint.
+    other = json.dumps(base | {"build": "20200101"})
+    assert image_files.main(["fetch", *args, "--base", other]) == 1
+    assert "the files hash to" in json.loads(capsys.readouterr().out)["error"]
+    for wrong in (
+        ["fetch", *args],
+        ["verify", *args, "--base", other],
+        ["fetch", *args, "--base", "[]"],
+    ):
+        with pytest.raises(SystemExit):
+            image_files.main(wrong)
+
+
+class Answer(io.BytesIO):
+    """What urlopen returns: a body that may end early, and what the server says of it."""
+
+    def __init__(self, body: bytes, url: str, length: int | None = None) -> None:
+        super().__init__(body)
+        self.url = url
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+
+
+def test_a_download_is_kept_only_with_the_pinned_sum(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url, path, waits = "https://example.com/root.squashfs", tmp_path / "root", list[float]()
+    good, size = hashlib.sha256(ROOTFS).hexdigest(), len(ROOTFS)
+    answers: list[object] = []
+
+    def urlopen(asked: str, timeout: float) -> Answer:
+        assert asked == url and timeout > 0
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, bytes):
+            return Answer(answer, url)
+        assert isinstance(answer, Answer)
+        return answer
+
+    def error(code: int) -> urllib.error.HTTPError:
+        return urllib.error.HTTPError(url, code, "", Message(), None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    # A transport error and a body that broke off are tried again; what an
+    # interrupted run left goes.
+    part = tmp_path / "root.part"
+    part.write_bytes(b"left over, longer than the file " * 9)
+    answers[:] = [error(503), Answer(ROOTFS[:-1], url, size), ROOTFS]
+    image_files.download(url, path, good, size, waits.append)
+    assert (path.read_bytes(), waits) == (ROOTFS, list(image_files.DELAYS))
+    path.unlink()
+    refused = ssl.SSLCertVerificationError("certificate has expired")
+    refused.reason = "CERTIFICATE_VERIFY_FAILED"  # as OpenSSL's own errors have it
+    for given, message, left in (
+        ([b"X" * size, ROOTFS], "the pinned one is", 1),  # another file: never again
+        ([ROOTFS + b"more", ROOTFS], "larger than the pinned", 1),
+        ([Answer(ROOTFS[:-1], url, size - 1), ROOTFS], f"{size - 1} bytes, the pinned size", 1),
+        ([Answer(ROOTFS, "http://example.com/x"), ROOTFS], "redirected to a non-https", 1),
+        ([urllib.error.URLError(refused), ROOTFS], "certificate has expired", 1),
+        ([error(404), ROOTFS], "HTTP 404", 1),
+        ([refused, ROOTFS], "certificate has expired", 1),
+        (
+            [urllib.error.URLError("no route"), TimeoutError(), error(429)],
+            "HTTP 429 \\(3 attempts\\)",
+            0,
+        ),
+        (
+            [ConnectionResetError(), ssl.SSLError("bad record"), OSError(errno.EHOSTUNREACH, "no")],
+            "3 attempts",
+            0,
+        ),
+        (
+            [OSError(errno.ENETUNREACH, "no"), OSError(errno.ENETDOWN, "no"), error(408)],
+            "HTTP 408 \\(3 attempts\\)",
+            0,
+        ),
+    ):
+        answers[:] = given
+        with pytest.raises(ValueError, match=message):
+            image_files.download(url, path, good, size, waits.append)
+        assert len(answers) == left
+        assert list(tmp_path.iterdir()) == []
+    with pytest.raises(ValueError, match="not an https address"):
+        image_files.download("http://example.com/x", path, good, size)
+    # An error of this host's own, such as a full disk: once.
+    answers[:] = [OSError(errno.ENOSPC, "No space left on device"), ROOTFS]
+    with pytest.raises(OSError, match="No space left"):
+        image_files.download(url, path, good, size, waits.append)
+    assert len(answers) == 1
+
+
+def test_the_base_image_is_fetched_once_and_checked_before_every_import() -> None:
+    tasks = load_yaml(TASKS / "upstream.yml")
+    names = [t["name"] for t in tasks]
+    fetch, check, load = (
+        names.index(name)
+        for name in (
+            "Fetch and export the upstream base image",
+            "Check the upstream export before importing it",
+            "Import the upstream base image from its export",
+        )
+    )
+    assert fetch < check < load == len(tasks) - 1
+    # source.json says that the export is complete, so it comes last.
+    (looked,) = [t for t in tasks if t.get("register") == "images_upstream_record"]
+    assert looked["ansible.builtin.stat"]["path"].endswith("/source.json")
+    assert tasks[fetch]["when"] == "not images_upstream_record.stat.exists"
+    written = tasks[fetch]["block"][-1]["ansible.builtin.copy"]
+    assert written["dest"] == looked["ansible.builtin.stat"]["path"]
+    assert "Restrict the upstream export to the lab's admins" in [
+        t["name"] for t in tasks[fetch]["block"][:-1]
+    ]
+    failed = tasks[check]["failed_when"]
+    assert "rc != 0" in failed and "not (images_upstream_verify.stdout | from_json).ok" in failed
+    assert tasks[check]["when"] == tasks[load]["when"] == "not images_upstream_present"
+    # Nothing asks an image server for a name or a fingerprint.
+    assert "image, copy" not in str(tasks) and "'copy'" not in str(tasks)
+
+
+def test_no_recipe_hands_its_input_to_another_account_as_a_path() -> None:
+    """``/dev/stdin`` is opened again, which another account than its owner may not."""
+    files = [p for d in (IMAGES, INFRA / "ansible" / "roles") for p in d.rglob("*") if p.is_file()]
+    assert files
+    assert [p for p in files if b"/dev/stdin" in p.read_bytes()] == []
 
 
 # metadata.yaml in the form Incus 6.0.7 writes it at publication
@@ -1356,6 +1607,7 @@ def test_clean_step_removes_identity_and_history() -> None:
         "apt-get clean",
         ".bash_history",
         "/var/log",
+        "/var/lib/logrotate/status",
         "cloud-init clean --logs --machine-id",
         "/etc/ssh/ssh_host_*",
         "/etc/hostname",

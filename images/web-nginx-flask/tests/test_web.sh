@@ -20,4 +20,5 @@ until curl -fsS http://127.0.0.1/health >/dev/null 2>&1; do
 done
 [ "$(curl -fsS http://127.0.0.1/health | jq -r .status)" = ok ] || fail "/health is not ok"
 curl -fsS http://127.0.0.1/ | grep -q "hello" || fail "the page is wrong"
+logrotate --force /etc/logrotate.conf || fail "logrotate cannot rotate every log"
 echo "test_web: ok"

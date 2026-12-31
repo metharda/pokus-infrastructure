@@ -851,11 +851,11 @@ class Test:
     def sandbox(self) -> None:
         """Two targets on two run networks reach only their bridge's DNS and their own listener."""
         try:
-            remote, image = sandbox_mod.base_image(self.settings.arch)
+            base, image = sandbox_mod.base_image(self.settings.arch)
         except sandbox_mod.SandboxError as exc:
             raise StageError(str(exc)) from exc
         argv = refplat.guest(
-            "sandbox", "--image", image, "--remote", remote, "--internet", sandbox_mod.INTERNET
+            "sandbox", "--image", image, "--base", base, "--internet", sandbox_mod.INTERNET
         )
         kept: dict[str, Any] = {}
         try:
@@ -908,10 +908,10 @@ class Test:
         report: dict[str, Any] = {}
         try:
             try:
-                remote, image = sandbox_mod.base_image(self.settings.arch)
+                base, image = sandbox_mod.base_image(self.settings.arch)
             except sandbox_mod.SandboxError as exc:
                 raise StageError(str(exc)) from exc
-            argv = refplat.guest("build-offline", "--image", image, "--remote", remote)
+            argv = refplat.guest("build-offline", "--image", image, "--base", base)
             report = self._answer(
                 "images", argv, "the offline build check", timeout=offline.STAGE_TIMEOUT
             )

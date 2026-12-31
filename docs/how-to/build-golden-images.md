@@ -4,7 +4,7 @@ type: how-to
 audience: [operator, scenario-author]
 applies_to: {infra: ">=0.1"}
 last_verified: {date: null, rc: null, by: null}
-description: Pin the upstream base image, build the blueprints of images/, change a blueprint, handle a failed build, a leakage finding or a refused alias, and check the exports.
+description: Renew the upstream base image's pin, build the blueprints of images/, change a blueprint, handle a failed build, a leakage finding or a refused alias, and check the exports.
 ---
 
 # How to build, test and export golden images
@@ -20,30 +20,31 @@ pipeline.
     - A lab host provisioned at least once (Incus with the `build` project and
       the `pinka-build0` network), and an admin account on it (member of
       `pinka-admin`) in the checkout bootstrap runs from.
-    - Internet access from the lab host: the build downloads the base image,
-      Ubuntu packages, the agent package and preloaded container images.
+    - Internet access from the lab host: the build downloads the base image
+      from `cloud-images.ubuntu.com`, Ubuntu packages, the agent package and
+      preloaded container images.
     - Room in the Incus pool for one build instance at a time
       (`incus_build_instance.root_size`) and in `/srv/pinka/images` for every
       exported image and the exported base.
 
-## Pin the upstream base image
+## Renew the upstream base image
 
-The role refuses to build while `versions.lock.yml` has no verified
-fingerprint of the base image for the host's architecture
-(`incus_base_images`). If the fingerprints there are still marked as
-unverified, read the current ones from the image server:
+The base is a dated build of Ubuntu's minimal cloud image, pinned in
+`versions.lock.yml` (`incus_base_images`). The build stays on Canonical's
+server, so a new lab needs no new pin. Renew it when you want the packages
+of a newer build in the images:
 
-<!-- qa:skip reason="needs access to images.linuxcontainers.org" -->
-```bash
-incus image list images:ubuntu/24.04/cloud --format json \
-  | jq -r '.[] | select(.type == "container") | [.architecture, .fingerprint] | @tsv'
-```
+1. Run `make lock-pins` and paste its block of `incus_base_images`, as
+   described in [How to pin the vendor sources](pin-vendor-sources.md).
+2. Raise the `version` of every blueprint: the base of each one changes, and
+   the role does not rebuild a version that has an image.
+3. Check the new pin, which downloads the root file system of each
+   architecture:
 
-Write each architecture's fingerprint (all 64 characters) under
-`incus_base_images.images.ubuntu-24.04.fingerprints`, with today's date in
-`verified_on`, as described in [How to update pinned versions](update-versions.md).
-Changing the pin later changes the base of every blueprint: bump the
-blueprints' versions at the same time.
+    <!-- qa:skip reason="needs network access to the vendor sources and the registries" -->
+    ```bash
+    make lock-check
+    ```
 
 ## Build the images
 
@@ -102,14 +103,14 @@ leaks from the recipe. If the token is a harmless word that a package ships
 <!-- qa:skip reason="example of a host_vars entry" -->
 ```yaml
 images_leakage_allow:
-  - {match: "(?i)default"}
-  - {match: "(?i)scenarios?", path: "etc/redis/redis\\.conf"}
+  # The default rules of images_leakage_allow, all of them, then:
   - {match: "<word>", path: "<path>"}
 ```
 
 `<word>` is a regular expression of the benign word and `<path>` one of the
-file's path below the root, without the leading `/`. Keep the two default
-rules: the setting replaces the whole list.
+file's path below the root, without the leading `/`. The setting replaces
+the whole list, so copy the default rules from the [variables reference](../reference/ansible-variables.md)
+first: without them `base` fails the lint.
 
 ## When the role refuses an alias
 

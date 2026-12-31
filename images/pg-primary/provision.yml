@@ -20,7 +20,7 @@
 
     - name: Create the application role and database
       ansible.builtin.command:
-        argv: [runuser, -u, postgres, --, psql, --no-psqlrc, --set=ON_ERROR_STOP=1, --file, /dev/stdin]
+        argv: [runuser, -u, postgres, --, psql, --no-psqlrc, --set=ON_ERROR_STOP=1, --file, "-"]
         stdin: "{{ lookup('ansible.builtin.file', 'files/appdb.sql') }}"
       register: pg_appdb
       changed_when: "'CREATE' in pg_appdb.stdout"

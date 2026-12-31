@@ -4,14 +4,14 @@
 # Ubuntu archive with its packaged configuration.
 schema_version: 1
 name: redis-cache
-version: "1.0.1"
+version: "1.0.2"
 description: Redis in-memory cache
 base: {blueprint: base}
 type: container
 nesting: false
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.6
+# measured on x86_64 on 2026-12-31.
+estimated_size_gib: 0.27
 packages: [redis-server]
 docker_images: []
 services: [redis-server]

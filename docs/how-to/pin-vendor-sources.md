@@ -132,13 +132,14 @@ and changes no file. It covers:
   `mirror.gcr.io` first, which holds the same digests, because Docker Hub
   limits anonymous reads. The requirements computation estimates the
   unpacked size from them.
-- **The Incus base images of the golden image pipeline.** The newest build
-  of each pinned alias on images.linuxcontainers.org. Its fingerprint, the
-  sha256 of the image's metadata and root file system together, is computed
-  from the downloads and must equal the server's index. The server keeps only
-  its newest builds, a few days, so pin them right before a lab's first
-  golden image build; the lab then exports the base and imports it from
-  there ([How golden images are built](../explanation/golden-images.md)).
+- **The Incus base images of the golden image pipeline.** The newest dated
+  build of Ubuntu's minimal cloud image on cloud-images.ubuntu.com, which
+  must have a root file system for every pinned architecture. Its
+  `SHA256SUMS` must be signed by a key of Ubuntu's cloud image keyring, and
+  each downloaded root file system must have the sha256 given there. The
+  fingerprint, the sha256 of the metadata and the root file
+  system together, is computed with the metadata the images role writes
+  ([How golden images are built](../explanation/golden-images.md)).
 - **The GPU list of the NVIDIA driver** (`nvidia_driver_gpus`). For every
   driver release the lock pins for an Ubuntu release, NVIDIA's
   `supported-gpus.json` of that release is read from Ubuntu's
@@ -179,13 +180,14 @@ are printed, to replace the marker. A release whose source is not verified
     - `gpgv` (Debian and Ubuntu install it by default), `zstd` (package
       `zstd`) for the rpm releases' zstd-compressed indexes, and for GitHub's
       keys `ssh-keyscan` (package `openssh-client`).
-    - For the NVIDIA driver's pins and the GPU list: an Ubuntu machine, for
-      the Ubuntu archive keyring (package `ubuntu-keyring`), and for the GPU
+    - For the NVIDIA driver's pins, the GPU list and the Incus base images:
+      an Ubuntu machine, for the keyrings of Ubuntu's archive and of its
+      cloud images (package `ubuntu-keyring`), and for the GPU
       list `dpkg-deb` (package `dpkg`), which reads the zstd-compressed
       packages.
     - Network access to `download.docker.com`, `nvidia.github.io`,
       `pkgs.zabbly.com`, `pkgs.tailscale.com`, `nvcr.io`,
-      `images.linuxcontainers.org`, `archive.ubuntu.com`, `keyserver.ubuntu.com`,
+      `cloud-images.ubuntu.com`, `archive.ubuntu.com`, `keyserver.ubuntu.com`,
       `raw.githubusercontent.com`, `api.github.com`, `download.opensuse.org`,
       `www.suse.com`, `fedoraproject.org`, `src.fedoraproject.org`,
       `dl.fedoraproject.org`, `mirrors.fedoraproject.org` and the HTTPS
@@ -229,10 +231,11 @@ are printed, to replace the marker. A release whose source is not verified
 ## Verify the result
 
 The lock check accepts the new pins and re-verifies the keys, the image
-digests and sizes, that every pinned base image is still on its server, that
-every package pin of an apt or rpm release is still in its index (signed, or
-for Fedora's and EPEL's repositories stated by Fedora's metalink), and the
-GPU list (it downloads the pinned package again and recomputes the list):
+digests and sizes, the base images (it downloads each root file system and
+checks its sha256, its size and the image's fingerprint), that every package
+pin of an apt or rpm release is still in its index (signed, or for Fedora's
+and EPEL's repositories stated by Fedora's metalink), and the GPU list (it
+downloads the pinned package again and recomputes the list):
 
 <!-- qa:skip reason="needs network access to the vendor sources and the registries" -->
 ```bash
@@ -242,10 +245,10 @@ make verify-todos
 ```
 
 `<checkout>` is the directory where you cloned the repository. Neither
-target reports a line of the sections you pinned. A base image that is no
-longer on its server is a warning: a lab that exported it keeps working, and
-a new lab needs the pin renewed with `make lock-pins` before its first
-golden image build.
+target reports a line of the sections you pinned. A base image that has left
+its server is an error: a lab that exported it keeps working, but a new lab
+cannot build its golden images until the pin is renewed with
+`make lock-pins`.
 
 The GPU list is checked offline too: every verified NVIDIA driver pin needs
 the list of its release, so changing the driver pin without running

@@ -5,14 +5,14 @@
 # service from an image preloaded by digest.
 schema_version: 1
 name: docker-host
-version: "1.0.2"
+version: "1.0.3"
 description: Docker Engine with one containerized web service on port 8080
 base: {blueprint: base}
 type: container
 nesting: true
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.8
+# measured on x86_64 on 2026-12-31.
+estimated_size_gib: 0.38
 packages: [docker.io]
 # Keys of versions.lock.yml containers.target_images, pulled by digest.
 docker_images: [docker_host_web]

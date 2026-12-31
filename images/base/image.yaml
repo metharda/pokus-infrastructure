@@ -5,14 +5,14 @@
 # Schema: tools/lockcheck/schema/image-blueprint.schema.json.
 schema_version: 1
 name: base
-version: "1.0.1"
+version: "1.0.2"
 description: Ubuntu 24.04 with the OpenTelemetry agent and common administration tooling
 base: {image: ubuntu-24.04}
 type: container
 nesting: false
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.5
+# measured on x86_64 on 2026-12-31.
+estimated_size_gib: 0.27
 # Ubuntu packages; versions come from the archive at build time and are
 # recorded in the export's packages.txt.
 packages:
@@ -24,6 +24,7 @@ packages:
   - iputils-ping
   - jq
   - less
+  - logrotate
   - lsof
   - netcat-openbsd
   - procps

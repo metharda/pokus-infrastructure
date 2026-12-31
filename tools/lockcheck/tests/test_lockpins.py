@@ -12,15 +12,16 @@ import json
 import os
 import shutil
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
+import pinka_image_files as image_files
 import pytest
 import yaml
-from rpm_testlib import metalink, rpm_repo, verify_detached
+from rpm_testlib import metalink, rpm_repo, signature, verify_detached
 
-from pinka_lockcheck import checks, lockpins, net, nvidia_gpus, openpgp, rpmindex
+from pinka_lockcheck import baseimage, checks, lockpins, net, nvidia_gpus, openpgp, rpmindex
 
 ROOT = Path(__file__).resolve().parents[3]
 ARMOR = "-----BEGIN PGP PUBLIC" + " KEY BLOCK-----"
@@ -46,6 +47,8 @@ def armored(packet: bytes) -> bytes:
 ZABBLY = public_key_packet(b"zabbly")
 TAILSCALE = public_key_packet(b"tailscale")
 UBUNTU = public_key_packet(b"ubuntu archive")
+CLOUD_KEY = public_key_packet(b"ubuntu cloud images")
+CLOUD = "https://cloud-images.ubuntu.com/minimal/releases/noble/"
 DOCKER = public_key_packet(b"docker")
 CTK = public_key_packet(b"nvidia container toolkit")
 DOCKER_RPM = public_key_packet(b"docker rpm")
@@ -378,36 +381,22 @@ class World:
         self.files[lockpins.DCGM_VERSIONS.format(tag="4.8.10")] = (
             b"# versions\nDCGM_VERSION=4.6.1\nEXPORTER_VERSION=4.8.10\n"
         )
-        products = {}
-        for arch, apt_arch in lockpins.APT_ARCHES.items():
-            meta, root = f"meta-{arch}".encode(), f"root-{arch}".encode()
-            base = f"images/ubuntu/noble/{apt_arch}/cloud/20261016_07:42"
-            self.big[f"https://images.linuxcontainers.org/{base}/incus.tar.xz"] = meta
-            self.big[f"https://images.linuxcontainers.org/{base}/rootfs.squashfs"] = root
-            products[f"ubuntu:noble:{apt_arch}:cloud"] = {
-                "aliases": "ubuntu/noble/cloud,ubuntu/24.04/cloud",
-                "arch": apt_arch,
-                "versions": {
-                    "20261015_07:42": {"items": {}},
-                    "20261016_07:42": {
-                        "items": {
-                            "incus.tar.xz": {
-                                "ftype": "incus.tar.xz",
-                                "path": f"{base}/incus.tar.xz",
-                                "combined_squashfs_sha256": hashlib.sha256(meta + root).hexdigest(),
-                            },
-                            "root.squashfs": {
-                                "ftype": "squashfs",
-                                "path": f"{base}/rootfs.squashfs",
-                            },
-                        }
-                    },
-                },
-            }
-        self.files["https://images.linuxcontainers.org/streams/v1/images.json"] = json.dumps(
-            {"products": products}
-        ).encode()
+        self.add_cloud_images("20261211.1", "20261211", "20250930")
         self.set_docs(ED25519, ECDSA, RSA)
+
+    def add_cloud_images(self, newest: str, *older: str) -> None:
+        """Canonical's dated builds: a listing, and the newest build's signed sums and files."""
+        links = "".join(f'<a href="release-{b}/">release-{b}/</a>\n' for b in (*older, newest))
+        self.files[CLOUD] = f'<a href="release/">release/</a>\n{links}'.encode()
+        sums = ""
+        for apt_arch in lockpins.APT_ARCHES.values():
+            file = f"ubuntu-24.04-minimal-cloudimg-{apt_arch}.squashfs"
+            root = f"root {newest} {apt_arch}".encode()
+            self.big[f"{CLOUD}release-{newest}/{file}"] = root
+            sums += f"{hashlib.sha256(root).hexdigest()} *{file}\n"
+            sums += f"{'0' * 64} *{file}.manifest\n"
+        self.files[f"{CLOUD}release-{newest}/SHA256SUMS"] = sums.encode()
+        self.files[f"{CLOUD}release-{newest}/SHA256SUMS.gpg"] = signature(CLOUD_KEY, sums.encode())
 
     def add_more_keys(self) -> None:
         """The distributions' and NVIDIA's driver keys, their keyserver copies and pages."""
@@ -566,10 +555,11 @@ class World:
             raise net.FetchError(f"{url}: HTTP 404")
         return self.files[url]
 
-    def hash_into(self, url: str, digest: Any) -> None:
+    def stream(self, url: str, out: BinaryIO) -> str:
         if url not in self.big:
             raise net.FetchError(f"{url}: HTTP 404")
-        digest.update(self.big[url])
+        out.write(self.big[url])
+        return hashlib.sha256(self.big[url]).hexdigest()
 
     def registry_json(self, image: str, path: str) -> tuple[dict[str, str], Any]:
         if path in self.registry:
@@ -604,12 +594,11 @@ class World:
             return body.split("\n-----BEGIN PGP SIGNATURE-----", 1)[0] + "\n"
 
         def read_file(path: str) -> bytes:
-            assert path == lockpins.UBUNTU_KEYRING
-            return UBUNTU
+            return {lockpins.UBUNTU_KEYRING: UBUNTU, lockpins.CLOUD_KEYRING: CLOUD_KEY}[path]
 
         return lockpins.Network(
             download=self.download,
-            hash_into=self.hash_into,
+            stream=self.stream,
             registry_json=self.registry_json,
             keyscan=lambda _host: self.keyscan_output,
             gpgv=gpgv,
@@ -1266,19 +1255,39 @@ def test_a_dcgm_release_whose_source_names_another_version_is_refused() -> None:
         lockpins.pin_dcgm(world.network())
 
 
-def test_a_base_image_fingerprint_is_computed_from_the_downloads() -> None:
+def test_a_base_image_is_the_newest_signed_build() -> None:
     world = World()
     entry = LOCK["incus_base_images"]["images"]["ubuntu-24.04"]
     pin = lockpins.pin_base_image(world.network(), "ubuntu-24.04", entry)
-    assert pin.fingerprints == {
-        "x86_64": hashlib.sha256(b"meta-x86_64root-x86_64").hexdigest(),
-        "aarch64": hashlib.sha256(b"meta-aarch64root-aarch64").hexdigest(),
-    }
-    assert any("keeps only its newest builds" in n for n in pin.notes)
-    world.big[
-        next(u for u in world.big if u.endswith("arm64/cloud/20261016_07:42/rootfs.squashfs"))
-    ] = b"x"
-    with pytest.raises(lockpins.PinError, match="the index says"):
+    # A second build of a day comes after the first one.
+    assert pin.build == "20261211.1"
+    assert set(pin.rootfs) == set(pin.fingerprints) == {"x86_64", "aarch64"}
+    pinned = {**entry, "build": pin.build, "rootfs": pin.rootfs}
+    for arch, root in pin.rootfs.items():
+        data = world.big[root["url"]]
+        assert root["url"].startswith(f"{CLOUD}release-20261211.1/ubuntu-24.04-minimal-")
+        assert (root["sha256"], root["size"]) == (hashlib.sha256(data).hexdigest(), len(data))
+        meta = image_files.base_metadata(baseimage.describe("ubuntu-24.04", pinned, arch))
+        assert pin.fingerprints[arch] == hashlib.sha256(meta + data).hexdigest()
+    assert "the newest of 3" in pin.notes[0]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda w: w.big.update(dict.fromkeys(w.big, b"x")), "SHA256SUMS says"),
+        (lambda w: w.files.update({f"{CLOUD}release-20261211.1/SHA256SUMS": b""}), "not verify"),
+        (lambda w: w.files.update({CLOUD: b"nothing"}), "no dated build"),
+        (lambda w: w.big.clear(), "HTTP 404"),
+    ],
+)
+def test_a_base_image_that_does_not_check_out_is_not_pinned(
+    change: Callable[[World], object], message: str
+) -> None:
+    world = World()
+    change(world)
+    entry = LOCK["incus_base_images"]["images"]["ubuntu-24.04"]
+    with pytest.raises((lockpins.PinError, net.FetchError), match=message):
         lockpins.pin_base_image(world.network(), "ubuntu-24.04", entry)
 
 
@@ -1444,12 +1453,12 @@ def test_the_run_prints_every_section_in_the_lock_format() -> None:
     sizes = blocks["containers.images.<name>.sizes"]
     assert set(sizes) == set(LOCK["containers"]["images"])
     assert sizes["vllm"] == {"sizes": {"linux/amd64": 1000, "linux/arm64": 1023}}
-    assert set(
-        blocks["incus_base_images.images.<name>.fingerprints"]["ubuntu-24.04"]["fingerprints"]
-    ) == {
-        "x86_64",
-        "aarch64",
-    }
+    # The printed block replaces the lock's keys of the same names.
+    block = blocks["incus_base_images.images.<name>"]["ubuntu-24.04"]
+    assert set(block) == {"build", "rootfs", "fingerprints"}
+    renewed = checks.load(ROOT / "versions.lock.yml")
+    renewed["incus_base_images"]["images"]["ubuntu-24.04"] |= block
+    assert checks.schema_findings(renewed) == []
     assert set(blocks["github_ssh_host_keys.keys"]) == set(lockpins.SSH_KEY_TYPES)
     assert blocks["nvidia_driver_gpus.releases"][DRIVER_VERSION]["open_module"] == ["1E04", "2786"]
     # The oldest kernel build from which on every build provides the pinned kmp's symbols.

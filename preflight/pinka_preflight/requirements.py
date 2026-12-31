@@ -1133,13 +1133,13 @@ def volume_size_gib(data: Mapping[str, Any], plan: Mapping[str, Any]) -> float:
 
     Returns:
         ``incus_pool_volume_size`` when set; otherwise the largest blueprint of
-        ``images/`` (built or not), its estimate times the image unpack factor
+        ``images/`` (built or not), its size times the golden unpack factor
         rounded up to whole GiB, plus the volume's own filesystem.
     """
     configured = plan["pool"].get("volume_size_gib")
     if configured is not None:
         return float(configured)
-    factor = float(data["image_unpack_factor"])
+    factor = float(data["golden_unpack_factor"])
     largest = max(float(b["estimated_size_gib"]) for b in data["blueprints"].values())
     return float(math.ceil(largest * factor - EPSILON)) + float(data["pool"]["volume_fs_gib"])
 

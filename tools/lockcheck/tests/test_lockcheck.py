@@ -15,13 +15,14 @@ import urllib.error
 import urllib.request
 from email.message import Message
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import collection_testlib
+import pinka_image_files as image_files
 import pytest
 from retry_testlib import quick
 
-from pinka_lockcheck import artifact, checks, cli, devsetup, net, openpgp
+from pinka_lockcheck import artifact, baseimage, checks, cli, devsetup, net, openpgp
 
 INFRA = Path(__file__).resolve().parents[3]
 KEYS = Path(__file__).resolve().parent / "test-keys"
@@ -1180,38 +1181,50 @@ def test_todos_scans_tracked_files(
     assert cli.main(["todos", "--exclude", "skip/"]) == 0
 
 
-def test_a_pinned_base_image_that_left_its_server_is_a_warning() -> None:
-    lock = {
-        "incus_base_images": {
-            "images": {
-                "ubuntu-24.04": {
-                    "remote": "images",
-                    "alias": "ubuntu/24.04/cloud",
-                    "type": "container",
-                    "fingerprints": {"x86_64": "a" * 64, "aarch64": "TODO(verify)"},
-                }
-            }
-        }
-    }
-    url = checks.IMAGE_SERVERS["images"]
+def test_every_base_image_is_downloaded_and_checked(lock: dict[str, Any]) -> None:
+    images = lock["incus_base_images"]["images"]
+    entry = images["ubuntu-24.04"]
+    content = {arch: f"root file system {arch}".encode() for arch in entry["rootfs"]}
+    served = {entry["rootfs"][arch]["url"]: data for arch, data in content.items()}
+    for arch, data in content.items():
+        meta = image_files.base_metadata(baseimage.describe("ubuntu-24.04", entry, arch))
+        entry["rootfs"][arch] |= {"sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+        entry["fingerprints"][arch] = hashlib.sha256(meta + data).hexdigest()
 
-    def index(fingerprint: str) -> bytes:
-        item = {"incus.tar.xz": {"combined_squashfs_sha256": fingerprint}}
-        product = {"versions": {"20261016_07:42": {"items": item}}}
-        return json.dumps({"products": {"ubuntu:noble:amd64:cloud": product}}).encode()
+    def stream(url: str, out: BinaryIO) -> str:
+        if url not in served:
+            raise net.FetchError(f"{url}: HTTP 404")
+        out.write(served[url])
+        return hashlib.sha256(served[url]).hexdigest()
 
-    assert checks.base_image_findings(lock, fetch={url: index("a" * 64)}.__getitem__) == []
-    found = checks.base_image_findings(lock, fetch={url: index("b" * 64)}.__getitem__)
+    where = "incus_base_images.images.ubuntu-24.04"
+    assert checks.base_image_findings(lock, stream) == []
+    # A fingerprint of other metadata: another build date.
+    other = copy.deepcopy(lock)
+    other["incus_base_images"]["images"]["ubuntu-24.04"]["build"] = "20200101"
+    found = checks.base_image_findings(other, stream)
     assert [(f.severity, f.where) for f in found] == [
-        (checks.WARNING, "incus_base_images.images.ubuntu-24.04")
+        (checks.ERROR, f"{where}.aarch64"),
+        (checks.ERROR, f"{where}.x86_64"),
     ]
-    assert "renew it with make lock-pins" in found[0].message
-
-    def unreachable(_url: str) -> bytes:
-        raise net.FetchError("no route")
-
-    found = checks.base_image_findings(lock, fetch=unreachable)
-    assert [f.severity for f in found] == [checks.ERROR]
+    assert all(f.message.startswith("fingerprint is ") for f in found)
+    # Another file at the address, then none: errors, no warning.
+    url = entry["rootfs"]["x86_64"]["url"]
+    served[url] = b"another file"
+    changed = [f.message.split(" is ")[0] for f in checks.base_image_findings(lock, stream)]
+    assert changed == ["sha256", "size", "fingerprint"]
+    del served[url]
+    (gone,) = checks.base_image_findings(lock, stream)
+    assert (gone.severity, gone.where) == (checks.ERROR, f"{where}.x86_64")
+    assert "HTTP 404" in gone.message
+    # An architecture with a fingerprint and no root file system, and the reverse.
+    del entry["rootfs"]["x86_64"], entry["fingerprints"]["aarch64"]
+    missing = checks.base_image_findings(lock, stream)
+    assert [f.where for f in missing] == [f"{where}.aarch64", f"{where}.x86_64"]
+    assert all("no root file system or no fingerprint" in f.message for f in missing)
+    # One still marked is the marker check's, and nothing is downloaded for it.
+    entry["fingerprints"] = {"aarch64": "TODO(verify)"}
+    assert checks.base_image_findings(lock, lambda *_args, **_more: pytest.fail("asked")) == []
 
 
 def test_every_verified_driver_pin_has_the_gpu_list_of_its_release(lock: dict[str, Any]) -> None:

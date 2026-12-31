@@ -21,7 +21,7 @@ A blueprint is a directory `images/<blueprint>/`:
 
 | File | Content |
 | --- | --- |
-| `image.yaml` | name, version, base (a pinned upstream image or another blueprint), type (`container` or `vm`), `nesting`, packages, container images to preload by digest, services, the agent's `telemetry` settings, tests |
+| `image.yaml` | name, version, base (a pinned upstream image or another blueprint), type (`container` or `vm`; only a container's base can be pinned), `nesting`, packages, container images to preload by digest, services, the agent's `telemetry` settings, tests |
 | `cloud-init.yaml` | user data of the build instance (kept minimal) |
 | `provision.yml` | the playbook that turns the base into the blueprint |
 | `files/` | files and templates the playbook installs |
@@ -35,7 +35,7 @@ passes Incus's instance name rule.
 
 ```mermaid
 flowchart LR
-  upstream["ubuntu/24.04/cloud<br/>(pinned fingerprint)"] --> base["base/1.0.1"]
+  upstream["Ubuntu 24.04 minimal<br/>(pinned dated build)"] --> base["base/1.0.2"]
   base --> web["web-nginx-flask"]
   base --> pg["pg-primary"]
   base --> redis["redis-cache"]
@@ -124,22 +124,23 @@ directories and the benign words are role variables.
 ## Cleaning
 
 Before the instance is stopped and published, the clean step removes the
-package caches and lists, shell histories, logs and the journal, cloud-init's
-state (so it runs again on the first boot of every target), empties
-`/etc/machine-id`, deletes the SSH host keys and the host name (cloud-init
-creates new ones on first boot) and removes the build's own files, among them
-the lint.
+package caches and lists, shell histories, logs and the journal,
+logrotate's record of when it rotated them, cloud-init's state (so it
+runs again on the first boot of every target), empties
+`/etc/machine-id`, deletes the SSH host keys and the host name
+(cloud-init creates new ones on first boot) and removes the build's own
+files, among them the lint.
 
 ## Exports
 
 Each image is exported to `/srv/pinka/images/<blueprint>/<version>/` with
 `SHA256SUMS` and `build.json` (fingerprint, base, properties, files,
-installed packages). Public image servers rotate their images and delete old ones, so the
-pinned upstream base is exported too, to
+installed packages). The pinned upstream base is kept as an export too, in
 `/srv/pinka/images/_upstream/<base>/<fingerprint>/`: a lab can rebuild a
-blueprint years later from the same base. When an alias is missing but its
-export exists (for example on a restored host), the role checks the export's
-fingerprint and imports it instead of building a different image.
+blueprint years later from the same base, whatever the server still has.
+When an alias is missing but its export exists (for example on a restored
+host), the role checks the export's fingerprint and imports it instead of
+building a different image.
 
 Only an exported image is golden. The projects `build` and `bench` use the
 default project's image store, so every client that may create images in

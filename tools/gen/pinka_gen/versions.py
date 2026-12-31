@@ -199,14 +199,16 @@ def _collections(lock: dict[str, Any]) -> list[str]:
 def _base_images(lock: dict[str, Any]) -> list[str]:
     section = lock["incus_base_images"]
     rows = [
-        [name, f"`{e['remote']}:{e['alias']}`", e["type"], arch, _code(fp)]
+        [name, e["variant"], e["build"], arch, _code(root["url"]), _code(root["sha256"]), _code(fp)]
         for name, e in section["images"].items()
         for arch, fp in e["fingerprints"].items()
+        for root in [e["rootfs"][arch]]
     ]
+    header = ["Name", "Variant", "Build", "Architecture", "Root file system", "sha256"]
     return [
         "\n## Incus base images\n\n",
         _section_note(section),
-        pages.table(["Name", "Image", "Type", "Architecture", "Fingerprint"], rows),
+        pages.table([*header, "Fingerprint"], rows),
     ]
 
 

@@ -242,7 +242,7 @@ class PoolTest(ComputeCase):
                 self.assertEqual(req.pool["size_gib"], size)
 
     def test_volume_size_is_just_above_the_largest_blueprint(self) -> None:
-        # docker-host 0.8 GiB x 2.5 = 2, rounded up, + 1 GiB filesystem; built or not.
+        # docker-host 0.38 GiB x 3.5 = 1.33, rounded up, + 1 GiB filesystem; built or not.
         for images in (list(DEFAULTS["images"]), []):
             plan = {**DEFAULTS, "images": images}
             self.assertEqual(reqs.volume_size_gib(DATA, plan), 3.0)
@@ -721,7 +721,7 @@ class DiskTest(ComputeCase):
         self.assertEqual(len(req.unsupported), 1)
 
     def test_the_shortfall_falls_on_the_largest_items(self) -> None:
-        self.free["/srv"] = 3.0
+        self.free["/srv"] = 1.0
         req = self.compute(GPU, model=MODEL)
         srv = self.mounts(req)["/srv"]
         missing = {i.id: i.missing_gib for i in srv.items if i.missing_gib}
@@ -968,12 +968,12 @@ class GrowthTest(ComputeCase):
         self.assertEqual({i.id: i.cap_gib for i in growth.items}["prometheus"], 2.0)
 
     def test_the_day_the_disk_fills(self) -> None:
-        self.free["/srv"] = 10.0
+        self.free["/srv"] = 8.2
         growth = self.compute(GPU).growth
         assert growth is not None
-        self.assertEqual(growth.free_after_install_gib, round(10.0 - 3.7, 2))
+        self.assertEqual(growth.free_after_install_gib, round(8.2 - 1.84, 2))
         # 0.27 GiB a day until the dumps' retention stops them on day 7 (1.89 GiB),
-        # then 0.22 GiB a day: 6.3 GiB on day 28.
+        # then 0.22 GiB a day: 6.36 GiB on day 28.
         self.assertEqual(growth.days_until_full, 28)
         self.free["/srv"] = 500.0
         growth = self.compute(GPU).growth

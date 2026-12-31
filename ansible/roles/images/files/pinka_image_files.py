@@ -1,6 +1,6 @@
 #!/opt/pinka/ansible-venv/bin/python3 -I
 # Managed by pinka (ansible/roles/images/files/pinka_image_files.py). Local changes will be overwritten.
-"""Check the files of an exported Incus image.
+"""Check the files of an exported Incus image, and fetch a pinned base image.
 
 ``incus image export <fingerprint> <dir>/`` writes either one unified tarball
 ``<fingerprint>.<ext>`` or a split image, the metadata tarball
@@ -14,21 +14,36 @@ tarball, which the fingerprint covers: the gzip tarball's first member, read
 in memory within a limit on the compressed and on the uncompressed bytes,
 nothing extracted to disk. Its JSON output names the files in the order
 ``incus image import`` takes them.
+
+``fetch`` makes such a directory for a pinned base image (an entry of
+``incus_base_images`` in ``versions.lock.yml`` for one architecture): it
+downloads the distribution's root file system, refuses it unless its sha256 is
+the pinned one, writes the metadata tarball next to it
+(:func:`base_metadata`, the same bytes on every host) and checks the
+fingerprint of the two as ``verify --write-sums`` does.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as dt
+import errno
 import hashlib
+import http.client
 import io
 import json
 import re
+import ssl
 import sys
 import tarfile
+import time
+import urllib.error
+import urllib.request
 import zlib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -45,6 +60,68 @@ UNCOMPRESSED_LIMIT = METADATA_LIMIT + (64 << 10)
 COMPRESSED_LIMIT = 2 * UNCOMPRESSED_LIMIT
 GZIP_MAGIC = b"\x1f\x8b"
 READ_SIZE = 64 << 10
+# A download is tried again after a transport error, with these delays (s).
+DELAYS = (5.0, 15.0)
+TIMEOUT = 60.0
+RETRIED = (408, 429)
+SERVER_ERROR = 500
+TRANSPORT_ERRORS = (
+    urllib.error.URLError,
+    http.client.HTTPException,
+    ConnectionError,
+    TimeoutError,
+    ssl.SSLError,
+)
+# Python leaves these errors of a connection plain OSErrors.
+UNREACHABLE = (errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN)
+# The keys of a pinned base image, as ``fetch`` takes it.
+BASE_KEYS = ("name", "release", "variant", "build", "architecture", "url", "sha256", "size")
+BASE_VALUE_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
+BUILD_RE = re.compile(r"^[0-9]{8}(\.[0-9]+)?\Z")
+
+# The metadata of a base image: Incus fills these files in when an instance is
+# created, cloud-init reads the seed (its NoCloud data source). A cloud
+# root file system carries none, and without it Incus hands no user data to cloud-init.
+SEED = "/var/lib/cloud/seed/nocloud-net"
+CLOUD_CONFIG = "#cloud-config\n{}\n"
+TEMPLATES = {
+    "hostname.tpl": "{{ instance.name }}\n",
+    "hosts.tpl": (
+        "127.0.0.1\tlocalhost\n"
+        "127.0.1.1\t{{ instance.name }}\n"
+        "::1\tlocalhost ip6-localhost ip6-loopback\n"
+    ),
+    "meta-data.tpl": (
+        "instance-id: {{ instance.name }}\nlocal-hostname: {{ instance.name }}\n"
+        '{{ config_get("user.meta-data", "") }}\n'
+    ),
+    # The cloud-init.* keys first, then the older user.* ones.
+    "network-config.tpl": (
+        '{% if config_get("cloud-init.network-config", "") %}'
+        '{{ config_get("cloud-init.network-config", "") }}'
+        '{% elif config_get("user.network-config", "") %}'
+        '{{ config_get("user.network-config", "") }}'
+        "{% else %}version: 2\nethernets:\n  eth0: {dhcp4: true}\n{% endif %}\n"
+    ),
+    "user-data.tpl": (
+        '{% if config_get("cloud-init.user-data", "") %}'
+        '{{ config_get("cloud-init.user-data", "") }}'
+        '{% else %}{{ config_get("user.user-data", properties.default) }}{% endif %}\n'
+    ),
+    "vendor-data.tpl": (
+        '{% if config_get("cloud-init.vendor-data", "") %}'
+        '{{ config_get("cloud-init.vendor-data", "") }}'
+        '{% else %}{{ config_get("user.vendor-data", properties.default) }}{% endif %}\n'
+    ),
+}
+TEMPLATE_PATHS = {
+    "/etc/hostname": "hostname.tpl",
+    "/etc/hosts": "hosts.tpl",
+    f"{SEED}/meta-data": "meta-data.tpl",
+    f"{SEED}/network-config": "network-config.tpl",
+    f"{SEED}/user-data": "user-data.tpl",
+    f"{SEED}/vendor-data": "vendor-data.tpl",
+}
 
 
 @dataclass(frozen=True)
@@ -234,6 +311,181 @@ def properties(directory: Path, image: ImageFiles) -> dict[str, str]:
     return dict(found)
 
 
+def base_metadata(base: Mapping[str, Any]) -> bytes:
+    """The metadata tarball of a base image, the same bytes on every host.
+
+    An uncompressed tar (a compressor's output changes with its version) with
+    fixed owners, modes and times. Its content depends only on ``base``, so the
+    image's fingerprint, the sha256 of this tarball and the root file system,
+    can be pinned.
+
+    Args:
+        base: ``name``, ``release``, ``variant``, ``build`` (the date of the
+            distribution's build) and ``architecture`` of the image.
+
+    Returns:
+        The tarball.
+
+    Raises:
+        ValueError: If a value is missing or holds other characters than a
+            name or a build date has.
+    """
+    values = {key: str(base.get(key, "")) for key in BASE_KEYS[:5]}
+    for key, value in values.items():
+        if not (BUILD_RE if key == "build" else BASE_VALUE_RE).match(value):
+            raise ValueError(f"the base image's {key} is {value!r}")
+    built = dt.datetime.strptime(values["build"][:8], "%Y%m%d").replace(tzinfo=dt.UTC)
+    epoch = int(built.timestamp())
+    meta: dict[str, Any] = {
+        "architecture": values["architecture"],
+        "creation_date": epoch,
+        "properties": {
+            "architecture": values["architecture"],
+            "description": f"{values['name']} {values['variant']} ({values['build']})",
+            "name": values["name"],
+            "os": "ubuntu",
+            "release": values["release"],
+            "serial": values["build"],
+            "variant": values["variant"],
+        },
+        "templates": {
+            path: {
+                "when": ["create", "copy"],
+                "template": template,
+                "properties": {"default": CLOUD_CONFIG} if "properties.default" in text else {},
+            }
+            for path, template in TEMPLATE_PATHS.items()
+            for text in [TEMPLATES[template]]
+        },
+    }
+    # JSON is YAML, and its bytes do not depend on a YAML library's version.
+    files = {METADATA: json.dumps(meta, indent=2, sort_keys=True) + "\n"}
+    files |= {f"templates/{name}": text for name, text in TEMPLATES.items()}
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w:", format=tarfile.USTAR_FORMAT) as tar:
+        for name in [METADATA, "templates", *sorted(n for n in files if n != METADATA)]:
+            info = tarfile.TarInfo(name)
+            info.mtime = epoch
+            if name == "templates":
+                info.type, info.mode = tarfile.DIRTYPE, 0o755
+                tar.addfile(info)
+                continue
+            data = files[name].encode()
+            info.size, info.mode = len(data), 0o644
+            tar.addfile(info, io.BytesIO(data))
+    return out.getvalue()
+
+
+def _download_once(url: str, path: Path, size: int) -> str:
+    """Download a file of ``size`` bytes and return its sha256."""
+    digest = hashlib.sha256()
+    read = 0
+    with urllib.request.urlopen(url, timeout=TIMEOUT) as answer, path.open("wb") as out:  # noqa: S310 - https only (download)
+        # urllib also follows a redirect to http or ftp: a last answer from there
+        # is refused before its body is read.
+        if not answer.url.startswith("https://"):
+            raise ValueError(f"{url}: redirected to a non-https address: {answer.url}")
+        # A whole file of another size is another file, not a broken-off download.
+        length = answer.headers.get("Content-Length")
+        if length is not None and length != str(size):
+            raise ValueError(f"{url}: {length} bytes, the pinned size is {size}")
+        while chunk := answer.read(CHUNK):
+            read += len(chunk)
+            if read > size:
+                raise ValueError(f"{url}: larger than the pinned {size} bytes")
+            digest.update(chunk)
+            out.write(chunk)
+    if read < size:
+        raise http.client.IncompleteRead(b"", size - read)
+    return digest.hexdigest()
+
+
+def download(
+    url: str, path: Path, sha256: str, size: int, sleep: Callable[[float], None] = time.sleep
+) -> None:
+    """Download a pinned file; tried again after a transport error only.
+
+    A refused certificate, another size or sha256 and an error writing the
+    file (a full disk) are not tried again. Every other error while connecting
+    and a body that ends early count as transport errors.
+
+    Args:
+        url: ``https://`` address.
+        path: Where it goes; written only when the sha256 is the pinned one.
+        sha256: The pinned sha256.
+        size: The pinned size in bytes.
+        sleep: Waits before another attempt.
+
+    Raises:
+        ValueError: If the address is not https, the server refuses, no attempt
+            gets the file, or its sha256 or size differs from the pin (never
+            tried again).
+        OSError: If the file cannot be written.
+    """
+    if not url.startswith("https://"):
+        raise ValueError(f"not an https address: {url!r}")
+    part = path.with_name(path.name + ".part")
+    try:
+        for attempt in range(len(DELAYS) + 1):
+            try:
+                actual = _download_once(url, part, size)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code < SERVER_ERROR and exc.code not in RETRIED:
+                    raise ValueError(f"{url}: HTTP {exc.code}") from exc
+                error = f"HTTP {exc.code}"
+            except (http.client.HTTPException, OSError) as exc:
+                causes = (exc, getattr(exc, "reason", None))
+                if any(isinstance(cause, ssl.SSLCertVerificationError) for cause in causes):
+                    raise ValueError(f"{url}: {exc}") from exc
+                unreachable = getattr(exc, "errno", None) in UNREACHABLE
+                if not (isinstance(exc, TRANSPORT_ERRORS) or unreachable):
+                    raise
+                error = str(exc) or type(exc).__name__
+            print(f"{url}: attempt {attempt + 1}: {error}", file=sys.stderr)
+            if attempt == len(DELAYS):
+                raise ValueError(f"{url}: {error} ({attempt + 1} attempts)")
+            sleep(DELAYS[attempt])
+        if actual != sha256:
+            raise ValueError(f"{url}: its sha256 is {actual}, the pinned one is {sha256}")
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def fetch(
+    directory: Path,
+    fingerprint: str,
+    base: Mapping[str, Any],
+    get: Callable[[str, Path, str, int], None] = download,
+) -> ImageFiles:
+    """Make the export directory of a pinned base image.
+
+    Args:
+        directory: An existing directory.
+        fingerprint: The pinned fingerprint of the image.
+        base: The pinned base image (:data:`BASE_KEYS`).
+        get: Downloads the root file system: address, path, sha256, size.
+
+    Returns:
+        The image's files.
+
+    Raises:
+        ValueError: If the pin is incomplete, a download or its check fails, or
+            the metadata and the root file system do not make the fingerprint.
+    """
+    if not FINGERPRINT_RE.match(fingerprint):
+        raise ValueError(f"not a full fingerprint: {fingerprint!r}")
+    url, sha256, size = str(base.get("url", "")), str(base.get("sha256", "")), base.get("size")
+    if not FINGERPRINT_RE.match(sha256) or type(size) is not int:
+        raise ValueError(f"no pinned sha256 and size of {url!r}")
+    meta = base_metadata(base)
+    root = directory / f"{fingerprint}{Path(url).suffix}"
+    get(url, root, sha256, size)
+    (directory / f"meta-{fingerprint}.tar").write_bytes(meta)
+    return verify(directory, fingerprint)
+
+
 def write_sums(directory: Path, image: ImageFiles) -> bool:
     """Write ``SHA256SUMS`` unless it already has this content.
 
@@ -256,7 +508,7 @@ def write_sums(directory: Path, image: ImageFiles) -> bool:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Run ``verify``.
+    """Run ``verify`` or ``fetch``.
 
     Args:
         argv: Arguments without the program name.
@@ -265,19 +517,26 @@ def main(argv: Sequence[str]) -> int:
         0 when the files match the fingerprint, 1 otherwise.
     """
     parser = argparse.ArgumentParser(prog="image-files", description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=["verify"])
+    parser.add_argument("command", choices=["verify", "fetch"])
     parser.add_argument("--dir", type=Path, required=True)
     parser.add_argument("--fingerprint", required=True)
     parser.add_argument("--write-sums", action="store_true")
     parser.add_argument("--properties", action="store_true")
+    parser.add_argument("--base", type=json.loads, help="fetch: the pinned base image as JSON")
     args = parser.parse_args(list(argv))
+    if (args.command == "fetch") != isinstance(args.base, dict):
+        parser.error("--base belongs to fetch, and fetch needs it (a JSON object)")
     try:
-        image = verify(args.dir, args.fingerprint)
+        if args.command == "fetch":
+            image = fetch(args.dir, args.fingerprint, args.base)
+        else:
+            image = verify(args.dir, args.fingerprint)
         found = {"properties": properties(args.dir, image)} if args.properties else {}
     except (OSError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}))
         return 1
-    changed = write_sums(args.dir, image) if args.write_sums else False
+    write = args.write_sums or args.command == "fetch"
+    changed = write_sums(args.dir, image) if write else False
     print(json.dumps({"ok": True, "changed": changed, **asdict(image), **found}))
     return 0
 

@@ -2,6 +2,7 @@
   "_generated_from": "preflight/requirements.yml, versions.lock.yml, images/*/image.yaml, vllm/profiles/*.yml, models.catalog.yml and the Ansible defaults by tools/gen (make generate); do not edit",
   "schema_version": 1,
   "image_unpack_factor": 2.5,
+  "golden_unpack_factor": 3.5,
   "components": [
     {
       "id": "base",
@@ -469,34 +470,34 @@
   ],
   "blueprints": {
     "base": {
-      "version": "1.0.1",
-      "type": "container",
-      "estimated_size_gib": 0.5
-    },
-    "docker-host": {
       "version": "1.0.2",
       "type": "container",
-      "estimated_size_gib": 0.8
+      "estimated_size_gib": 0.27
+    },
+    "docker-host": {
+      "version": "1.0.3",
+      "type": "container",
+      "estimated_size_gib": 0.38
     },
     "pg-primary": {
-      "version": "1.0.1",
+      "version": "1.0.2",
       "type": "container",
-      "estimated_size_gib": 0.6
+      "estimated_size_gib": 0.35
     },
     "probe-client": {
-      "version": "1.0.1",
+      "version": "1.0.2",
       "type": "container",
-      "estimated_size_gib": 0.6
+      "estimated_size_gib": 0.29
     },
     "redis-cache": {
-      "version": "1.0.1",
+      "version": "1.0.2",
       "type": "container",
-      "estimated_size_gib": 0.6
+      "estimated_size_gib": 0.27
     },
     "web-nginx-flask": {
       "version": "1.0.1",
       "type": "container",
-      "estimated_size_gib": 0.6
+      "estimated_size_gib": 0.28
     }
   },
   "target_memory_gib": {

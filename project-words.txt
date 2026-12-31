@@ -47,6 +47,7 @@ huggingface
 hyperparameters
 incusbr
 incusd
+ioconf
 IOMMU
 iotop
 journalctl

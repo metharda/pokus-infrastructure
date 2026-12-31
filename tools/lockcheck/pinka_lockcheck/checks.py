@@ -11,6 +11,9 @@
   downloads and has the pinned sha256.
 * ``key_findings``: every repository key URL serves a key whose primary
   fingerprint is the pinned one.
+* ``base_image_findings``: the root file system of every base image of the
+  golden images downloads with its pinned sha256 and size, and makes the
+  pinned fingerprint with the metadata the images role writes.
 * ``gpu_coverage_findings``: every verified open NVIDIA driver pin has its
   release's GPU list (``nvidia_driver_gpus``), without which no driver would
   be installed automatically.
@@ -43,7 +46,7 @@ from typing import Any, BinaryIO
 import jsonschema
 import yaml
 
-from pinka_lockcheck import aptindex, net, nvidia_gpus, openpgp, retry, rpmindex
+from pinka_lockcheck import aptindex, baseimage, net, nvidia_gpus, openpgp, retry, rpmindex
 
 MARKER = "TODO(verify)"
 MARKER_RE = re.compile(r"TODO\(verify\)|<verify>")
@@ -558,66 +561,50 @@ def key_findings(doc: Mapping[str, Any], fetch: Fetcher = net.download) -> list[
     return findings
 
 
-# The image servers of incus_base_images and the fingerprint field of each image type.
-IMAGE_SERVERS = {"images": "https://images.linuxcontainers.org/streams/v1/images.json"}
-IMAGE_FINGERPRINT_FIELDS = {
-    "container": "combined_squashfs_sha256",
-    "virtual-machine": "combined_disk-kvm-img_sha256",
-}
+def base_image_findings(
+    doc: Mapping[str, Any], stream: baseimage.Stream = net.sha256_of_url
+) -> list[Finding]:
+    """Download the root file system of every pinned base image and check its pin.
 
-
-def base_image_findings(doc: Mapping[str, Any], fetch: Fetcher = net.download) -> list[Finding]:
-    """Check that every pinned Incus base image is still on its image server.
-
-    Public image servers keep only their newest builds, so a pin ages out
-    within days. That is a warning, not an error: a lab that exported the base
-    keeps importing it from there, and a new lab renews the pin with
-    ``make lock-pins`` before its first golden image build.
+    A lab without its own export of the base cannot build a golden image when
+    the file is gone, so that is an error, like a download that differs.
 
     Args:
         doc: Lock document.
-        fetch: ``url -> content``.
+        stream: Downloads a file, also into a sink, and returns its sha256.
 
     Returns:
-        Errors for an unknown remote or an unreadable index, warnings for
-        fingerprints the server no longer has.
+        One error per architecture whose root file system or fingerprint is
+        missing, cannot be downloaded or differs from its pin; none for one whose
+        fingerprint is a TODO(verify) marker.
     """
     findings: list[Finding] = []
-    indexes: dict[str, set[str]] = {}
     for name, entry in doc["incus_base_images"]["images"].items():
-        where = f"incus_base_images.images.{name}"
-        pinned = {a: f for a, f in entry["fingerprints"].items() if _verified(f)}
-        if not pinned:
-            continue
-        url = IMAGE_SERVERS.get(str(entry["remote"]))
-        if url is None:
-            findings.append(Finding(ERROR, where, f"unknown remote {entry['remote']!r}"))
-            continue
-        if url not in indexes:
-            try:
-                products = json.loads(fetch(url)).get("products", {})
-            except (net.FetchError, ValueError) as exc:
-                findings.append(Finding(ERROR, where, f"{url}: {exc}"))
+        for arch in sorted(set(entry["fingerprints"]) | set(entry["rootfs"])):
+            where = f"incus_base_images.images.{name}.{arch}"
+            root, fingerprint = entry["rootfs"].get(arch), entry["fingerprints"].get(arch)
+            if root is None or fingerprint is None:
+                findings.append(Finding(ERROR, where, "no root file system or no fingerprint"))
                 continue
-            field = IMAGE_FINGERPRINT_FIELDS[str(entry["type"])]
-            indexes[url] = {
-                str(item[field])
-                for product in products.values()
-                for build in (product.get("versions") or {}).values()
-                for item in (build.get("items") or {}).values()
-                if item.get(field)
-            }
-        for arch, fingerprint in pinned.items():
-            if fingerprint not in indexes[url]:
-                findings.append(
-                    Finding(
-                        WARNING,
-                        where,
-                        f"{arch} fingerprint {fingerprint} is no longer on "
-                        f"{url.split('/streams')[0]}; renew it with make lock-pins before "
-                        "a new lab's first golden image build",
-                    )
+            if not _verified(fingerprint):
+                continue  # a TODO(verify) marker, which the marker check counts
+            try:
+                found = baseimage.measure(
+                    root["url"], baseimage.describe(name, entry, arch), stream
                 )
+            except (net.FetchError, ValueError) as exc:
+                findings.append(Finding(ERROR, where, f"download failed: {exc}"))
+                continue
+            pinned = (
+                ("sha256", found.sha256, root["sha256"]),
+                ("size", found.size, root["size"]),
+                ("fingerprint", found.fingerprint, fingerprint),
+            )
+            findings += [
+                Finding(ERROR, where, f"{what} is {actual}, pinned {pin}")
+                for what, actual, pin in pinned
+                if actual != pin
+            ]
     return findings
 
 

@@ -37,12 +37,12 @@ GIB = 1024**3
 # What a 200 GiB loop pool and the 50 GiB it leaves beside it need on one root
 # file system with the default images and golden images, GiB (the loop reserve
 # fixtures sit 0.01 GiB above and below it).
-LOOP_RESERVE_NEED = 264.6
+LOOP_RESERVE_NEED = 260.88
 # The same need exactly (the sum of the items' sizes as preflight adds them):
 # the disk boundary fixtures sit on it. When an estimate changes,
 # test_the_boundary_fixture_sits_on_the_byte (test_fixtures.py) fails; set
 # this to the new sum.
-LOOP_RESERVE_NEED_EXACT = 264.59900820637122
+LOOP_RESERVE_NEED_EXACT = 260.8790082063712
 NOW = "2026-10-05T09:12:44Z"
 ANY_V4 = "0.0.0.0"  # noqa: S104 - a recorded listening address, nothing binds
 EFI_SB = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
@@ -2163,7 +2163,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
     fx["ubuntu2404-disk-shortfall"] = build(
         UBUNTU_2404,
         system(),
-        disks(root_free=100, srv_free=3),
+        disks(root_free=100, srv_free=1),
         apparmor,
         baremetal(),
         kvm(),
@@ -2172,7 +2172,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         expected={
             "outcome": "unsupported",
             "unsupported_contains": [
-                "the Incus pool (loop file): 300.0 GiB, missing 282.3 GiB on /",
+                "the Incus pool (loop file): 300.0 GiB, missing 280.5 GiB on /",
                 "model example-model: 5.7 GiB, missing 5.7 GiB on /srv",
             ],
         },
@@ -2217,7 +2217,7 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
                 "outcome": "unsupported",
                 "disk": {"/": "does_not_fit"},
                 "unsupported_contains": [
-                    "disk: / has 264.5 GiB free and these choices need 264.6 GiB there: ",
+                    "disk: / has 260.8 GiB free and these choices need 260.9 GiB there: ",
                     "the Incus pool (loop file): 200.0 GiB, missing 0.1 GiB on /",
                 ],
             },

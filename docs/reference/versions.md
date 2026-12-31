@@ -306,12 +306,12 @@ Verified on 2026-10-15. Source: ansible-community/ansible-build-data 14/ansible-
 
 ## Incus base images
 
-Verified on 2026-10-17. Source: make lock-pins at 2026-10-17T22:47:21Z: build 20261016_07:42 of ubuntu/24.04/cloud in the simplestreams index of images.linuxcontainers.org; each fingerprint computed from the downloaded incus.tar.xz and rootfs.squashfs and equal to the index
+Verified on 2026-12-30. Source: SHA256SUMS of cloud-images.ubuntu.com/minimal/releases/noble/release-20261211, signed by the UEC Image Automatic Signing Key (D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81, in Ubuntu's package ubuntu-keyring); each sha256 computed from the download and equal to it
 
-| Name | Image | Type | Architecture | Fingerprint |
-| --- | --- | --- | --- | --- |
-| ubuntu-24.04 | `images:ubuntu/24.04/cloud` | container | x86_64 | `ddbc871ce856d7fc978e1c3aba7f8a7e058d128b42585cbb7caf6ebdcb1a791f` |
-| ubuntu-24.04 | `images:ubuntu/24.04/cloud` | container | aarch64 | `f6bdcce5fbceabcc7bcc3f66b30d299cf42d49b46df3a29cc317206956c63d1a` |
+| Name | Variant | Build | Architecture | Root file system | sha256 | Fingerprint |
+| --- | --- | --- | --- | --- | --- | --- |
+| ubuntu-24.04 | minimal | 20261211 | x86_64 | `https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-amd64.squashfs` | `681f7e5e4c51f4317ca032805c838c6f5130354794f1ef302e16e0a949303764` | `1519be52177d0f34112b0d097b0a052baac5da70e2ded1fb25db6fce51c9e939` |
+| ubuntu-24.04 | minimal | 20261211 | aarch64 | `https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-arm64.squashfs` | `16b3e058ba6bc29ff9e5fc36489ad201fd1af573ce7a1e8fcfe316c8f984298e` | `fdeca61854e17410aed135e5747f92c932d0c6b2dbb71cc43d371ecd1bcb84ef` |
 
 ## NVIDIA driver GPU lists
 

@@ -2,13 +2,14 @@
 #
 # What each part of the lab needs, for the requirements computed from the
 # operator's choices. make generate compiles it, with the
-# container images' sizes of versions.lock.yml, the golden images' estimates
+# container images' sizes of versions.lock.yml, the golden images' sizes
 # of images/*/image.yaml, the target profiles of the incus role and the
 # configured defaults, to preflight/requirements.json, which preflight reads.
 #
-# Every number below is an estimate (basis: estimated) until a real-machine test
-# measures the lab at idle and during a run;
-# a measured number gets basis: measured and the test's report as its source.
+# The numbers below are estimates (basis: estimated) until a real-machine test
+# measures the lab at idle and during a run; a measured number gets basis:
+# measured and the test's report as its source. The comment of
+# golden_unpack_factor says where that factor was measured.
 # Schema: preflight/schema/requirements.schema.json.
 schema_version: 1
 
@@ -18,6 +19,10 @@ schema_version: 1
 # A container image's size on disk as a multiple of its compressed size, until
 # the image is pulled on the host and its real size is known.
 image_unpack_factor: 2.5
+# A golden image's size on disk as a multiple of its export: measured on x86_64
+# on 2026-12-30 (base: 272 MiB exported, 841 MiB in an instance: 3.1), with
+# room.
+golden_unpack_factor: 3.5
 
 # Memory and CPU while the lab runs. kind: fixed counts memory_gib on the
 # node roles listed; targets, vllm and training are computed (see their
@@ -195,7 +200,7 @@ disk:
 # numbers and the remedies: grow the pool, or lower the limits.
 #
 # volume.size (incus_pool_volume_size: auto): the largest blueprint of
-# images/ (built or not), its estimated_size_gib x image_unpack_factor, rounded
+# images/ (built or not), its estimated_size_gib x golden_unpack_factor, rounded
 # up to whole GiB, plus volume_fs_gib for the volume's own filesystem.
 #
 # A loop file also leaves loop_reserve_gib free on its mount point: beside a

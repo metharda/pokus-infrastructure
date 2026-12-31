@@ -14,6 +14,7 @@ from pinka_test_distros import guest, offline
 
 INFRA = Path(__file__).resolve().parents[3]
 IMAGE = "a" * 64
+BASE = '{"name": "ubuntu-24.04"}'
 INSTANCE = guest.OFFLINE_INSTANCE
 
 
@@ -49,6 +50,7 @@ class Host:
         self.stays = set(stays)
         self.no_list = set(no_list)
         self.calls: list[list[str]] = []
+        self.fetched = 0
 
     def run(self, argv: Sequence[str], conf: Path | None) -> subprocess.CompletedProcess[str]:
         assert conf is None  # always root
@@ -59,7 +61,7 @@ class Host:
             return subprocess.CompletedProcess(argv, 1, "", f"Error: {key} failed")
         handlers = {
             "image list": self._images,
-            "image copy": self._copy,
+            "image import": self._import,
             "image delete": self._delete_image,
             "launch": self._launch,
             "list": self._instances,
@@ -80,8 +82,19 @@ class Host:
             return self._no_list(argv)
         return self._done(argv, json.dumps([{"fingerprint": f} for f in sorted(self.images)]))
 
-    def _copy(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
-        self.images.add(argv[2].split(":", 1)[1])
+    def fetch(self, directory: Path, base: str, image: str) -> subprocess.CompletedProcess[str]:
+        assert directory.is_dir() and (base, image) == (BASE, IMAGE)
+        self.fetched += 1
+        if "fetch" in self.fail:
+            return subprocess.CompletedProcess([], 1, '{"ok": false, "error": "HTTP 404"}\n', "")
+        files = [f"meta-{image}.tar", f"{image}.squashfs"]
+        return subprocess.CompletedProcess([], 0, json.dumps({"ok": True, "files": files}), "")
+
+    def _import(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        meta, root, *rest = argv[2:]
+        assert Path(meta).name == f"meta-{IMAGE}.tar" and Path(root).name == f"{IMAGE}.squashfs"
+        assert Path(meta).is_absolute() and rest == ["--project", "default"]
+        self.images.add(IMAGE)
         return self._done(argv)
 
     def _delete_image(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -118,7 +131,7 @@ class Host:
 
 
 def check(host: Host) -> dict[str, Any]:
-    return guest.build_offline(IMAGE, "images", run=host.run, slow=host.run)
+    return guest.build_offline(IMAGE, BASE, run=host.run, slow=host.run, fetch=host.fetch)
 
 
 def test_an_instance_with_only_lo_and_nothing_left() -> None:
@@ -129,30 +142,32 @@ def test_an_instance_with_only_lo_and_nothing_left() -> None:
     assert report["interfaces"] == ["lo"]
     assert report["left"] == []
     assert [s["name"] for s in report["steps"]] == [
-        "copy the base image",
+        "fetch the base image",
+        "import the base image",
         f"launch {INSTANCE} with only build-offline",
         "read its expanded devices",
         "list its interfaces",
         f"delete {INSTANCE}",
         "delete the base image",
     ]
-    copy = next(c for c in host.calls if c[:2] == ["image", "copy"])
-    assert copy == ["image", "copy", f"images:{IMAGE}", "local:"]
+    assert host.fetched == 1
     assert not host.images and not host.instances
 
 
-def test_an_image_already_there_is_neither_copied_nor_deleted() -> None:
+def test_an_image_already_there_is_neither_fetched_nor_deleted() -> None:
     host = Host(images=[IMAGE])
     report = check(host)
     assert offline.compare(report) == []
-    assert not any(c[:2] in (["image", "copy"], ["image", "delete"]) for c in host.calls)
+    assert not any(c[:2] in (["image", "import"], ["image", "delete"]) for c in host.calls)
+    assert host.fetched == 0
     assert host.images == {IMAGE}
 
 
 def test_an_image_store_that_gives_no_list_is_never_written() -> None:
     host = Host(no_list=["images"])
     report = check(host)
-    assert not any(c[:2] in (["image", "copy"], ["image", "delete"]) for c in host.calls)
+    assert not any(c[:2] in (["image", "import"], ["image", "delete"]) for c in host.calls)
+    assert host.fetched == 0
     assert "step failed: list the images (exit 1: no list)" in offline.compare(report)
 
 
@@ -193,6 +208,32 @@ def test_a_failed_launch_reads_nothing_and_still_cleans_up() -> None:
     assert not host.images
 
 
+def test_a_base_image_that_cannot_be_fetched_is_named() -> None:
+    host = Host(fail=["fetch"])
+    report = check(host)
+    assert 'step failed: fetch the base image (exit 1: {"ok": false, "error": "HTTP 404"})' in (
+        offline.compare(report)
+    )
+    assert not any(c[:2] == ["image", "import"] for c in host.calls)
+
+
+def test_the_base_is_fetched_with_the_images_roles_helper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[list[str]] = []
+
+    def run(argv: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+        seen.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "{}", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    guest.fetch_base(tmp_path, BASE, IMAGE)
+    arguments = ["fetch", "--dir", str(tmp_path), "--fingerprint", IMAGE, "--base", BASE]
+    assert seen == [[guest.IMAGE_FILES, *arguments]]
+    role = (INFRA / "ansible" / "roles" / "images" / "vars" / "main.yml").read_text()
+    assert yaml.safe_load(role)["images_files_helper"] == guest.IMAGE_FILES
+
+
 def test_an_instance_the_launch_left_is_deleted() -> None:
     host = Host(fail=["launch"])
     host.instances.add(INSTANCE)  # created, then failed to start
@@ -230,7 +271,7 @@ def test_cleanup_runs_after_an_error() -> None:
             raise subprocess.TimeoutExpired(list(argv), 30)
         return host.run(argv, conf)
 
-    report = guest.build_offline(IMAGE, "images", run=broken, slow=broken)
+    report = guest.build_offline(IMAGE, BASE, run=broken, slow=broken, fetch=host.fetch)
     step = next(s for s in report["steps"] if s["name"] == "list its interfaces")
     assert step["rc"] == -1
     assert report["left"] == []
@@ -241,13 +282,13 @@ def test_the_build_offline_command(
 ) -> None:
     seen: list[tuple[str, str]] = []
 
-    def fake(image: str, remote: str) -> dict[str, Any]:
-        seen.append((image, remote))
+    def fake(image: str, base: str) -> dict[str, Any]:
+        seen.append((image, base))
         return {"left": []}
 
     monkeypatch.setattr(guest, "build_offline", fake)
-    assert guest.main(["build-offline", "--image", IMAGE, "--remote", "images"]) == 0
-    assert seen == [(IMAGE, "images")]
+    assert guest.main(["build-offline", "--image", IMAGE, "--base", BASE]) == 0
+    assert seen == [(IMAGE, BASE)]
     assert json.loads(capsys.readouterr().out) == {"ok": True, "left": []}
 
 
@@ -261,14 +302,14 @@ def test_the_check_uses_the_incus_roles_profile() -> None:
 
 
 def test_the_check_ends_within_the_stage() -> None:
-    # The copy and the launch with the long limit, every other call (at most
-    # 8: a listing, the query, the exec, two removals, two listings and the
-    # first image listing) with the short one.
+    # The fetch, the import and the launch with the long limit, every other call
+    # (at most 8: a listing, the query, the exec, two removals, two listings and
+    # the first image listing) with the short one.
     host = Host()
     check(host)
-    long_calls = [c for c in host.calls if c[0] == "launch" or c[:2] == ["image", "copy"]]
+    long_calls = [c for c in host.calls if c[0] == "launch" or c[:2] == ["image", "import"]]
     others = len(host.calls) - len(long_calls)
     assert len(long_calls) == 2
     assert others < 10
-    budget = 2 * guest.LONG_TIMEOUT + 10 * guest.CALL_TIMEOUT
+    budget = 3 * guest.LONG_TIMEOUT + 10 * guest.CALL_TIMEOUT
     assert budget < offline.STAGE_TIMEOUT

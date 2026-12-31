@@ -1441,6 +1441,8 @@ Benign words ({match, optional path}, regular expressions) cut out of a finding 
 
     ```yaml
     - {match: '(?i)default'}
+    - {match: '(?<![A-Za-z0-9_-])(?:CDU-535|CM-205|CM-206)(?![A-Za-z0-9_-])', path: etc/sysstat/sysstat\.ioconf}
+    - {match: '(?<![A-Za-z0-9_-])(?:ISO-8859-[0-9]{1,2}|TIS-620)(?![A-Za-z0-9_-])', path: 'etc/locale\.(?:alias|gen)'}
     - {match: '(?i)scenarios?', path: etc/redis/redis\.conf}
     ```
 

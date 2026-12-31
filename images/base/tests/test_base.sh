@@ -18,4 +18,5 @@ done
 for tool in curl dig jq ip ss tcpdump strace lsof; do
   command -v "$tool" >/dev/null || fail "$tool is missing"
 done
+logrotate --force /etc/logrotate.conf || fail "logrotate cannot rotate every log"
 echo "test_base: ok"

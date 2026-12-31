@@ -869,25 +869,36 @@ ansible_collections:
       size: 36002
 
 incus_base_images:
-  # Base images of the golden image pipeline, pinned by
-  # fingerprint per architecture. The server keeps only its newest builds (a
-  # few days): renew the pins with make lock-pins right before a new lab's
-  # first golden image build; a lab that exported the base imports it from
-  # there. make lock-check warns when a pinned build has left the server.
-  verified_on: 2026-10-17
+  # Base images of the golden image pipeline: Canonical's minimal cloud image
+  # of Ubuntu, a dated build that stays on the server. The lab downloads the
+  # root file system by its address and sha256; the images role writes the
+  # metadata Incus needs next to it (the same bytes everywhere). The
+  # fingerprint is the sha256 of the two together. make lock-check downloads
+  # and checks each; make lock-pins prints the pins of the newest build.
+  verified_on: 2026-12-30
   source: >-
-    make lock-pins at 2026-10-17T22:47:21Z: build 20261016_07:42 of
-    ubuntu/24.04/cloud in the simplestreams index of
-    images.linuxcontainers.org; each fingerprint computed from the downloaded
-    incus.tar.xz and rootfs.squashfs and equal to the index
+    SHA256SUMS of cloud-images.ubuntu.com/minimal/releases/noble/release-20261211,
+    signed by the UEC Image Automatic Signing Key
+    (D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81, in Ubuntu's package ubuntu-keyring);
+    each sha256 computed from the download and equal to it
   images:
     ubuntu-24.04:
-      remote: images
-      alias: ubuntu/24.04/cloud
       type: container
+      release: noble
+      variant: minimal
+      build: "20261211"
+      rootfs:
+        x86_64:
+          url: "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-amd64.squashfs"
+          sha256: "681f7e5e4c51f4317ca032805c838c6f5130354794f1ef302e16e0a949303764"
+          size: 125927424
+        aarch64:
+          url: "https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261211/ubuntu-24.04-minimal-cloudimg-arm64.squashfs"
+          sha256: "16b3e058ba6bc29ff9e5fc36489ad201fd1af573ce7a1e8fcfe316c8f984298e"
+          size: 88600576
       fingerprints:
-        x86_64: "ddbc871ce856d7fc978e1c3aba7f8a7e058d128b42585cbb7caf6ebdcb1a791f"
-        aarch64: "f6bdcce5fbceabcc7bcc3f66b30d299cf42d49b46df3a29cc317206956c63d1a"
+        x86_64: "1519be52177d0f34112b0d097b0a052baac5da70e2ded1fb25db6fce51c9e939"
+        aarch64: "fdeca61854e17410aed135e5747f92c932d0c6b2dbb71cc43d371ecd1bcb84ef"
 
 github_ssh_host_keys:
   # Pinned in the managed known_hosts for SSH deploy keys (E3).

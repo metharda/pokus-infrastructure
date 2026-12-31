@@ -361,8 +361,8 @@ def test_a_resume_at_a_replaced_screen_goes_on_at_the_capacity_plan(repo: Paths,
             FITS,
             [
                 ("RAM", "fits", "fits · needs 8.0-37.2 GiB (compared at 0.94), has 64.0 GiB"),
-                ("Disk /", "fits", "fits · needs 263.3 GiB, has 400.0 GiB free"),
-                ("Disk /srv", "fits", "fits · needs 3.7 GiB, has 500.0 GiB free"),
+                ("Disk /", "fits", "fits · needs 261.4 GiB, has 400.0 GiB free"),
+                ("Disk /srv", "fits", "fits · needs 1.8 GiB, has 500.0 GiB free"),
                 ("VRAM serving", "fits", "fits · needs 11500 MiB, has 12282 MiB"),
                 ("VRAM training", "fits", "fits · needs 8000 MiB, has 12282 MiB"),
             ],
@@ -374,12 +374,12 @@ def test_a_resume_at_a_replaced_screen_goes_on_at_the_capacity_plan(repo: Paths,
                 (
                     "Disk /",
                     "does_not_fit",
-                    "does not fit, 282.3 GiB short · needs 382.3 GiB, has 100.0 GiB free",
+                    "does not fit, 280.5 GiB short · needs 380.5 GiB, has 100.0 GiB free",
                 ),
                 (
                     "Disk /srv",
                     "does_not_fit",
-                    "does not fit, 6.4 GiB short · needs 9.4 GiB, has 3.0 GiB free",
+                    "does not fit, 6.6 GiB short · needs 7.6 GiB, has 1.0 GiB free",
                 ),
                 ("VRAM serving", "fits", "fits · needs 11500 MiB, has 12282 MiB"),
                 ("VRAM training", "fits", "fits · needs 8000 MiB, has 12282 MiB"),
@@ -393,8 +393,8 @@ def test_a_resume_at_a_replaced_screen_goes_on_at_the_capacity_plan(repo: Paths,
                     "degraded",
                     "degraded, 0.1 GiB short · needs 8.0-17.2 GiB (compared at 0.94), has 16.1 GiB",
                 ),
-                ("Disk /", "fits", "fits · needs 263.3 GiB, has 400.0 GiB free"),
-                ("Disk /srv", "fits", "fits · needs 3.7 GiB, has 500.0 GiB free"),
+                ("Disk /", "fits", "fits · needs 261.4 GiB, has 400.0 GiB free"),
+                ("Disk /srv", "fits", "fits · needs 1.8 GiB, has 500.0 GiB free"),
                 ("VRAM serving", "fits", "fits · needs 11500 MiB, has 12282 MiB"),
                 ("VRAM training", "fits", "fits · needs 8000 MiB, has 12282 MiB"),
             ],
@@ -649,7 +649,7 @@ def test_a_shortfall_of_0_01_gib_reads_as_preflight_rounds_it() -> None:
     profile = preflight(fixture, ["--plan", plan_file(fixture)]).profile
     root = next(r for r in capacity.rows(profile) if r.key == "disk:/")
     # Where it falls short the need reads rounded up and the free space down.
-    assert root.line == "does not fit, 0.1 GiB short · needs 264.6 GiB, has 264.5 GiB free"
+    assert root.line == "does not fit, 0.1 GiB short · needs 260.9 GiB, has 260.8 GiB free"
     # The largest item carries the shortfall: the 200 GiB loop file.
     item = next(i for i in root.items if i.startswith("the Incus pool (loop file)"))
     assert item.endswith("(configured), missing 0.1 GiB")

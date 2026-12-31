@@ -4,14 +4,14 @@
 # of probes and load: curl, dig and the ab load generator.
 schema_version: 1
 name: probe-client
-version: "1.0.1"
+version: "1.0.2"
 description: Client for probes and load generation (curl, dig, ab, redis and PostgreSQL clients)
 base: {blueprint: base}
 type: container
 nesting: false
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.6
+# measured on x86_64 on 2026-12-31.
+estimated_size_gib: 0.29
 packages: [apache2-utils, postgresql-client, redis-tools]
 docker_images: []
 services: []

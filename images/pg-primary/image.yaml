@@ -5,14 +5,14 @@
 # Network access to it is configured by whoever uses the target.
 schema_version: 1
 name: pg-primary
-version: "1.0.1"
+version: "1.0.2"
 description: PostgreSQL server with an application database
 base: {blueprint: base}
 type: container
 nesting: false
 # Space one build takes below /srv/pinka/images (the exported image),
-# estimated until a build measures it.
-estimated_size_gib: 0.6
+# measured on x86_64 on 2026-12-31.
+estimated_size_gib: 0.35
 packages: [postgresql]
 docker_images: []
 services: [postgresql]

@@ -25,6 +25,7 @@ tries the image store and the target sandbox:
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import io
@@ -39,6 +40,7 @@ import string
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -116,7 +118,11 @@ CALL_TIMEOUT = 30
 LIST_IMAGES = ("image", "list", "--project", "default", "--format", "json")
 LIST_TRUST = ("config", "trust", "list", "--format", "json")
 
+# The images role's helper: it fetches a pinned base image (files/pinka_image_files.py).
+IMAGE_FILES = "/usr/local/libexec/pinka/image-files"
+
 Run = Callable[[Sequence[str], "Path | None"], "subprocess.CompletedProcess[str]"]
+Fetch = Callable[[Path, str, str], "subprocess.CompletedProcess[str]"]
 
 
 def incus(argv: Sequence[str], conf: Path | None) -> subprocess.CompletedProcess[str]:
@@ -435,8 +441,8 @@ SANDBOX_PATHS = (
     },
     {"name": "gpu device", "patterns": ["/dev/nvidia*", "/dev/dri", "/dev/kfd", "/dev/accel"]},
 )
-# The limit of a copy, a launch and a probe; every other call has
-# CALL_TIMEOUT. The check makes five such calls and fewer than 30 others,
+# The limit of a fetch, an import, a launch and a probe; every other call has
+# CALL_TIMEOUT. The check makes six such calls and fewer than 30 others,
 # plus the address wait, the internet host's name lookup and the controls,
 # so it ends, cleanup included, within the harness's limit for the stage
 # (sandbox.STAGE_TIMEOUT).
@@ -459,11 +465,49 @@ EGRESS_CHAINS = (("tried", -1000), ("passed", 1000))
 
 
 def slow_incus(argv: Sequence[str], conf: Path | None) -> subprocess.CompletedProcess[str]:
-    """Root's incus CLI with the longer limit of a copy, a launch or a probe."""
+    """Root's incus CLI with the longer limit of an import, a launch or a probe."""
     env = {k: v for k, v in os.environ.items() if k not in INCUS_ENV}
     return subprocess.run(  # noqa: S603
         [INCUS, *argv], capture_output=True, text=True, check=False, env=env, timeout=LONG_TIMEOUT
     )
+
+
+def fetch_base(directory: Path, base: str, image: str) -> subprocess.CompletedProcess[str]:
+    """Fetch the golden images' base image with the images role's helper, as the role does."""
+    argv = ["fetch", "--dir", str(directory), "--fingerprint", image, "--base", base]
+    return subprocess.run(  # noqa: S603
+        [IMAGE_FILES, *argv], capture_output=True, text=True, check=False, timeout=LONG_TIMEOUT
+    )
+
+
+def add_base(
+    base: str,
+    image: str,
+    step: Callable[[str, Sequence[str]], object],
+    steps: list[dict[str, Any]],
+    fetch: Fetch,
+) -> None:
+    """Fetch the base image and import it into the image store.
+
+    Args:
+        base: The pinned base image (``sandbox.base_image``).
+        image: Its fingerprint.
+        step: Runs root's incus CLI and records the step.
+        steps: Where the fetch is recorded.
+        fetch: Makes the image's files in a directory.
+    """
+    with tempfile.TemporaryDirectory(prefix="pinka-test-base-") as tmp:
+        files: list[str] = []
+        try:
+            done = fetch(Path(tmp), base, image)
+            answer = json.loads(done.stdout or "{}")
+            files = [str(Path(tmp, name)) for name in answer.get("files") or []]
+            code, output = done.returncode, (done.stderr + done.stdout).strip()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            code, output = -1, str(exc)
+        steps.append({"name": "fetch the base image", "rc": code, "output": output[-300:]})
+        if code == 0 and files:
+            step("import the base image", ["image", "import", *files, "--project", "default"])
 
 
 def nft(argv: Sequence[str], stdin: str | None) -> subprocess.CompletedProcess[str]:
@@ -623,11 +667,12 @@ def _outcomes(done: subprocess.CompletedProcess[str] | None) -> list[Any]:
 
 def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
     image: str,
-    remote: str,
+    base: str,
     internet: str,
     *,
     run: Run = incus,
     slow: Run = slow_incus,
+    fetch: Fetch = fetch_base,
     firewall: Callable[[Sequence[str], str | None], subprocess.CompletedProcess[str]] = nft,
     helper: Callable[[str], dict[str, Any]] = helper_request,
     names: Callable[[], str] = run_network_name,
@@ -639,7 +684,7 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
     """Two targets on two run networks, and what each reaches as root.
 
     The image (the pinned base of the golden images, by fingerprint) is
-    copied from ``remote`` unless the image store has it. The run-network
+    fetched and imported unless the image store has it. The run-network
     helper creates two run networks; each target launches in ``bench`` with
     the target profile on one of them, and starts a listener, which it waits
     for. The check's own table counts what the VM forwards from each run
@@ -650,15 +695,16 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
     Then each target, as root, runs the in-target probe
     (``target_probe.py``), and the counters are read. Everything created is
     removed again, also after a failure: every instance of the check, every
-    network requested from the helper (through it), the table and a copied
+    network requested from the helper (through it), the table and an imported
     image.
 
     Args:
         image: The image's fingerprint.
-        remote: The image server it comes from.
+        base: The pinned base image, for the images role's helper.
         internet: A host on the internet the lab host reaches.
         run: Root's incus CLI (argv, None), for the short calls.
-        slow: Root's incus CLI for a copy, a launch and a probe.
+        slow: Root's incus CLI for an import, a launch and a probe.
+        fetch: Makes the base image's files.
         firewall: Root's nft (argv, standard input).
         helper: Sends one request line to the run-network helper.
         names: Makes a run network's name.
@@ -707,7 +753,7 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
 
     listed = _root_list(run, LIST_IMAGES)
     if listed is None:
-        # Unknown whether the store has it: never copy over it nor delete it.
+        # Unknown whether the store has it: never import it nor delete it.
         steps.append({"name": "list the images", "rc": 1, "output": "no list"})
     had_image = listed is None or image in {str(i.get("fingerprint")) for i in listed}
     networks: list[str] = []
@@ -719,7 +765,7 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
     table = False
     try:
         if not had_image:
-            step("copy the base image", ["image", "copy", f"{remote}:{image}", "local:"], long=True)
+            add_base(base, image, functools.partial(step, long=True), steps, fetch)
         for name in SANDBOX_TARGETS:
             network = names()
             networks.append(network)
@@ -842,9 +888,9 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
 # The offline build check (``build-offline``): one instance in the build
 # project, launched with the build-offline profile alone (``--profile``
 # replaces the project's default profile), as a platform's derived image
-# build without a network would be. Its calls: the copy and the launch with
-# LONG_TIMEOUT, fewer than 10 others with CALL_TIMEOUT, within the
-# harness's limit (offline.STAGE_TIMEOUT).
+# build without a network would be. Its calls: the fetch, the import and the
+# launch with LONG_TIMEOUT, fewer than 10 others with CALL_TIMEOUT, within
+# the harness's limit (offline.STAGE_TIMEOUT).
 OFFLINE_PROJECT = "build"
 OFFLINE_PROFILE = "build-offline"
 OFFLINE_INSTANCE = "ptd-build-offline"
@@ -870,22 +916,23 @@ def _expanded_devices(done: subprocess.CompletedProcess[str] | None) -> dict[str
 
 
 def build_offline(
-    image: str, remote: str, *, run: Run = incus, slow: Run = slow_incus
+    image: str, base: str, *, run: Run = incus, slow: Run = slow_incus, fetch: Fetch = fetch_base
 ) -> dict[str, Any]:
     """An instance in ``build`` with only the build-offline profile: its devices and interfaces.
 
     The image (the pinned base of the golden images, by fingerprint) is
-    copied from ``remote`` unless the image store has it. The instance
+    fetched and imported unless the image store has it. The instance
     launches in ``build`` with ``build-offline`` alone; the check reads the
     devices Incus expanded for it and lists ``/sys/class/net`` inside it as
-    root. The instance and a copied image are removed again, also after a
+    root. The instance and an imported image are removed again, also after a
     failure.
 
     Args:
         image: The image's fingerprint.
-        remote: The image server it comes from.
+        base: The pinned base image, for the images role's helper.
         run: Root's incus CLI (argv, None), for the short calls.
-        slow: Root's incus CLI for the copy and the launch.
+        slow: Root's incus CLI for the import and the launch.
+        fetch: Makes the base image's files.
 
     Returns:
         ``steps`` (name, exit code, the end of the output), ``devices``
@@ -909,7 +956,7 @@ def build_offline(
 
     listed = _root_list(run, LIST_IMAGES)
     if listed is None:
-        # Unknown whether the store has it: never copy over it nor delete it.
+        # Unknown whether the store has it: never import it nor delete it.
         steps.append({"name": "list the images", "rc": 1, "output": "no list"})
     had_image = listed is None or image in {str(i.get("fingerprint")) for i in listed}
     within = ("--project", OFFLINE_PROJECT)
@@ -918,7 +965,7 @@ def build_offline(
     interfaces: list[str] | None = None
     try:
         if not had_image:
-            step("copy the base image", ["image", "copy", f"{remote}:{image}", "local:"], long=True)
+            add_base(base, image, functools.partial(step, long=True), steps, fetch)
         attempted = True
         launch = ["launch", image, OFFLINE_INSTANCE, *within, "--profile", OFFLINE_PROFILE]
         launched = step(f"launch {OFFLINE_INSTANCE} with only {OFFLINE_PROFILE}", launch, long=True)
@@ -980,16 +1027,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     store.add_argument("--server-cert", type=Path, required=True)
     box = sub.add_parser("sandbox")
     box.add_argument("--image", required=True, help="the base image's fingerprint")
-    box.add_argument("--remote", required=True)
+    box.add_argument("--base", required=True, help="the pinned base image, JSON")
     box.add_argument("--internet", required=True, help="a host on the internet")
     offline = sub.add_parser("build-offline")
     offline.add_argument("--image", required=True, help="the base image's fingerprint")
-    offline.add_argument("--remote", required=True)
+    offline.add_argument("--base", required=True, help="the pinned base image, JSON")
     args = parser.parse_args(argv)
     if args.command == "sandbox":
-        return emit(sandbox(args.image, args.remote, args.internet), "sandbox report")
+        return emit(sandbox(args.image, args.base, args.internet), "sandbox report")
     if args.command == "build-offline":
-        return emit(build_offline(args.image, args.remote), "offline build report")
+        return emit(build_offline(args.image, args.base), "offline build report")
     if args.command == "image-store":
         tried = image_store(args.projects.split(","), args.project, args.address, args.server_cert)
         return emit(tried, "image store report")

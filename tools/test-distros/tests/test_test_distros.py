@@ -882,7 +882,7 @@ def assert_the_offline_build(
     (offline_call,) = [c for c in calls if c[1] == "exec" and "build-offline" in c]
     args = offline_call[offline_call.index("build-offline") :]
     assert args[args.index("--image") + 1] == sandbox_mod.base_image("x86_64")[1]
-    assert args[args.index("--remote") + 1] == "images"
+    assert args[args.index("--base") + 1] == sandbox_mod.base_image("x86_64")[0]
     assert calls.index(offline_call) > calls.index(last_store)
     kept = json.loads((tmp_path / "out" / "debian-13" / "build-offline.json").read_text())
     assert kept["interfaces"] == ["lo"]
@@ -945,11 +945,11 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
         assert args[args.index("--address") + 1] == imagestore.ADDRESS
         assert args[args.index("--server-cert") + 1] == imagestore.SERVER_CERT
     # The sandbox: the golden images' pinned base for the VM's architecture,
-    # from its image server; the report is kept.
+    # as the images role fetches it; the report is kept.
     (box,) = [c for c in fake.calls if c[1] == "exec" and "sandbox" in c]
     args = box[box.index("sandbox") :]
     assert args[args.index("--image") + 1] == sandbox_mod.base_image("x86_64")[1]
-    assert args[args.index("--remote") + 1] == "images"
+    assert args[args.index("--base") + 1] == sandbox_mod.base_image("x86_64")[0]
     assert args[args.index("--internet") + 1] == sandbox_mod.INTERNET
     assert_the_offline_build(tmp_path, fake.calls, tried[-1])
     kept = json.loads((tmp_path / "out" / "debian-13" / "sandbox.json").read_text())

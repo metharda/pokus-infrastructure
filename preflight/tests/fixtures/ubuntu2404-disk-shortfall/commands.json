@@ -8,7 +8,7 @@
     "df --output=target,fstype,size,avail -B1 /srv": {
       "rc": 0,
       "stderr": "",
-      "stdout": "Mounted on Type 1B-blocks Avail\n/srv ext4 1073741824000 3221225472\n"
+      "stdout": "Mounted on Type 1B-blocks Avail\n/srv ext4 1073741824000 1073741824\n"
     },
     "df --output=target,fstype,size,avail -B1 /var/lib": {
       "rc": 0,

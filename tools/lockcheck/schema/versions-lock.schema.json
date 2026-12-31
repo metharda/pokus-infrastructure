@@ -457,25 +457,61 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "remote",
-              "alias",
               "type",
+              "release",
+              "variant",
+              "build",
+              "rootfs",
               "fingerprints"
             ],
             "properties": {
-              "remote": {
-                "type": "string",
-                "minLength": 1
-              },
-              "alias": {
-                "type": "string",
-                "minLength": 1
-              },
               "type": {
+                "const": "container"
+              },
+              "release": {
+                "type": "string",
+                "pattern": "^[a-z]+$"
+              },
+              "variant": {
                 "enum": [
-                  "container",
-                  "virtual-machine"
+                  "minimal",
+                  "server"
                 ]
+              },
+              "build": {
+                "type": "string",
+                "pattern": "^[0-9]{8}(\\.[0-9]+)?$",
+                "description": "The date of the distribution's build"
+              },
+              "rootfs": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": {
+                  "$ref": "#/$defs/arch"
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "url",
+                    "sha256",
+                    "size"
+                  ],
+                  "properties": {
+                    "url": {
+                      "type": "string",
+                      "pattern": "^https://[^ ]+\\.squashfs$"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
               },
               "fingerprints": {
                 "type": "object",

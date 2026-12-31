@@ -16,10 +16,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-# The guest helper's limit for the check: the copy and the launch
-# (guest.LONG_TIMEOUT each) and fewer than 10 calls of guest.CALL_TIMEOUT,
+# The guest helper's limit for the check: the fetch, the import and the
+# launch (guest.LONG_TIMEOUT each) and fewer than 10 calls of guest.CALL_TIMEOUT,
 # cleanup included, with a margin.
-STAGE_TIMEOUT = 1800.0
+STAGE_TIMEOUT = 2400.0
 # What the instance must have: its root disk as the only device, lo as the
 # only interface.
 DEVICES = {"root": "disk"}

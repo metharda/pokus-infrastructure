@@ -10,7 +10,7 @@ OS and kernel
 Hardware
   CPU x86-64 test CPU: 24 threads (vmx yes, svm no)
   memory 64.0 GiB, swap 8.0 GiB
-  disk srv_pinka: /srv ext4, 3.0 GiB free of 1000.0 GiB
+  disk srv_pinka: /srv ext4, 1.0 GiB free of 1000.0 GiB
   disk var_lib: /var/lib ext4, 100.0 GiB free of 1000.0 GiB
 GPU
   NVIDIA GeForce RTX 4070, 12.0 GiB, driver 580.82.07 (CUDA 13.0), compute 8.9, path native, usable yes
@@ -40,15 +40,15 @@ Requirements
     training (training: auto): fits: the support matrix's minimum for gpu_training 8000 MiB (configured)
   CPU estimate 7.1 threads
   Incus pool: loop file of 300 GiB (configured: incus_pool_size 300.0 GiB; the sum: the bench project's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB)
-  disk / (ext4): 100.0 GiB free, 382.3 GiB needed at install, 282.3 GiB missing
+  disk / (ext4): 100.0 GiB free, 380.5 GiB needed at install, 280.5 GiB missing
     pinka itself: 5.0 GiB (estimated)
     container images (14): 23.6 GiB (estimated)
     the Incus pool (loop file): 300.0 GiB (configured)
     the free space kept beside the Incus pool (loop file): 50.0 GiB (estimated)
-    golden images (Incus image store) (6): 3.7 GiB (estimated)
-  disk /srv (ext4): 3.0 GiB free, 9.4 GiB needed at install, 6.4 GiB missing
+    golden images (Incus image store) (6): 1.9 GiB (estimated)
+  disk /srv (ext4): 1.0 GiB free, 7.6 GiB needed at install, 6.6 GiB missing
     model example-model: 5.7 GiB (measured)
-    golden images (export) (6): 3.7 GiB (estimated)
+    golden images (export) (6): 1.9 GiB (estimated)
   growth on /srv: 0.27 GiB a day, 1.89 GiB a week; full in about 0 days at this rate
     Prometheus samples: 0.05 GiB a day, up to 4.5 GiB
     Loki logs: 0.1 GiB a day, up to 9 GiB
@@ -60,8 +60,8 @@ Requirements
 Network: skipped (--offline)
 
 Unsupported
-  - disk: / has 100.0 GiB free and these choices need 382.3 GiB there: the Incus pool (loop file): 300.0 GiB, missing 282.3 GiB on /
-  - disk: /srv has 3.0 GiB free and these choices need 9.4 GiB there: model example-model: 5.7 GiB, missing 5.7 GiB on /srv; golden image docker-host 1.0.2 (export): 0.8 GiB, missing 0.7 GiB on /srv
+  - disk: / has 100.0 GiB free and these choices need 380.5 GiB there: the Incus pool (loop file): 300.0 GiB, missing 280.5 GiB on /
+  - disk: /srv has 1.0 GiB free and these choices need 7.6 GiB there: model example-model: 5.7 GiB, missing 5.7 GiB on /srv; golden image pg-primary 1.0.2 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image docker-host 1.0.3 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image probe-client 1.0.2 (export): 0.3 GiB, missing 0.2 GiB on /srv
 
 Notes
   - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
