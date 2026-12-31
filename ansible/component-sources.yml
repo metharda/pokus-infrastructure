@@ -213,11 +213,13 @@ components:
     # in the host profile facts and the fingerprint.
     default: {source: distro, packages: [incus], channel: non_lts, verify: "TODO(verify): package name"}
     ubuntu: &incus_zabbly
-      # incus depends on incus-base and incus-client at its exact version, so
-      # the one pin holds the whole build (Zabbly's index, 2026-10-17).
+      # incus requires incus-base, and incus-base requires incus-client, each at
+      # its own build. For a package without a version apt takes the newest
+      # build, not the one another package requires, and then refuses the
+      # install: so all three are named, pinned and held.
       source: vendor_repo
       repo: zabbly-incus-lts
-      packages: [incus]
+      packages: [incus, incus-base, incus-client]
       channel: lts
     debian: *incus_zabbly
     # Fedora's own (its updates build, renewed at each maintenance update)

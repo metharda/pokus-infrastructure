@@ -233,3 +233,30 @@ def test_locked_packages_belong_to_the_component(component: str) -> None:
     for release, pins in LOCK["packages"][component].items():
         if isinstance(pins, dict):
             assert set(pins) <= names, (component, release)
+
+
+@pytest.mark.parametrize("arch", ["x86_64", "aarch64"])
+@pytest.mark.parametrize("release", ["ubuntu-24.04", "ubuntu-26.04", "ubuntu-22.04", "debian-13"])
+def test_apt_installs_and_holds_the_whole_incus_build(release: str, arch: str) -> None:
+    # apt takes the newest build of a package without a version, whatever the
+    # pinned incus requires: every package of the build carries the same version.
+    build = {"incus", "incus-base", "incus-client"}
+    entry = pinka.component_source(
+        SOURCES["components"], "incus", release.partition("-")[0], release.partition("-")[0]
+    )
+    versions = pinka.lock_packages(LOCK["packages"], "incus", release, arch)
+    specs = dict(s.split("=") for s in pinka.package_specs(entry["packages"], versions, "apt"))
+    assert set(specs) == build
+    assert len(set(specs.values())) == 1, specs
+    held = pinka.apt_pin_block({p: v for p, v in versions.items() if p in entry["packages"]})
+    assert {
+        line.removeprefix("Package: ") for line in held.splitlines() if line.startswith("Package: ")
+    } == build
+
+
+def test_the_incus_role_installs_and_holds_every_package_of_its_source() -> None:
+    path = ANSIBLE / "roles/incus/tasks/install.yml"
+    tasks = {t["name"]: t.get("vars") or {} for t in load_yaml(path)}
+    install, hold = tasks["Install Incus"], tasks["Hold the Incus packages"]
+    assert install["pkg_packages"] == hold["pkg_hold_packages"] == "{{ incus_source.packages }}"
+    assert install["pkg_versions"] == hold["pkg_versions"] == "{{ incus_versions }}"

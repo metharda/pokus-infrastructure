@@ -147,6 +147,9 @@ DRIVER = {r: p for r, p in LOCK["packages"]["nvidia_driver"].items() if r.starts
 UBUNTU_CODENAMES = {"ubuntu-26.04": "resolute", "ubuntu-24.04": "noble", "ubuntu-22.04": "jammy"}
 DOCKER_PACKAGES = tuple(SOURCES["components"]["docker"]["ubuntu"]["packages"])
 CTK_PACKAGES = tuple(SOURCES["components"]["nvidia_container_toolkit"]["ubuntu"]["packages"])
+INCUS_PACKAGES = tuple(SOURCES["components"]["incus"]["ubuntu"]["packages"])
+# The build World's Zabbly repository lists last, per architecture.
+INCUS_BUILDS = {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272249"}
 DRIVER_VERSION = nvidia_gpus.upstream_version(next(iter(DRIVER["ubuntu-24.04"].values())))
 SUPPORTED_GPUS = json.dumps(
     {
@@ -341,7 +344,10 @@ class World:
                 apt_repo(
                     f"https://pkgs.zabbly.com/incus/lts-6.0/dists/{codename}",
                     {
-                        arch: {"incus": ["1:6.0.6-x-202603151019", f"1:6.0.6-x-{build[arch]}"]}
+                        arch: {
+                            p: ["1:6.0.6-x-202603151019", f"1:6.0.6-x-{build[arch]}"]
+                            for p in INCUS_PACKAGES
+                        }
                         for arch in ("amd64", "arm64")
                     },
                 )
@@ -632,9 +638,7 @@ def pinned_lock() -> dict[str, Any]:
     for release in ("ubuntu-26.04", "ubuntu-24.04", "ubuntu-22.04", "debian-13"):
         pins["docker"][release] = dict.fromkeys(DOCKER_PACKAGES, "2")
         pins["nvidia_container_toolkit"][release] = dict.fromkeys(CTK_PACKAGES, "1.20.1-1")
-        pins["incus"][release] = {
-            "incus": {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272249"}
-        }
+        pins["incus"][release] = {p: dict(INCUS_BUILDS) for p in INCUS_PACKAGES}
         pins["tailscale"][release] = {"tailscale": "1.104.1"}
     return lock
 
@@ -732,10 +736,7 @@ def test_the_newest_version_of_each_architecture_is_read_from_the_signed_index()
     world = World()
     key = lockpins.pin_key(world.network(), "zabbly")
     pin = lockpins.pin_packages(world.network(), sources_of("incus", "ubuntu-24.04"), "noble", key)
-    assert pin.versions == {
-        "x86_64": {"incus": "1:6.0.6-x-202603272003"},
-        "aarch64": {"incus": "1:6.0.6-x-202603272249"},
-    }
+    assert pin.versions == {a: dict.fromkeys(INCUS_PACKAGES, v) for a, v in INCUS_BUILDS.items()}
     assert pin.index[0].startswith(
         "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble/main/binary-amd64/Packages.gz sha256 "
     )
@@ -1431,12 +1432,11 @@ def test_the_run_prints_every_section_in_the_lock_format() -> None:
         "fingerprint": ZABBLY_FP,
     }
     # Zabbly's builds differ per architecture: a version for each; Tailscale's do not.
-    assert blocks["packages.incus"]["ubuntu-24.04"] == {
-        "incus": {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272249"}
-    }
+    assert blocks["packages.incus"]["ubuntu-24.04"] == dict.fromkeys(INCUS_PACKAGES, INCUS_BUILDS)
     assert blocks["packages.tailscale"]["debian-13"] == {"tailscale": "1.104.1"}
     incus = text.split("# --- packages.incus ", 1)[1].split("# --- ", 1)[0]
-    assert incus.count("# a version per architecture for incus: the builds differ") == 4
+    differ = "# a version per architecture for incus, incus-base, incus-client: the builds differ"
+    assert incus.count(differ) == 4
     tailscale = text.split("# --- packages.tailscale ", 1)[1].split("# --- ", 1)[0]
     assert "the same versions on x86_64 and aarch64" in tailscale
     assert "per architecture" not in tailscale
@@ -1586,9 +1586,9 @@ def test_a_pinned_version_gone_from_its_index_is_reported() -> None:
     assert "# 1 section(s) not pinned; see the NOT PINNED lines" in text
     assert [f.split(":")[0] for f in failed if lockpins.GONE not in f] == ["nvidia_driver_gpus"]
     # The new pin is still printed for the maintainer to paste.
-    assert blocks_of(text)["packages.incus"]["ubuntu-24.04"] == {
-        "incus": {"x86_64": "1:6.0.6-x-202603272003", "aarch64": "1:6.0.6-x-202603272249"}
-    }
+    assert blocks_of(text)["packages.incus"]["ubuntu-24.04"] == dict.fromkeys(
+        INCUS_PACKAGES, INCUS_BUILDS
+    )
 
 
 def test_a_version_per_architecture_is_looked_up_in_its_architecture() -> None:
@@ -1641,7 +1641,10 @@ def test_a_marked_pin_and_a_package_outside_the_layout_are_not_reported_gone() -
         apt_repo(
             "https://pkgs.zabbly.com/incus/lts-6.0/dists/noble",
             {
-                arch: {"incus": ["1:6.0.6-x-202603272003"], "incus-extra": ["7"]}
+                arch: {
+                    **{p: ["1:6.0.6-x-202603272003"] for p in INCUS_PACKAGES},
+                    "incus-extra": ["7"],
+                }
                 for arch in ("amd64", "arm64")
             },
         )

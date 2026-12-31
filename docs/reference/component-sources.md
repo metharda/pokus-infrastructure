@@ -39,8 +39,8 @@ Generated from `ansible/component-sources.yml`. A source group is the distributi
 | Group | Source | Repository | Packages | Details | Status |
 | --- | --- | --- | --- | --- | --- |
 | `default` | distro | — | incus | channel: non_lts | unverified: package name |
-| `ubuntu` | vendor_repo | `zabbly-incus-lts` | incus | channel: lts | verified |
-| `debian` | vendor_repo | `zabbly-incus-lts` | incus | channel: lts | verified |
+| `ubuntu` | vendor_repo | `zabbly-incus-lts` | incus, incus-base, incus-client | channel: lts | verified |
+| `debian` | vendor_repo | `zabbly-incus-lts` | incus, incus-base, incus-client | channel: lts | verified |
 | `fedora` | distro | — | incus | channel: non_lts | verified |
 | `rhel_like` | distro | — | incus | channel: non_lts | unverified: no Incus build in EPEL or Zabbly for EL 9 and 10 (a known limit) |
 | `opensuse` | distro | — | incus | channel: non_lts | verified on `opensuse-leap`, `opensuse-tumbleweed` only; elsewhere unverified: only openSUSE's own repositories are verified (Leap's read by the lock tools, Tumbleweed's package names checked); another distribution of the group (SLES included) has repositories of its own |

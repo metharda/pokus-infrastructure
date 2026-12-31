@@ -492,7 +492,7 @@ packages:
     sha256 checked. Ubuntu 26.04 (2026-11-12): Docker, the NVIDIA container
     toolkit and Tailscale on the versions of the other releases, each found in
     its signed index with make lock-pins. Incus (Zabbly), both architectures: make lock-pins at
-    2026-12-02T11:44:20Z, the newest build of 6.0.7 in each release's index,
+    2026-12-31T06:48:49Z, the newest build of 6.0.7 in each release's index,
     each with the signed InRelease and the index sha256 checked. The NVIDIA
     driver on the Ubuntu releases: make lock-pins at 2026-12-31T06:40:38Z,
     the newest version both archive.ubuntu.com (amd64) and
@@ -599,13 +599,15 @@ packages:
     # (24.04: 6.0.0-1ubuntu0.3) or missing (22.04), so Debian and Ubuntu use the
     # Zabbly LTS repository (lts-6.0). Its versions: make lock-pins, the newest
     # in each release's index for each architecture (aarch64 experimental;
-    # both read on 2026-12-02, when the builds pinned on 2026-11-12 and
-    # 2026-11-13 were no longer in the index), whose InRelease carries a valid
+    # both read on 2026-12-31, when a newer build than the one pinned on
+    # 2026-12-02 was out), whose InRelease carries a valid
     # signature of the pinned key and states the index's sha256.
     # Zabbly lists only the two newest builds of each release, so a pin stops
     # being installable once two newer builds are out; make lock-check fails
     # then. Zabbly builds each architecture separately and the version names
-    # the build, so each release has a version per architecture.
+    # the build, so each release has a version per architecture. incus requires
+    # incus-base, which requires incus-client, each at its own build
+    # (ansible/component-sources.yml), so the three always change together.
     # Fedora and openSUSE Leap 15.6: the distribution's own Incus (not LTS),
     # the newest their default repositories hold (make lock-pins at
     # 2026-12-10T05:37:45Z, the same on x86_64 and aarch64): Fedora's updates
@@ -615,13 +617,21 @@ packages:
     # neither EPEL nor Zabbly builds one for the RHEL-compatible releases:
     # those stay unverified, a known limit (preflight/support-matrix.yml).
     ubuntu-24.04:
-      incus: {x86_64: "1:6.0.7-ubuntu24.04-202611302340", aarch64: "1:6.0.7-ubuntu24.04-202612010440"}
+      incus: {x86_64: "1:6.0.7-ubuntu24.04-202612191738", aarch64: "1:6.0.7-ubuntu24.04-202612191730"}
+      incus-base: {x86_64: "1:6.0.7-ubuntu24.04-202612191738", aarch64: "1:6.0.7-ubuntu24.04-202612191730"}
+      incus-client: {x86_64: "1:6.0.7-ubuntu24.04-202612191738", aarch64: "1:6.0.7-ubuntu24.04-202612191730"}
     ubuntu-26.04:
-      incus: {x86_64: "1:6.0.7-ubuntu26.04-202611302339", aarch64: "1:6.0.7-ubuntu26.04-202612010450"}
+      incus: {x86_64: "1:6.0.7-ubuntu26.04-202612191735", aarch64: "1:6.0.7-ubuntu26.04-202612191731"}
+      incus-base: {x86_64: "1:6.0.7-ubuntu26.04-202612191735", aarch64: "1:6.0.7-ubuntu26.04-202612191731"}
+      incus-client: {x86_64: "1:6.0.7-ubuntu26.04-202612191735", aarch64: "1:6.0.7-ubuntu26.04-202612191731"}
     ubuntu-22.04:
-      incus: {x86_64: "1:6.0.7-ubuntu22.04-202611302339", aarch64: "1:6.0.7-ubuntu22.04-202612010435"}
+      incus: {x86_64: "1:6.0.7-ubuntu22.04-202612191737", aarch64: "1:6.0.7-ubuntu22.04-202612191736"}
+      incus-base: {x86_64: "1:6.0.7-ubuntu22.04-202612191737", aarch64: "1:6.0.7-ubuntu22.04-202612191736"}
+      incus-client: {x86_64: "1:6.0.7-ubuntu22.04-202612191737", aarch64: "1:6.0.7-ubuntu22.04-202612191736"}
     debian-13:
-      incus: {x86_64: "1:6.0.7-debian13-202611302336", aarch64: "1:6.0.7-debian13-202612010436"}
+      incus: {x86_64: "1:6.0.7-debian13-202612191735", aarch64: "1:6.0.7-debian13-202612191731"}
+      incus-base: {x86_64: "1:6.0.7-debian13-202612191735", aarch64: "1:6.0.7-debian13-202612191731"}
+      incus-client: {x86_64: "1:6.0.7-debian13-202612191735", aarch64: "1:6.0.7-debian13-202612191731"}
     fedora-43: {incus: "6.23-3.fc43"}
     fedora-44: {incus: "6.23-3.fc44"}
     el-9: "TODO(verify)"
