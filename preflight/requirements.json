@@ -169,7 +169,7 @@
     "pinka_basis": "estimated",
     "pinka_source": "estimate from the environments the locks install (about 2-3 GiB) with room for an update, which installs next to the running version",
     "incus_dir": "/var/lib/incus",
-    "pool_file": "/var/lib/incus/disks/pinka-targets.img"
+    "pool_file": "/var/lib/incus/disks/pool0.img"
   },
   "pool": {
     "metadata_gib": 1,

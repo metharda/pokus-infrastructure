@@ -119,7 +119,7 @@ SPEC_NAMES: dict[str, list[str]] = {
         "pinka-vllm",
         "pinka-query-proxy",
     ],
-    "incus": ["pinka-build0", "pinka-otlp0", "pinka-run-default", "bench", "build"],
+    "incus": ["pinka-build0", "pinka-otlp0", "pinka-run-default", "main", "build"],
     "postgresql_roles": ["postgres", "pinka_monitor"],
     "postgresql_databases": ["postgres", "template0", "template1"],
     "commands": ["pinka", "pinka-preflight"],

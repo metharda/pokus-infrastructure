@@ -41,7 +41,7 @@ Run the same check on your release before you tag it.
     platform refplat 0.1.0 (python-uv)
     requires: postgres, telemetry, inference, gpu
     services:
-      ctl: controller as refplat-ctl (Incus bench/build; restricted data)
+      ctl: controller as refplat-ctl (Incus main/build; restricted data)
         state records: backed up
         state datasets: not backed up
       agent: untrusted-agent as refplat-agent

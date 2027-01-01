@@ -40,7 +40,7 @@ def test_infras_incus_profiles_are_reserved_by_their_name_lines(tmp_path: Path) 
         "build-offline",
     }
     assert contract.profile_names(ROOT / "incus" / "profiles") <= contract._collected(ROOT)["incus"]
-    (tmp_path / "a.yaml.j2").write_text("# name: not this\nname: a-profile\nproject: bench\n")
+    (tmp_path / "a.yaml.j2").write_text("# name: not this\nname: a-profile\nproject: main\n")
     (tmp_path / "b.yaml.j2").write_text('name: default\nproject: "user-{{ uid }}"\n')
     (tmp_path / "c.yaml").write_text("name: not-a-template\n")
     assert contract.profile_names(tmp_path) == {"a-profile"}  # Incus's own default is not infra's

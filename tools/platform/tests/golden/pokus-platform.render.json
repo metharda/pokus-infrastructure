@@ -583,7 +583,7 @@
       "dir": "/etc/pinka/incus/potka-orch",
       "name": "potka-orch",
       "projects": [
-        "bench",
+        "main",
         "build"
       ],
       "short": "potka-orch"
@@ -593,7 +593,7 @@
       "dir": "/etc/pinka/incus/potka-exec",
       "name": "potka-exec",
       "projects": [
-        "bench"
+        "main"
       ],
       "short": "potka-exec"
     },
@@ -602,7 +602,7 @@
       "dir": "/etc/pinka/incus/potka-inject",
       "name": "potka-inject",
       "projects": [
-        "bench"
+        "main"
       ],
       "short": "potka-inject"
     },
@@ -611,7 +611,7 @@
       "dir": "/etc/pinka/incus/potka-verify",
       "name": "potka-verify",
       "projects": [
-        "bench"
+        "main"
       ],
       "short": "potka-verify"
     }

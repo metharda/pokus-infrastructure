@@ -39,7 +39,7 @@ Requirements
     serving (inference: on): does not fit: gpu_inference is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.5, driver CUDA >= 13.0)
     training (training: auto): off: gpu_training is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.0); training: cpu would run the CPU-only variant
   CPU estimate 5.1 threads
-  Incus pool: loop file of 164 GiB (computed: the bench project's limits.disk 24.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 164 GiB)
+  Incus pool: loop file of 164 GiB (computed: the project main's limits.disk 24.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 164 GiB)
   disk / (ext4): 400.0 GiB free, 223.0 GiB needed at install
     pinka itself: 5.0 GiB (estimated)
     container images (11): 2.2 GiB (estimated)

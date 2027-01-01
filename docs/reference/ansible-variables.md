@@ -165,7 +165,7 @@ CPUs of the lab services (Linux cpuset list such as "0-5"); empty: no pinning. S
 
 ### `cpuset_targets`
 
-CPUs of the Incus benchmark targets; empty: no pinning. The platform pins targets inside it (endpoints.toml), and it sizes the bench project's CPUs.
+CPUs of the Incus benchmark targets; empty: no pinning. The platform pins targets inside it (endpoints.toml), and it sizes the `main` project's CPUs.
 
 - Default: `''`
 
@@ -1467,7 +1467,7 @@ Variables the role reads from elsewhere:
 Storage pool of all instances.
 
 - Type: `str`
-- Default: `pinka-targets`
+- Default: `pool0`
 
 ### `incus_pool_source`
 
@@ -1550,28 +1550,28 @@ Egress rules of the run ACL pinka-run-default (derived; OTLP to the VM listener 
 
 ### `incus_max_virtual_machines`
 
-Most VMs at once in the bench and build projects (with the vm_targets feature).
+Most VMs at once in the `main` and `build` projects (with the vm_targets feature).
 
 - Type: `int`
 - Default: `4`
 
 ### `incus_concurrent_targets`
 
-Targets that run at once; they size the bench project's memory, disk and processes and the memory preflight requires.
+Targets that run at once; they size the `main` project's memory, disk and processes and the memory preflight requires.
 
 - Type: `int`
 - Default: `2`
 
 ### `incus_bench_limits`
 
-Overrides of bench's project limits, merged key by key with incus_bench_limits_defaults; a limits.disk set to null or empty is refused, and limits.processes must be a whole number from 1 to 4294967295.
+Overrides of `main`'s project limits, merged key by key with incus_bench_limits_defaults; a limits.disk set to null or empty is refused, and limits.processes must be a whole number from 1 to 4294967295.
 
 - Type: `dict`
 - Default: `{}`
 
 ### `incus_profiles_merged`
 
-Derived; never set it (in host_vars, group_vars or extra vars): incus_target_container, incus_target_vm, incus_probe_client and incus_build_instance merged key by key over their defaults, under the keys target_container, target_vm, probe_client and build_instance; the defaults of bench's and build's limits are computed from it.
+Derived; never set it (in host_vars, group_vars or extra vars): incus_target_container, incus_target_vm, incus_probe_client and incus_build_instance merged key by key over their defaults, under the keys target_container, target_vm, probe_client and build_instance; the defaults of `main`'s and `build`'s limits are computed from it.
 
 - Type: `dict`
 - Default:
@@ -1586,7 +1586,7 @@ Derived; never set it (in host_vars, group_vars or extra vars): incus_target_con
 
 ### `incus_bench_limits_defaults`
 
-Project limits of bench (memory, disk and processes from the concurrent targets, CPUs from cpuset_targets or the host's CPUs).
+Project limits of `main` (memory, disk and processes from the concurrent targets, CPUs from cpuset_targets or the host's CPUs).
 
 - Type: `dict`
 - Default:
@@ -1633,7 +1633,7 @@ Overrides of the target-container profile's sizes and process limit, merged key 
 
 ### `incus_target_container_defaults`
 
-Default limits, root disk and process limit (limits.processes) of the target-container profile; the target-vm profile carries the same process limit (Incus 6.8 counts VMs in bench's limits.processes).
+Default limits, root disk and process limit (limits.processes) of the target-container profile; the target-vm profile carries the same process limit (Incus 6.8 counts VMs in `main`'s limits.processes).
 
 - Type: `dict`
 - Default: `{cpu: '1', memory: 1GiB, root_size: 8GiB, processes: 4096}`

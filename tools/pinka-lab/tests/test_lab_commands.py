@@ -301,9 +301,9 @@ class LabTest(unittest.TestCase):
                 "incus list --all-projects --format json": (
                     0,
                     [
-                        {"project": "bench", "status": "Running"},
-                        {"project": "bench", "status": "Stopped"},
-                        {"project": "bench", "status": "Running"},
+                        {"project": "main", "status": "Running"},
+                        {"project": "main", "status": "Stopped"},
+                        {"project": "main", "status": "Running"},
                     ],
                 ),
                 "nvidia-smi *": (0, "Example GPU, 100 MiB, 12288 MiB, 0 %\n"),
@@ -315,7 +315,7 @@ class LabTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("pinka-lab.target", out)
         self.assertRegex(out, r"pinka-postgres\s+running healthy")
-        self.assertRegex(out, r"bench\s+2 running, 1 stopped")
+        self.assertRegex(out, r"main\s+2 running, 1 stopped")
         self.assertIn("gpu: Example GPU", out)
         self.assertIn("disk /srv/pinka: 200G  1.0T", out)
         self.assertIn("last backup: never", out)

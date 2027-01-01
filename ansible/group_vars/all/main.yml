@@ -103,7 +103,7 @@ pinka_root: /srv/pinka
 # Set per machine in host_vars; must not overlap cpuset_targets.
 cpuset_services: ""
 # CPUs of the Incus benchmark targets; empty: no pinning. The platform pins
-# targets inside it (endpoints.toml), and it sizes the bench project's CPUs.
+# targets inside it (endpoints.toml), and it sizes the `main` project's CPUs.
 cpuset_targets: ""
 # Systemd slice of every lab service and container (AllowedCPUs=cpuset_services).
 pinka_services_slice: pinka-services.slice

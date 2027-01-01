@@ -225,7 +225,7 @@
         "bench_limits_disk": {
           "type": "integer",
           "minimum": 1,
-          "description": "The bench project's limits.disk in bytes: the cap on its instances' root disks, custom volumes and VM state volumes."
+          "description": "The `main` project's limits.disk in bytes: the cap on its instances' root disks, custom volumes and VM state volumes."
         },
         "build_limits_disk": {
           "type": "integer",
@@ -242,7 +242,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The Incus projects of the platform (`bench`, `build`)."
+          "description": "The Incus projects of the platform (`main`, `build`)."
         },
         "run_network_socket": {
           "type": "string",

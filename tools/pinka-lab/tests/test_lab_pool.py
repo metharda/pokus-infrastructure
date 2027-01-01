@@ -23,9 +23,7 @@ DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "pool")
 GIB = pool.GIB
 MIB = 1024**2
 LVS = (
-    "lvs --noheadings --units b --nosuffix --separator , -o "
-    + ",".join(pool.LVS_FIELDS)
-    + " pinka-targets"
+    "lvs --noheadings --units b --nosuffix --separator , -o " + ",".join(pool.LVS_FIELDS) + " pool0"
 )
 
 
@@ -44,9 +42,7 @@ def recorded() -> tuple[
     lvs = pool.parse_lvs(text("lvs.txt"))
     thin = next(lv for lv in lvs if lv.name == "IncusThinPool")
     expected = pool.expected_volumes(listing("volumes"), listing("instances"), 3 * GIB)
-    limits = {
-        p["name"]: pool.project_limit(p["config"], "pinka-targets") for p in listing("projects")
-    }
+    limits = {p["name"]: pool.project_limit(p["config"], "pool0") for p in listing("projects")}
     return thin, lvs, expected, limits
 
 
@@ -57,7 +53,7 @@ class NamesTest(unittest.TestCase):
             pool.lv_name("container", "filesystem", "user-1001_c1"), "containers_user--1001_c1"
         )
         self.assertEqual(
-            pool.lv_name("container", "filesystem", "bench_t1/snap0"), "containers_bench_t1-snap0"
+            pool.lv_name("container", "filesystem", "main_t1/snap0"), "containers_main_t1-snap0"
         )
         self.assertEqual(
             pool.lv_name("virtual-machine", "block", "vm1"), "virtual-machines_vm1.block"
@@ -104,9 +100,9 @@ class CountTest(unittest.TestCase):
         self.assertEqual(self.count.images, 9 * GIB + 500 * MIB + 3 * GIB)
 
     def test_a_listed_volume_not_created_yet_counts_at_its_size(self) -> None:
-        # bench: t1 8 + vm1 (500 MiB state + 16 GiB) + t3, listed without a volume, 8:
+        # main: t1 8 + vm1 (500 MiB state + 16 GiB) + t3, listed without a volume, 8:
         # more than its 24 GiB limit, so no room is left on top.
-        self.assertEqual(self.count.projects["bench"], 32 * GIB + 500 * MIB)
+        self.assertEqual(self.count.projects["main"], 32 * GIB + 500 * MIB)
 
     def test_a_volume_larger_than_configured_counts_at_its_real_size(self) -> None:
         # user-1001: c1 4 + c2 6 (configured 4), and the 12 GiB its 20 GiB limit still leaves.
@@ -118,13 +114,9 @@ class CountTest(unittest.TestCase):
     def test_a_per_pool_limit_is_taken_when_smaller(self) -> None:
         self.assertEqual(self.limits["extra"], 10 * GIB)
         self.assertEqual(self.count.projects["extra"], 10 * GIB)  # scratch 5 + 5 left
+        self.assertEqual(pool.project_limit({"limits.disk.pool.other": "1GiB"}, "pool0"), None)
         self.assertEqual(
-            pool.project_limit({"limits.disk.pool.other": "1GiB"}, "pinka-targets"), None
-        )
-        self.assertEqual(
-            pool.project_limit(
-                {"limits.disk": "8GiB", "limits.disk.pool.pinka-targets": "9GiB"}, "pinka-targets"
-            ),
+            pool.project_limit({"limits.disk": "8GiB", "limits.disk.pool.pool0": "9GiB"}, "pool0"),
             8 * GIB,
         )
 
@@ -133,7 +125,7 @@ class CountTest(unittest.TestCase):
         self.assertEqual(self.count.rest, 28 * GIB)
         self.assertEqual(
             sorted(self.count.unmatched),
-            ["buckets_default_b", "containers_bench_t1-snap0", "containers_bench_t2.incustmp"],
+            ["buckets_default_b", "containers_main_t1-snap0", "containers_main_t2.incustmp"],
         )
 
     def test_volumes_outside_the_thin_pool_do_not_count(self) -> None:
@@ -211,12 +203,12 @@ class LimitsTest(unittest.TestCase):
     def test_only_limits_disk_counts_and_the_per_pool_key_only_lowers_it(self) -> None:
         # Incus 6.0.7 skips every disk check of a custom volume without
         # limits.disk (permissions.go:345-348, 1089-1092).
-        only_pool = {"limits.disk.pool.pinka-targets": "10GiB"}
-        self.assertIsNone(pool.project_limit(only_pool, "pinka-targets"))
-        both = {"limits.disk": "50GiB", "limits.disk.pool.pinka-targets": "10GiB"}
-        self.assertEqual(pool.project_limit(both, "pinka-targets"), 10 * GIB)
-        self.assertEqual(pool.project_limit({"limits.disk": "8GiB"}, "pinka-targets"), 8 * GIB)
-        self.assertIsNone(pool.project_limit({}, "pinka-targets"))
+        only_pool = {"limits.disk.pool.pool0": "10GiB"}
+        self.assertIsNone(pool.project_limit(only_pool, "pool0"))
+        both = {"limits.disk": "50GiB", "limits.disk.pool.pool0": "10GiB"}
+        self.assertEqual(pool.project_limit(both, "pool0"), 10 * GIB)
+        self.assertEqual(pool.project_limit({"limits.disk": "8GiB"}, "pool0"), 8 * GIB)
+        self.assertIsNone(pool.project_limit({}, "pool0"))
         # A pool-key-only project counts its volumes at their full size and reserves no room.
         expected = pool.expected_volumes(
             [
@@ -335,16 +327,16 @@ class LimitsTest(unittest.TestCase):
         self.assertEqual(found.projects["p"], 11 * GIB)
 
 
-EXTENT = "vgs --noheadings --nosuffix --units b -o vg_extent_size pinka-targets"
+EXTENT = "vgs --noheadings --nosuffix --units b -o vg_extent_size pool0"
 
 
 def pool_system(**changes: Any) -> FakeSystem:
     lvs = changes.get("lvs", text("lvs.txt"))
     commands = {
-        "incus query /1.0/storage-pools/pinka-targets": (0, changes.get("pool", listing("pool"))),
+        "incus query /1.0/storage-pools/pool0": (0, changes.get("pool", listing("pool"))),
         LVS: (0, lvs),
         "incus query /1.0/projects?recursion=1": (0, listing("projects")),
-        "incus query /1.0/storage-pools/pinka-targets/volumes?recursion=1&all-projects=true": (
+        "incus query /1.0/storage-pools/pool0/volumes?recursion=1&all-projects=true": (
             0,
             listing("volumes"),
         ),
@@ -368,7 +360,7 @@ class ChecksTest(unittest.TestCase):
         found = outcome(checks.check_incus_pool_overcommitted, pool_system())
         self.assertEqual(found.result, "fail")
         self.assertIn("overcommitted by 16.0 GiB", found.detail)  # 15.98 GiB
-        self.assertIn("project bench 32.5 GiB", found.detail)
+        self.assertIn("project main 32.5 GiB", found.detail)
         self.assertEqual(outcome(checks.check_incus_pool_space_low, pool_system()).result, "fail")
 
     def test_the_levels(self) -> None:
@@ -422,15 +414,15 @@ class ChecksTest(unittest.TestCase):
             outcome(checks.check_incus_pool_overcommitted, system)
 
     @staticmethod
-    def parts(bench: float) -> dict[str, Any]:
-        """A preflight report whose pool parts sum to bench + 21 GiB of data, plus 3 outside it."""
+    def parts(main: float) -> dict[str, Any]:
+        """A preflight report whose pool parts sum to main + 21 GiB of data, plus 3 outside it."""
         parts = [
-            {"id": "bench", "size_gib": bench},
+            {"id": "bench", "size_gib": main},
             {"id": "headroom", "size_gib": 21},
             {"id": "metadata", "size_gib": 2},
             {"id": "lvm", "size_gib": 1},
         ]
-        return {"requirements": {"pool": {"required_gib": int(bench) + 24, "parts": parts}}}
+        return {"requirements": {"pool": {"required_gib": int(main) + 24, "parts": parts}}}
 
     def test_undersized_compares_the_thin_pools_data(self) -> None:
         # The fixture's thin pool holds 121 GiB of data: the data part of the sum
@@ -441,7 +433,7 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(found.result, "fail")
         self.assertIn("missing 20.0 GiB", found.detail)
         # the loop file (180 GiB) grown by what is missing, never smaller
-        self.assertIn("incus storage set pinka-targets size=200GiB", found.detail)
+        self.assertIn("incus storage set pool0 size=200GiB", found.detail)
         self.assertIn("Incus refuses a smaller size", found.detail)
         self.assertIn("or lower the projects' limits", found.detail)
         self.assertEqual(outcome(check, pool_system(), {}).result, "fail")
@@ -450,15 +442,15 @@ class ChecksTest(unittest.TestCase):
         # Incus writes the volume group's name as a device pool's source, and no size.
         device = listing("pool")
         del device["config"]["size"]
-        device["config"]["source"] = "pinka-targets"
-        vgs = "vgs --noheadings --units b --nosuffix -o vg_size pinka-targets"
+        device["config"]["source"] = "pool0"
+        vgs = "vgs --noheadings --units b --nosuffix -o vg_size pool0"
         # A volume group larger than the sum does not help while the thin pool is smaller.
         system = pool_system(pool=device, extra={vgs: (0, f"  {500 * GIB}\n")})
         found = outcome(checks.check_incus_pool_undersized, system, self.parts(120))
         self.assertEqual(found.result, "fail")
         self.assertIn("missing 20.0 GiB", found.detail)
-        self.assertIn("vgextend pinka-targets <device>", found.detail)
-        self.assertIn("lvextend -l +100%FREE pinka-targets/IncusThinPool", found.detail)
+        self.assertIn("vgextend pool0 <device>", found.detail)
+        self.assertIn("lvextend -l +100%FREE pool0/IncusThinPool", found.detail)
         for check in (checks.check_incus_pool_loop_allocated, checks.check_incus_pool_discards):
             self.assertEqual(outcome(check, system).result, "skip")
 
@@ -468,9 +460,9 @@ class ChecksTest(unittest.TestCase):
 
 
 class LoopAndBucketsTest(unittest.TestCase):
-    FILE = "/var/lib/incus/disks/pinka-targets.img"
+    FILE = "/var/lib/incus/disks/pool0.img"
     STAT = f"stat --format=%s %b %B {FILE}"
-    DISCARDS = "lvs --noheadings -o discards pinka-targets/IncusThinPool"
+    DISCARDS = "lvs --noheadings -o discards pool0/IncusThinPool"
 
     def test_the_loop_file_must_stay_fully_allocated(self) -> None:
         size = 180 * GIB
@@ -515,7 +507,7 @@ class LoopAndBucketsTest(unittest.TestCase):
 class LoopSpaceTest(unittest.TestCase):
     """The file system under a loop pool: its free space and No_COW on btrfs."""
 
-    FILE = "/var/lib/incus/disks/pinka-targets.img"
+    FILE = "/var/lib/incus/disks/pool0.img"
     DF = f"df --output=target,fstype,avail -B1 {FILE}"
     LSATTR = f"lsattr {FILE}"
     # preflight's report: the reserve kept beside the loop file (50 GiB)
@@ -553,7 +545,7 @@ class LoopSpaceTest(unittest.TestCase):
         self.assertEqual(outcome(low, self.system(100 * GIB), {}).result, "fail")
         device = listing("pool")
         del device["config"]["size"]
-        device["config"]["source"] = "pinka-targets"
+        device["config"]["source"] = "pool0"
         for check in (low, full, checks.check_incus_pool_loop_nocow):
             self.assertEqual(outcome(check, pool_system(pool=device), self.REPORT).result, "skip")
 

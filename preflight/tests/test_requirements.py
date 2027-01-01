@@ -197,14 +197,14 @@ class MemoryTest(ComputeCase):
 class PoolTest(ComputeCase):
     """The Incus pool: the sum of everything that may be written to it (ADR-0017)."""
 
-    IMAGE = "/var/lib/incus/disks/pinka-targets.img"
+    IMAGE = "/var/lib/incus/disks/pool0.img"
 
     def pool(self, req: reqs.Requirements) -> tuple[float, bool]:
         item = next(i for m in req.disks for i in m.items if i.id == "pool")
         return item.size_gib, item.present
 
     def test_defaults(self) -> None:
-        # bench 2 x (16 VM + 4 probe client + 500 MiB VM state) = 40.98, build
+        # main 2 x (16 VM + 4 probe client + 500 MiB VM state) = 40.98, build
         # 2 x (16 + 500 MiB VM state) = 32.98,
         # 3 researchers x 20 = 60, (6 golden images + base + 1) x 3 GiB = 24,
         # metadata and its spare 2, LVM 1, headroom 20.
@@ -229,8 +229,8 @@ class PoolTest(ComputeCase):
 
     def test_every_choice_moves_its_part(self) -> None:
         cases: list[tuple[dict[str, Any], dict[str, bool], int]] = [
-            ({}, {"vm_targets": False}, 164),  # bench 2 x (8 + 4) = 24
-            ({"concurrent_targets": 4}, {}, 222),  # bench 81.95
+            ({}, {"vm_targets": False}, 164),  # main 2 x (8 + 4) = 24
+            ({"concurrent_targets": 4}, {}, 222),  # main 81.95
             ({"researchers": 1}, {}, 141),
             ({"personal_disk_gib": 10.0}, {}, 151),
             ({"images": []}, {}, 160),  # one image volume left: a new version's
@@ -297,9 +297,9 @@ class PoolTest(ComputeCase):
         (unset,) = self.compute(GPU, pool={**plan, "device": ""}).needs_action
         self.assertIn("(incus_pool_device is not set) cannot be read", unset["action"])
 
-    VG = "vgs --noheadings -o vg_name pinka-targets"
-    THIN = "lvs --noheadings --units b --nosuffix -o lv_size pinka-targets/IncusThinPool"
-    STAT = shlex.join(["stat", "--format=%s %b %B", "/var/lib/incus/disks/pinka-targets.img"])
+    VG = "vgs --noheadings -o vg_name pool0"
+    THIN = "lvs --noheadings --units b --nosuffix -o lv_size pool0/IncusThinPool"
+    STAT = shlex.join(["stat", "--format=%s %b %B", "/var/lib/incus/disks/pool0.img"])
 
     def existing_file(self, size_gib: float, allocated_gib: float) -> None:
         """An existing loop file; the stat answer is hand-written in GNU stat's format."""
@@ -316,7 +316,7 @@ class PoolTest(ComputeCase):
                 req = self.compute(GPU)
                 self.assertEqual(self.pool(req)[1], True)  # present: counts nothing
                 (action,) = req.needs_action
-                self.assertIn("its volume group pinka-targets is not", action["action"])
+                self.assertIn("its volume group pool0 is not", action["action"])
                 self.assertIn("cannot measure the pool's thin pool", action["action"])
         del self.extra[self.STAT]
         actions = " ".join(a["action"] for a in self.compute(GPU).needs_action)
@@ -324,7 +324,7 @@ class PoolTest(ComputeCase):
 
     def test_the_plan_must_fit_the_existing_pool(self) -> None:
         self.existing_file(181, 181)
-        self.extra[self.VG] = "  pinka-targets\n"
+        self.extra[self.VG] = "  pool0\n"
         self.extra[self.THIN] = f"{178 * GIB}\n"
         self.assertEqual(self.compute(GPU).needs_action, [])
         # An explicit size below the existing pool's: refused before anything changes.
@@ -352,7 +352,7 @@ class PoolTest(ComputeCase):
         # The data part of the sum: 181 less the metadata and spare (2) and LVM (1),
         # before rounding: 177.96 GiB.
         self.existing_file(181, 181)
-        self.extra[self.VG] = "  pinka-targets\n"
+        self.extra[self.VG] = "  pool0\n"
         self.extra[self.THIN] = f"{150 * GIB}\n"
         (action,) = self.compute(GPU).needs_action
         self.assertIn("thin pool (150.0 GiB of data)", action["action"])
@@ -369,8 +369,8 @@ class PoolTest(ComputeCase):
         self.extra[self.THIN] = f"{170 * GIB}\n"
         for plan in (device,):
             (action,) = self.compute(GPU, pool=plan).needs_action
-            self.assertIn("vgextend pinka-targets <device>", action["action"])
-            self.assertIn("lvextend -l +100%FREE pinka-targets/IncusThinPool", action["action"])
+            self.assertIn("vgextend pool0 <device>", action["action"])
+            self.assertIn("lvextend -l +100%FREE pool0/IncusThinPool", action["action"])
             self.assertIn("until it holds 178 GiB", action["action"])
         self.extra[self.THIN] = f"{178 * GIB}\n"
         self.assertEqual(self.compute(GPU, pool=device).needs_action, [])
@@ -398,7 +398,7 @@ class PoolTest(ComputeCase):
 
     def test_an_existing_file_on_btrfs_needs_no_cow(self) -> None:
         self.existing_file(181, 181)
-        self.extra[self.VG] = "  pinka-targets\n"
+        self.extra[self.VG] = "  pool0\n"
         self.extra[self.THIN] = f"{178 * GIB}\n"
         self.extra[f"df --output=target,fstype,size,avail -B1 {self.IMAGE}"] = (
             f"Mounted on Type 1B-blocks Avail\n/ btrfs {1000 * GIB} {400 * GIB}\n"
@@ -729,7 +729,7 @@ class DiskTest(ComputeCase):
         self.assertAlmostEqual(sum(missing.values()), srv.shortfall_gib, places=1)
 
     def test_what_is_on_the_host_needs_no_space(self) -> None:
-        self.put("/var/lib/incus/disks/pinka-targets.img")
+        self.put("/var/lib/incus/disks/pool0.img")
         self.put(f"/srv/pinka/models/example-org/example-model/{'0' * 40}/MANIFEST.json")
         self.mkdir(f"/srv/pinka/images/base/{DATA['blueprints']['base']['version']}")
         vllm = DATA["images"]["vllm"]
@@ -787,7 +787,7 @@ class LoopReserveTest(ComputeCase):
                 (item.title, item.path, item.mount, item.size_gib, item.present, item.basis),
                 (
                     self.TITLE,
-                    "/var/lib/incus/disks/pinka-targets.img",
+                    "/var/lib/incus/disks/pool0.img",
                     "/",
                     50.0,
                     False,
@@ -848,7 +848,7 @@ class LoopReserveTest(ComputeCase):
             for i in before.items
             if not i.present and i.id not in ("pool", reqs.RESERVE_ID)
         )
-        image = "/var/lib/incus/disks/pinka-targets.img"
+        image = "/var/lib/incus/disks/pool0.img"
         self.put(image)
         paths = ("/var/lib/incus", "/var/lib/incus/disks", image)
 
@@ -892,7 +892,7 @@ class LoopReserveTest(ComputeCase):
         self.assertEqual((items["pool"], items[reqs.RESERVE_ID]), (181.0, 50.0))
 
     def test_an_existing_file_of_auto_counts_only_the_reserve(self) -> None:
-        image = "/var/lib/incus/disks/pinka-targets.img"
+        image = "/var/lib/incus/disks/pool0.img"
         self.put(image)
         self.extra[f"df --output=target,fstype,size,avail -B1 {image}"] = df("/", 400.0)
         self.extra[shlex.join(["stat", "--format=%s %b %B", image])] = (
@@ -934,7 +934,7 @@ class LoopReserveTest(ComputeCase):
         assert req.growth is not None
         root = next(m for m in req.disks if m.mount == "/")
         self.assertEqual(req.growth.free_after_install_gib, round(400.0 - root.required_gib, 2))
-        image = "/var/lib/incus/disks/pinka-targets.img"
+        image = "/var/lib/incus/disks/pool0.img"
         self.put(image)
         self.extra[f"df --output=target,fstype,size,avail -B1 {image}"] = df("/", 400.0)
         self.extra[shlex.join(["stat", "--format=%s %b %B", image])] = (

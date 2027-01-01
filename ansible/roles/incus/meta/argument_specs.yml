@@ -22,7 +22,7 @@ argument_specs:
         description: Infra directory of the checkout (incus/ templates).
       incus_pool_name:
         type: str
-        default: pinka-targets
+        default: pool0
         description: Storage pool of all instances.
       incus_pool_source:
         type: str
@@ -78,18 +78,18 @@ argument_specs:
       incus_max_virtual_machines:
         type: int
         default: 4
-        description: Most VMs at once in the bench and build projects (with the vm_targets feature).
+        description: Most VMs at once in the `main` and `build` projects (with the vm_targets feature).
       incus_concurrent_targets:
         type: int
         default: 2
         description: >-
-          Targets that run at once; they size the bench project's memory, disk and processes and
+          Targets that run at once; they size the `main` project's memory, disk and processes and
           the memory preflight requires.
       incus_bench_limits:
         type: dict
         default: {}
         description: >-
-          Overrides of bench's project limits, merged key by key with incus_bench_limits_defaults;
+          Overrides of `main`'s project limits, merged key by key with incus_bench_limits_defaults;
           a limits.disk set to null or empty is refused, and limits.processes must be a whole
           number from 1 to 4294967295.
       incus_profiles_merged:
@@ -98,11 +98,11 @@ argument_specs:
           Derived; never set it (in host_vars, group_vars or extra vars): incus_target_container,
           incus_target_vm, incus_probe_client and incus_build_instance merged key by key over
           their defaults, under the keys target_container, target_vm, probe_client and
-          build_instance; the defaults of bench's and build's limits are computed from it.
+          build_instance; the defaults of `main`'s and `build`'s limits are computed from it.
       incus_bench_limits_defaults:
         type: dict
         description: >-
-          Project limits of bench (memory, disk and processes from the concurrent targets, CPUs
+          Project limits of `main` (memory, disk and processes from the concurrent targets, CPUs
           from cpuset_targets or the host's CPUs).
       incus_build_limits:
         type: dict
@@ -125,7 +125,7 @@ argument_specs:
         description: >-
           Default limits, root disk and process limit (limits.processes) of the target-container
           profile; the target-vm profile carries the same process limit (Incus 6.8 counts VMs in
-          bench's limits.processes).
+          `main`'s limits.processes).
       incus_target_vm:
         type: dict
         default: {}

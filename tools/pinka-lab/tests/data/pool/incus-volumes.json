@@ -1,21 +1,21 @@
 [
  {
   "name": "t1",
-  "project": "bench",
+  "project": "main",
   "type": "container",
   "content_type": "filesystem",
   "config": {}
  },
  {
   "name": "vm1",
-  "project": "bench",
+  "project": "main",
   "type": "virtual-machine",
   "content_type": "block",
   "config": {}
  },
  {
   "name": "t3",
-  "project": "bench",
+  "project": "main",
   "type": "container",
   "content_type": "filesystem",
   "config": {}

@@ -33,7 +33,7 @@ Every non-secret choice of the installer TUI, replayed with bootstrap.sh --answe
 | `resources.cpuset_services` | see `cpuset` | no | CPUs of the lab services (Linux cpuset list, such as 0-5). |
 | `resources.cpuset_targets` | see `cpuset` | no | CPUs of the Incus targets; must not overlap cpuset_services. |
 | `resources.postgres_shared_buffers` | string | no | Postgres shared_buffers, such as 2048MB; empty derives it from the memory. |
-| `resources.concurrent_targets` | integer | no | Targets that run at once (incus_concurrent_targets): they size the bench project's memory and the memory preflight requires. |
+| `resources.concurrent_targets` | integer | no | Targets that run at once (incus_concurrent_targets): they size the `main` project's memory and the memory preflight requires. |
 | `storage` | object | yes | The Incus storage pool of the targets. |
 | `storage.source` | one of `loop`, `device` | yes | loop: a loop file inside the system; device: a dedicated disk, formatted. |
 | `storage.loop_size_gib` | any | no | Size of the loop file (source loop): auto (the sum preflight computes of everything that may be written to the Incus pool: the projects' disk limits, the image volumes, the thin pool's metadata and a headroom), or whole GiB, at least 20, which must hold that sum. |

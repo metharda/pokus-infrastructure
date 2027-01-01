@@ -2,15 +2,15 @@
 #
 # Base profile of benchmark target VMs, only with the vm_targets feature.
 name: target-vm
-project: bench
+project: main
 description: pinka benchmark target virtual machine
 config:
   limits.cpu: "{{ incus_target_vm.cpu }}"
   limits.memory: "{{ incus_target_vm.memory }}"
   # A VM's processes live in its own kernel, which never sees this key. Incus
-  # 6.8 still counts every VM in the bench project's limits.processes and
+  # 6.8 still counts every VM in the `main` project's limits.processes and
   # refuses one without the key (6.0.7 and 6.15 and later skip VMs), so the
-  # profile carries a target container's value, within bench's sum.
+  # profile carries a target container's value, within `main`'s sum.
   limits.processes: "{{ incus_target_container.processes }}"
   security.guestapi: "false"
   boot.autostart: "false"

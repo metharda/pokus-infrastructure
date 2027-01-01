@@ -44,7 +44,7 @@ decision_path = "/v1/data/potka/action/decision"
 [incus]
 url = "https://127.0.0.1:8443"
 cert_dir = "/etc/pinka/incus"
-projects = ["bench", "build"]
+projects = ["main", "build"]
 run_network_socket = "/run/pinka/run-network.sock"
 cpuset_targets = "8-15"
 bench_limits_disk = 43998248960

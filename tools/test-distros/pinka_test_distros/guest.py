@@ -412,7 +412,7 @@ def image_store(  # noqa: PLR0915 - one step per operation, in order
 
 # The sandbox check (``sandbox``): two targets, each on a run network of its
 # own that the run-network helper creates, with the target profile.
-SANDBOX_PROJECT = "bench"
+SANDBOX_PROJECT = "main"
 SANDBOX_PROFILE = "target-container"
 SANDBOX_TARGETS = ("ptd-sandbox-a", "ptd-sandbox-b")
 RUN_NETWORK_SOCKET = "/run/pinka/run-network.sock"
@@ -685,7 +685,7 @@ def sandbox(  # noqa: PLR0912, PLR0915 - one step per operation, in order
 
     The image (the pinned base of the golden images, by fingerprint) is
     fetched and imported unless the image store has it. The run-network
-    helper creates two run networks; each target launches in ``bench`` with
+    helper creates two run networks; each target launches in ``main`` with
     the target profile on one of them, and starts a listener, which it waits
     for. The check's own table counts what the VM forwards from each run
     network, before and after filtering (:func:`egress_ruleset`). From the

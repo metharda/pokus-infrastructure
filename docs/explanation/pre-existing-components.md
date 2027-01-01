@@ -57,6 +57,8 @@ go with their component.
 | LXD | never changed, stopped or reconfigured; pinka's input policy admits DHCP and DNS on LXD's bridges, so its guests keep the service of LXD's dnsmasq, and pinka filters no forwarding but that of its run networks | Incus next to it would clash: bridge names, subnets, a DNS or DHCP server on every address, the pool device, or a Docker that pinka would install |
 | Podman | never changed | it provides Docker's command or socket (`podman-docker`) |
 | Incus | used only when the owner adopts it with bootstrap's `--adopt-incus` ([options](../reference/cli/bootstrap.md)) | it holds data and was neither installed nor adopted by pinka |
+| An Incus storage pool, LVM volume group or loop file named `pool0` | never used or changed | always, unless the install record (or the note of an uninstall that kept the pool) names it and it carries pinka's description: pinka's own pool has that name |
+| An Incus project named `main` or `build` | never used or changed | always, unless the install record (or the note of an uninstall that kept the project) names it and it carries pinka's description: pinka's own projects have these names |
 | NVIDIA driver | never replaced, removed or upgraded; a driver too old for the vLLM image leaves the GPU unused, with the remediation | — |
 | User accounts | an existing account gets the lab's groups and the researcher's keys added, its own keys stay | its name is one of the lab's reserved accounts |
 

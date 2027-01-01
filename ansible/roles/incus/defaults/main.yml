@@ -1,7 +1,7 @@
 # Managed by pinka (ansible/roles/incus/defaults/main.yml). Local changes will be overwritten.
 
 # Storage pool of all instances: LVM thin, the only driver (ADR-0017).
-incus_pool_name: pinka-targets
+incus_pool_name: pool0  # a target can read it, so it names nothing of the lab
 # loop (a file inside the root filesystem, preallocated) or device (a dedicated disk).
 incus_pool_source: loop
 # Size of a loop pool: auto (the sum preflight computes of everything that may
@@ -51,7 +51,7 @@ incus_run_acl_egress: >-
 # Most VMs at once in a project, when the vm_targets feature is on.
 incus_max_virtual_machines: 4
 
-# Targets that run at once: they size the bench project's memory, disk and
+# Targets that run at once: they size the `main` project's memory, disk and
 # processes and the memory preflight requires.
 incus_concurrent_targets: 2
 # The limits and sizes mappings below each come with a *_defaults mapping:
@@ -62,13 +62,13 @@ incus_concurrent_targets: 2
 # empty is refused, and so is a process limit that is not a whole number
 # from 1 to its bound (budget.yml).
 #
-# Limits of the bench project (the sum over all its instances). Its memory is
+# Limits of the `main` project (the sum over all its instances). Its memory is
 # the concurrent targets, each with a probe client, at the target-vm profile's
 # memory with vm_targets and the target-container profile's without (the
 # operator's choice, not a share of the host). Its CPUs are those of
 # cpuset_targets when set (the platform pins targets inside it). Its
 # processes are the concurrent targets' and their probe clients' process
-# limits: Incus then refuses a container in bench without one, and any
+# limits: Incus then refuses a container in `main` without one, and any
 # instance whose own would take the project past the sum (it still takes a
 # negative value, -1 as no limit, and counts it as it is in the sum; the
 # contract forbids a platform to set 0 or below on an instance or a
@@ -121,7 +121,7 @@ incus_build_limits_defaults:
 # the host's process IDs and disturb concurrent runs or the lab's services.
 incus_target_container: {}
 incus_target_container_defaults: {cpu: "1", memory: 1GiB, root_size: 8GiB, processes: 4096}
-# A VM target's state volume (size.state, Incus's default) counts in bench's
+# A VM target's state volume (size.state, Incus's default) counts in `main`'s
 # limits.disk and the pool's size.
 incus_target_vm: {}
 incus_target_vm_defaults: {cpu: "2", memory: 2GiB, root_size: 16GiB, size_state: 500MiB}

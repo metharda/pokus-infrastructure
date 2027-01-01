@@ -218,7 +218,7 @@
 
 # Incus checks a project's new limits against the instances already in it,
 # and refuses a limits.processes while a container there has none. Where a
-# project gets limits.processes for the first time (bench, on a lab installed
+# project gets limits.processes for the first time (`main`, on a lab installed
 # before it had one), its profiles get that one key first, so every instance
 # with those profiles carries it when the project's limit is set; the rest of
 # the profiles' settings follow the project, as on every run: a limit raised

@@ -10,7 +10,7 @@ description: What the Incus pool guarantees inside and under the pool, why its u
 # How doctor counts the Incus pool
 
 Every target, build instance and personal instance lives in one LVM thin
-pool, `pinka-targets`
+pool, `pool0`
 ([ADR-0017](../adr/0017-lvm-thin-only-for-the-incus-pool.md)). A thin pool
 promises more than it holds: each volume has a size, but takes space only as
 it is written. If it fills, every volume stops at once. Doctor's pool checks
@@ -24,7 +24,7 @@ The guarantee has two layers.
 - **Inside the pool, on every host:** the sum of the limits Incus enforces
   on what it counts never exceeds the thin pool. Each project's disk limit
   (`limits.disk`) caps its instances' root disks, custom volumes and VM
-  state volumes, snapshots are blocked in `bench` and `build`, and the pool
+  state volumes, snapshots are blocked in `main` and `build`, and the pool
   is sized to hold every limit in full
   ([Capacity planning](capacity-planning.md)). Storage Incus does not count,
   by any path, doctor counts at its full size, and it fails
@@ -66,7 +66,7 @@ test where the count needs one.
   import paths (`createFromBackup`, `instances_post.go:660`;
   `createStoragePoolVolumeFromBackup`, `storage_volumes.go:2619`) never do.
   Incus 6.0.7 has no project setting that blocks an import. A platform does
-  not import backups into `bench` or `build` (the contract); a researcher's
+  not import backups into `main` or `build` (the contract); a researcher's
   import into a personal project is outside the guarantee.
 - **Storage buckets.** Incus 6.0.7 has no project setting that forbids
   storage buckets (`features.storage.buckets` only gives a project its own
@@ -140,7 +140,7 @@ without its usage showing it.
 | --- | --- |
 | An image volume (a VM image: both its volumes) | its full size |
 | A project with a disk limit | each of its volumes at the larger of its real size and the size Incus counts for it, plus what the limit still leaves beyond the sizes Incus counts |
-| The limit of a project | `limits.disk`; `limits.disk.pool.pinka-targets` only lowers it, and counts nothing without it |
+| The limit of a project | `limits.disk`; `limits.disk.pool.pool0` only lowers it, and counts nothing without it |
 | An instance's volume Incus lists while the instance listing lacks the instance (deleted, renamed or moved between doctor's two listings, or a record an interrupted delete left) | outside every project's limit, at the larger of its real and counted size: Incus counts only the instances it holds against a limit (`internal/server/project/permissions.go:1438-1441`, 1520-1529) |
 | A volume Incus lists but LVM does not show yet | its size rounded up to whole extents of the volume group (LVM rounds every volume so; `vgs -o vg_extent_size`) |
 | A volume of a project without a disk limit | the larger of its real size and its configured size |

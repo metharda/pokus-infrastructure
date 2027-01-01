@@ -159,6 +159,27 @@ printed the exact remediation, for example:
 - `lab_port_in_use` or `vm_collector_address_conflict`: another program uses
   a lab port or the VM collector address. Stop it, or
   [move the lab's port or address](move-a-lab-port.md).
+- `foreign_pool`: an Incus storage pool, an LVM volume group or a loop file
+  on this host has the name of pinka's pool, `pool0`, and the install record
+  does not name it as pinka's. If it is yours, free the name: move a pool's
+  instances and volumes to another pool and delete it (Incus cannot rename
+  one), or rename a volume group of your own (`vgrename`). If pinka created
+  it and the install record was lost, put
+  `/var/lib/pinka/install-record.json` back, or
+  [uninstall](uninstall.md#uninstall-from-a-host-without-an-install-record)
+  first.
+- `foreign_project`: Incus has a project `main` or `build`, the names of
+  pinka's own projects, and the install record does not name it as pinka's.
+  If it is yours, move its instances, volumes and images to another project
+  and delete it, or rename it while it holds nothing
+  (`incus project rename`). If pinka created it, do as for `foreign_pool`.
+  The warning `incus_projects_unread` says that Incus did not answer the
+  question; bootstrap asks again before it changes Incus.
+- `leftover_incus_data`: Incus is not installed, but `/var/lib/incus` holds
+  the data of one that was. Installing Incus would open it again. If you need
+  the data, install that Incus again and re-run with `--adopt-incus`; if not,
+  move the directory away. The data that an uninstall of pinka left
+  is not refused.
 - `lab_root`: the lab root is not the one pinka recorded (its file system
   is not mounted, another one is, a symbolic link in its path leads
   elsewhere, or `pinka_root` changed), or a directory or link on the way

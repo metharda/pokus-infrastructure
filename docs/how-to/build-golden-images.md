@@ -117,7 +117,7 @@ first: without them `base` fails the lint.
 The role refuses a blueprint whose alias `<blueprint>/<version>` is not the
 golden image of its export: the alias has no export record, or it points to
 another image than the record names, or to an image with an update source.
-A client of the shared image store (the projects `build` and `bench`) can
+A client of the shared image store (the projects `build` and `main`) can
 create such an alias before the version is built, and a run that stopped
 between the build and its export leaves an alias without a record. The role
 neither exports nor uses such an image. What a client changed in a golden

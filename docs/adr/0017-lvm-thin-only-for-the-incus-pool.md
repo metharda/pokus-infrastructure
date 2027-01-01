@@ -26,7 +26,7 @@ stops every volume at once.
 1. The Incus pool is LVM thin only. Without `dm_thin_pool` preflight reports
    `needs_action` with the change that provides it; never `dir` (no
    quotas), never btrfs.
-2. `bench` and `build` have `limits.disk`, and block snapshots, which no
+2. `main` and `build` have `limits.disk`, and block snapshots, which no
    limit counts. Personal projects have a small `limits.disk`.
 3. The pool's size is the sum of everything that may be written to it: every
    project's limit in full, the image volumes at the pool's `volume.size`,

@@ -137,7 +137,7 @@ from training jobs.
   services that each fit one, or wait for a new profile, which is a contract
   version bump.
 - A restricted Incus certificate has full access inside its projects: a
-  `sandbox-operator` service can do in `bench` whatever the controller can.
+  `sandbox-operator` service can do in `main` whatever the controller can.
   Narrowing that needs Incus's fine-grained authorization, recorded as out
   of scope for contract v2.
 - An infra release that bumps the contract version refuses the manifests of
@@ -173,7 +173,7 @@ from training jobs.
   The GPU arbiter's socket belongs to one controller, the
   inference broker's researcher endpoint is one fixed port
   (`127.0.0.1:18705`), and the targets of every platform would share the
-  Incus project `bench`.
+  Incus project `main`.
 
 The interface as a whole is the
 [integration contract](../contracts.md) (contract v2). The manifest fields

@@ -976,7 +976,7 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
         (
             {
                 "image_store": {
-                    "bench": store_report(
+                    "main": store_report(
                         steps=[
                             {"name": n, "rc": 0, "output": ""}
                             for n in [*imagestore.ALLOWED, *imagestore.REFUSED]
@@ -985,7 +985,7 @@ def test_the_reference_platform_stages(tmp_path: Path) -> None:
                 }
             },
             "images",
-            "bench: the client deletes the golden alias succeeded",
+            "main: the client deletes the golden alias succeeded",
         ),
         (
             {"build_offline": offline_report(interfaces=["eth0", "lo"])},
@@ -1048,12 +1048,12 @@ def test_an_offline_build_failure_keeps_the_image_store_problems(tmp_path: Path)
         tmp_path,
         "debian-13",
         keep="never",
-        image_store={"bench": store_report(steps=steps)},
+        image_store={"main": store_report(steps=steps)},
         build_offline=None,
     )
     record = test.run()
     assert record["stages"]["images"] == "failed"
-    assert "bench: the client deletes the golden alias succeeded" in record["error"]
+    assert "main: the client deletes the golden alias succeeded" in record["error"]
     assert "build-offline: the offline build check failed (exit 1)" in record["error"]
 
 
@@ -1078,15 +1078,13 @@ def test_the_offline_build_report_is_kept_after_a_failed_run(tmp_path: Path) -> 
 
 
 def test_the_image_store_reports_are_kept_after_a_failed_run(tmp_path: Path) -> None:
-    test, _ = make_test(tmp_path, "debian-13", keep="never", image_store={"build": None})
+    test, _ = make_test(tmp_path, "debian-13", keep="never", image_store={"main": None})
     record = test.run()
     assert record["stages"]["images"] == "failed"
-    assert "the image store check in build failed" in record["error"]
+    assert "the image store check in main failed" in record["error"]
     stores = json.loads((tmp_path / "out" / "debian-13" / "images.json").read_text())
-    assert [(r["projects"], r["project"]) for r in stores] == imagestore.runs(CONTRACT)
-    assert (
-        "error" not in stores[0] and "the image store check in build failed" in stores[2]["error"]
-    )
+    assert [(r["projects"], r["project"]) for r in stores] == imagestore.runs(CONTRACT)[:2]
+    assert "error" not in stores[0] and "the image store check in main failed" in stores[1]["error"]
 
 
 def test_a_second_run_that_changes_something(tmp_path: Path) -> None:
@@ -2279,7 +2277,7 @@ def test_every_target_meets_the_requirement_of_what_it_installs(tmp_path: Path) 
         assert _gib(target.disk) >= disk.required_gib + SYSTEM_GIB, target.id
     # The defaults sit at these values: a change of the estimates shows here.
     assert (needed.required_gib, disk.required_gib) == (8.0, 177.2)
-    # The Incus pool: bench 40.98 (2 VM targets with probe clients) + build 32.98
+    # The Incus pool: main 40.98 (2 VM targets with probe clients) + build 32.98
     # (2 build instances with their VM state) + one researcher's 20 + one image
     # volume of 3 GiB + 2 + 1 + 20, rounded up.
     assert needed.pool["required_gib"] == 120

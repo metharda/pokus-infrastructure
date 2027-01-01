@@ -829,17 +829,23 @@ def no_dmthin(f: Fixture) -> None:
     )
 
 
-def existing_pool(size_gib: int) -> Layer:
+def existing_pool(size_gib: int, recorded: bool = True) -> Layer:
     """An Incus pool's loop file of ``size_gib`` that exists already, fully allocated.
+
+    Pinka's when ``recorded``: the install record names it then.
 
     Its volume group's thin pool holds the file less the metadata and its spare
     (2 GiB) and LVM's overhead (1 GiB). The ``stat``, ``vgs`` and ``lvs``
     answers are hand-written in those tools' formats, not recorded.
     """
-    path = "/var/lib/incus/disks/pinka-targets.img"
+    path = "/var/lib/incus/disks/pool0.img"
 
     def apply(f: Fixture) -> None:
         f.files[path] = ""
+        if recorded:
+            f.files["/var/lib/pinka/install-record.json"] = (
+                json.dumps({"added": {"incus_objects": ["pool:pool0"]}}, sort_keys=True) + "\n"
+            )
         # The directories now exist: df answers for them as for /var/lib (the
         # disks layer comes first).
         answer = f.commands["df --output=target,fstype,size,avail -B1 /var/lib"]
@@ -847,11 +853,31 @@ def existing_pool(size_gib: int) -> Layer:
             f.commands[f"df --output=target,fstype,size,avail -B1 {where}"] = dict(answer)
         size = size_gib * GIB
         f.cmd(shlex.join(["stat", "--format=%s %b %B", path]), f"{size} {size // 512} 512\n")
-        f.cmd("vgs --noheadings -o vg_name pinka-targets", "  pinka-targets\n")
+        f.cmd("vgs --noheadings -o vg_name pool0", "  pool0\n")
         f.cmd(
-            "lvs --noheadings --units b --nosuffix -o lv_size pinka-targets/IncusThinPool",
+            "lvs --noheadings --units b --nosuffix -o lv_size pool0/IncusThinPool",
             f"  {(size_gib - 3) * GIB}\n",
         )
+
+    return apply
+
+
+def leftover_incus_data(f: Fixture) -> None:
+    """The data of an Incus that was removed."""
+    f.files["/var/lib/incus/database/global/db.bin"] = ""
+    answer = f.commands["df --output=target,fstype,size,avail -B1 /var/lib"]
+    f.commands["df --output=target,fstype,size,avail -B1 /var/lib/incus"] = dict(answer)
+
+
+def foreign_projects(*names: str) -> Layer:
+    """An Incus that existed before, with projects of these names."""
+
+    def apply(f: Fixture) -> None:
+        leftover_incus_data(f)
+        f.data.setdefault("which", {})["incus"] = "/usr/bin/incus"
+        f.cmd("incus --version", "6.0.0\n")
+        listed = [f"/1.0/projects/{n}" for n in ("default", *names)]
+        f.cmd("incus query /1.0/projects", json.dumps(listed) + "\n")
 
     return apply
 
@@ -2288,10 +2314,51 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "needs_action_contains": [
                 "The existing Incus pool's thin pool (97.0 GiB of data) is smaller than",
                 "missing 81.0 GiB",
-                "incus storage set pinka-targets size=181GiB', larger than its current size",
+                "incus storage set pool0 size=181GiB', larger than its current size",
                 "or lower the limits",
             ],
         },
+    )
+    # Somebody else's pool (smaller than pinka's: its size is not reported) and
+    # projects with the names of pinka's own, in an Incus the owner adopts. An
+    # inference node has neither.
+    fx["ubuntu2404-incus-names-taken"] = build(
+        *pool_host,
+        disks(root_free=400),
+        existing_pool(100, recorded=False),
+        foreign_projects("main", "build"),
+        expected={
+            "outcome": "needs_action",
+            "needs_action": ["foreign_pool", "foreign_project"],
+            "conflicts": ["unmanaged_incus", "foreign_pool", "foreign_project"],
+            "needs_action_contains": [
+                "rename",
+                "pinka never uses or changes a pool it did not",
+                "Incus has the project main and the project build",
+            ],
+        },
+        args=["--adopt-incus"],
+    )
+    fx["ubuntu2404-incus-data-left"] = build(
+        *pool_host,
+        disks(root_free=400),
+        leftover_incus_data,
+        expected={
+            "outcome": "needs_action",
+            "needs_action": ["leftover_incus_data"],
+            "needs_action_contains": ["the data of an Incus that is not installed any more"],
+        },
+    )
+    fx["ubuntu2404-inference-node-incus-names"] = build(
+        *base_ubuntu,
+        baremetal(),
+        kvm(),
+        nvidia_pci("loaded"),
+        disks(root_free=400),
+        existing_pool(100, recorded=False),
+        foreign_projects("main"),
+        expected={"outcome": "unsupported", "conflicts": ["unmanaged_incus"]},
+        plan={"node_role": "inference"},
     )
     # Components that existed before pinka
     # are used as they are; preflight stops where the lab could not run with

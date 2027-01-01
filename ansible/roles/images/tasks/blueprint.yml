@@ -4,7 +4,7 @@
 # exist, import it from its export when only the alias is missing.
 # images_rebuild builds it again. An alias whose image is not the one its
 # export records (or that has an update source) is refused, never exported
-# or used: the projects build and bench share this image store, and a client
+# or used: the projects `build` and `main` share this image store, and a client
 # allowed to create images there (a platform controller's restricted
 # certificate) can create the alias of a version before it is built. Such a
 # client can also rewrite a golden image's record; what it changed (its
@@ -71,7 +71,7 @@
     that: images_problems == []
     fail_msg: >-
       {{ images_alias }} is not the golden image of this version: {{ images_problems | join('; ') }}.
-      The projects build and bench share this image store, and a client allowed to create images
+      The projects `build` and `main` share this image store, and a client allowed to create images
       there can create the alias of a version before it is built (or an earlier run stopped before
       it recorded the export); the role neither exports nor uses such an image. Delete the alias
       (sudo incus image alias delete {{ images_alias }}) and run bootstrap again: it imports the

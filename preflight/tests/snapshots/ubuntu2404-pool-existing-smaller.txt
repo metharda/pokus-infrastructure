@@ -38,7 +38,7 @@ Requirements
     serving (inference: auto): off: gpu_inference is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.5, driver CUDA >= 13.0)
     training (training: auto): off: gpu_training is not available on this host (unmet: nvidia_gpu_usable, VRAM >= 8000 MiB, compute capability >= 7.0); training: cpu would run the CPU-only variant
   CPU estimate 5.1 threads
-  Incus pool: loop file of 181 GiB (computed: the bench project's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB)
+  Incus pool: loop file of 181 GiB (computed: the project main's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB)
   disk / (ext4): 400.0 GiB free, 10.9 GiB needed at install
     pinka itself: 5.0 GiB (estimated)
     container images (11): 2.2 GiB (estimated)
@@ -56,7 +56,7 @@ Requirements
 Network: skipped (--offline)
 
 Action needed
-  - incus_pool_size: The existing Incus pool's thin pool (97.0 GiB of data) is smaller than the data part of the sum of everything that may be written to it (178.0 GiB of the bench project's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB): missing 81.0 GiB. Either grow it with 'sudo incus storage set pinka-targets size=181GiB', larger than its current size (Incus refuses a smaller size), or lower the limits (incus_concurrent_targets, the profiles' root disks, the researchers' incus_user_limits limits.disk, incus_pool_volume_size), then re-run bootstrap.
+  - incus_pool_size: The existing Incus pool's thin pool (97.0 GiB of data) is smaller than the data part of the sum of everything that may be written to it (178.0 GiB of the project main's limits.disk 41.0 GiB + the build project's limits.disk 33.0 GiB + the personal projects' limits.disk 60.0 GiB + the image volumes 24.0 GiB + the thin pool's metadata and its spare 2.0 GiB + LVM's own overhead 1.0 GiB + the headroom for the images no limit counts 20.0 GiB = 181 GiB): missing 81.0 GiB. Either grow it with 'sudo incus storage set pool0 size=181GiB', larger than its current size (Incus refuses a smaller size), or lower the limits (incus_concurrent_targets, the profiles' root disks, the researchers' incus_user_limits limits.disk, incus_pool_volume_size), then re-run bootstrap.
 
 Disabled features
   - gpu_inference: No usable GPU: vLLM will not be installed; inference campaigns cannot run on this host.

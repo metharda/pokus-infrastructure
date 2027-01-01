@@ -207,7 +207,7 @@ defaults and a usable GPU:
 | nominal 16 GiB | 15.0-15.7 GiB | cap 4G; recommends 17.2 GiB: `degraded` (fits: one target, a cap of 2-3G, or `training: off`) | cap 4G; recommends 15.2 GiB: fits | cap 4G; vLLM itself recommends 10.7 GiB, 23.9 GiB in all: `degraded` |
 | nominal 32 GiB | 30.1-31.4 GiB | cap 16-18G; recommends 29.2-31.2 GiB: fits | cap 18-20G: fits | cap 16-18G; the job is larger than vLLM's 10.7 GiB, 29.2-31.2 GiB in all: fits |
 
-The Incus `bench` project's `limits.memory` follows the same choice: the
+The Incus `main` project's `limits.memory` follows the same choice: the
 concurrent targets, each with its probe client.
 
 CPU threads stay a fixed minimum of the support matrix (8 required, 16
@@ -280,7 +280,7 @@ The Incus pool holds the sum of everything that may be written to it
 ([ADR-0017](../adr/0017-lvm-thin-only-for-the-incus-pool.md)). One formula
 gives `incus_pool_size: auto` and checks an explicit size:
 
-- the `limits.disk` of `bench`: the concurrent targets' root disks, each
+- the `limits.disk` of `main`: the concurrent targets' root disks, each
   with its probe client (a VM target 16 GiB with its 500 MiB state volume
   where the host has VM targets, a container 8 GiB, the probe client 4 GiB);
 - the `limits.disk` of `build`: two build instances' root disks (16 GiB
@@ -295,7 +295,7 @@ gives `incus_pool_size: auto` and checks an explicit size:
   overhead (1 GiB) and a headroom of 20 GiB for the images no limit counts;
 
 rounded up to whole GiB. The limits are caps and snapshots are blocked in
-`bench` and `build` (and, by Incus's default for restricted projects, in the
+`main` and `build` (and, by Incus's default for restricted projects, in the
 personal projects), so no percentage is added. Each part, with its value
 and source, is in `preflight/requirements.yml`; the summary and the
 installer's capacity plan show the parts.

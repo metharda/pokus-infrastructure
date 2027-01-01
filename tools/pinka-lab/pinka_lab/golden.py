@@ -1,6 +1,6 @@
 """Golden images: an alias is taken as golden only with the export infra wrote.
 
-The projects ``build`` and ``bench`` use the default project's image store
+The projects ``build`` and ``main`` use the default project's image store
 (``features.images: "false"``), so every client that may create images and
 aliases in them (a platform controller's restricted certificate among them)
 can create an alias of the golden form ``<blueprint>/<version>`` before infra
@@ -84,7 +84,7 @@ def record_problems(record: Mapping[str, Any] | None) -> list[str]:
 def problems(image: Mapping[str, Any] | None, record: Mapping[str, Any] | None) -> list[str]:
     """Why the image a golden alias points to is not the golden image of its export.
 
-    The projects build and bench use the default project's image store, so
+    The projects ``build`` and ``main`` use the default project's image store, so
     every client that may create images there (a platform controller's
     restricted certificate among them) can create an alias of the form
     ``<blueprint>/<version>`` before infra builds that version, or put a copy

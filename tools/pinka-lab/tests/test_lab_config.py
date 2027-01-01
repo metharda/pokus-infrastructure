@@ -44,7 +44,7 @@ class LoadTest(unittest.TestCase):
 class AccessTest(unittest.TestCase):
     def test_nested_get(self) -> None:
         config = lab()
-        self.assertEqual(config.get("incus", "pool"), "pinka-targets")
+        self.assertEqual(config.get("incus", "pool"), "pool0")
         self.assertEqual(config.get("incus", "nothing", default=3), 3)
         self.assertEqual(config.get("machine", "deeper", default="x"), "x")
 

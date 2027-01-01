@@ -613,7 +613,7 @@
       "dir": "/etc/pinka/incus/allprof-ctl",
       "name": "allprof-ctl",
       "projects": [
-        "bench",
+        "main",
         "build"
       ],
       "short": "allprof-ctl"
@@ -623,7 +623,7 @@
       "dir": "/etc/pinka/incus/allprof-sbx",
       "name": "allprof-sbx",
       "projects": [
-        "bench"
+        "main"
       ],
       "short": "allprof-sbx"
     },
@@ -632,7 +632,7 @@
       "dir": "/etc/pinka/incus/allprof-rop",
       "name": "allprof-rop",
       "projects": [
-        "bench"
+        "main"
       ],
       "short": "allprof-rop"
     }

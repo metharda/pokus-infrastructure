@@ -1,13 +1,13 @@
 {
- "name": "pinka-targets",
+ "name": "pool0",
  "driver": "lvm",
  "config": {
   "size": "180GiB",
   "lvm.use_thinpool": "true",
   "lvm.thinpool_metadata_size": "1GiB",
   "volume.size": "3GiB",
-  "lvm.vg_name": "pinka-targets",
+  "lvm.vg_name": "pool0",
   "lvm.thinpool_name": "IncusThinPool",
-  "source": "/var/lib/incus/disks/pinka-targets.img"
+  "source": "/var/lib/incus/disks/pool0.img"
  }
 }

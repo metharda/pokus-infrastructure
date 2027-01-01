@@ -1,13 +1,13 @@
 [
  {
   "name": "t1",
-  "project": "bench",
+  "project": "main",
   "type": "container",
   "expanded_devices": {
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "8GiB"
    },
    "eth0": {
@@ -17,13 +17,13 @@
  },
  {
   "name": "vm1",
-  "project": "bench",
+  "project": "main",
   "type": "virtual-machine",
   "expanded_devices": {
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "16GiB",
     "size.state": "500MiB"
    },
@@ -34,13 +34,13 @@
  },
  {
   "name": "t3",
-  "project": "bench",
+  "project": "main",
   "type": "container",
   "expanded_devices": {
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "8GiB"
    },
    "eth0": {
@@ -56,7 +56,7 @@
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "16GiB"
    },
    "eth0": {
@@ -72,7 +72,7 @@
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "4GiB"
    },
    "eth0": {
@@ -88,7 +88,7 @@
    "root": {
     "type": "disk",
     "path": "/",
-    "pool": "pinka-targets",
+    "pool": "pool0",
     "size": "4GiB"
    },
    "eth0": {

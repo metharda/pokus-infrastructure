@@ -105,7 +105,7 @@
 - name: Render the shared projects
   ansible.builtin.set_fact:
     incus_projects: "{{ incus_projects + [lookup('ansible.builtin.template', pinka_dir ~ '/incus/projects/' ~ item ~ '.yaml.j2') | from_yaml] }}"
-  loop: [bench, build]
+  loop: [main, build]
 
 - name: Render the personal projects
   ansible.builtin.set_fact:

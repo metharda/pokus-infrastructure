@@ -1773,7 +1773,7 @@ def _named(found: dict[str, dict[str, list[str]]], key: str) -> str:
 def check_images_golden(ctx: Context) -> Outcome:
     """Every alias of a blueprint's form points to the golden image its export recorded.
 
-    The projects build and bench share the image store, so a client allowed
+    The projects ``build`` and ``main`` share the image store, so a client allowed
     to create images there can create the alias of a version before infra
     builds it (pinka_lab.golden).
     """
@@ -3791,7 +3791,7 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         "incus.objects",
-        "The bench and build projects and the lab's profiles exist.",
+        "The projects main and build and the lab's profiles exist.",
         "error",
         "Run bootstrap with --tags incus.",
         check_incus_objects,

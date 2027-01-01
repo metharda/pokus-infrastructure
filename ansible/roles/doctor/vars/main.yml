@@ -92,11 +92,11 @@ doctor_incus:
   backend: "{{ host_profile.storage_backend }}"
   run_acl: pinka-run-default  # the run-network helper's, fixed
   events_unit: pinka-incus-events.service
-  projects: [bench, build]
+  projects: [main, build]
   profiles: >-
-    {{ [{'name': 'target-container', 'project': 'bench'}, {'name': 'probe-client', 'project': 'bench'},
+    {{ [{'name': 'target-container', 'project': 'main'}, {'name': 'probe-client', 'project': 'main'},
         {'name': 'build', 'project': 'build'}, {'name': 'build-offline', 'project': 'build'}]
-       + ([{'name': 'target-vm', 'project': 'bench'}] if pinka_features.vm_targets | default(false) else []) }}
+       + ([{'name': 'target-vm', 'project': 'main'}] if pinka_features.vm_targets | default(false) else []) }}
   cert_dir: "{{ incus_cert_dir }}"
   certificates: "{{ incus_service_certificates + [incus_metrics_certificate] }}"
   # incus.networks reads pinka's networks and projects from the install

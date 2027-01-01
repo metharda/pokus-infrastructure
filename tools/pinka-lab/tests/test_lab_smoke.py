@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import unittest
 from typing import Any
+from unittest import mock
 
 from labfakes import FakeSystem, context
 
@@ -104,7 +105,7 @@ class SmokeTest(unittest.TestCase):
         self.assertIn("security.acls=pinka-run-default", network)
         launch = lines(system, "incus launch")[0]
         self.assertEqual(launch[2], "web-nginx-flask/1.10.0")
-        self.assertEqual(launch[launch.index("--project") + 1], "bench")
+        self.assertEqual(launch[launch.index("--project") + 1], "main")
         self.assertEqual(launch[launch.index("--profile") + 1], "target-container")
         self.assertEqual(launch[launch.index("--network") + 1], name)
         run_id = "smoke-" + name[2:]
@@ -115,6 +116,8 @@ class SmokeTest(unittest.TestCase):
         nc_ports = [c[-1] for c in system.calls if "nc" in c]
         self.assertEqual([int(p) for p in nc_ports], list(smoke.LAB_PORTS))
         self.assertTrue(any(run_id in url for _, url, _ in system.http_calls))
+        # Other targets can read the name; only the telemetry tag says smoke.
+        self.assertRegex(launch[3], r"^t-[0-9a-f]{12}$")
         self.assertEqual(lines(system, "incus delete")[0][-1], launch[3])
         self.assertEqual(lines(system, "incus network delete")[0][-1], name)
 
@@ -160,6 +163,19 @@ class SmokeTest(unittest.TestCase):
         system = healthy_host(**{"incus network get * ipv4.address": (0, "\n")})
         outcome = smoke.smoke_one(context(system), BLUEPRINT, "web-nginx-flask/1.10.0")
         self.assertIn("no IPv4 address", outcome.detail)
+
+    def test_cleanup_deletes_whatever_was_launched(self) -> None:
+        system = healthy_host()
+        name = mock.patch.object(smoke, "instance_name", lambda _short: "any")
+        with name:
+            outcome = smoke.smoke_one(context(system), BLUEPRINT, "web-nginx-flask/1.10.0")
+        self.assertEqual(outcome.result, "pass", outcome.detail)
+        self.assertEqual(
+            lines(system, "incus delete"),
+            [["incus", "delete", "--project", "main", "--force", "any"]],
+        )
+        inside = lines(system, "incus exec") + lines(system, "incus config device add")
+        self.assertTrue(inside and all("any" in c for c in inside))
 
     def test_launch_failure_still_cleans_up(self) -> None:
         system = healthy_host(**{"incus launch *": (1, "", "image not found")})

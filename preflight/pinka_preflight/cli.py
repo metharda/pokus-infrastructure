@@ -28,6 +28,8 @@ from pinka_preflight.detect.components import component_conflicts, detect_compon
 from pinka_preflight.detect.conflicts import (
     Conflict,
     detect_conflicts,
+    foreign_pool,
+    foreign_projects,
     kept_lab,
     lab_root,
     unfinished_purge,
@@ -68,6 +70,7 @@ from pinka_preflight.report import (
     write_profile,
 )
 from pinka_preflight.requirements import (
+    LAB_ROLES,
     REQUIREMENTS_JSON,
     PlanError,
     compute,
@@ -343,6 +346,11 @@ def run_preflight(
     kept = kept_lab(fs, str(choices["srv_path"]))
     conflicts.conflicts += kept + lab_root(fs, str(choices["srv_path"]), bool(kept))
     conflicts.conflicts += unfinished_purge(fs)
+    # Only a full or a lab node has the Incus pool and projects.
+    foreign: list[Conflict] = []
+    if str(choices.get("node_role") or "full") in LAB_ROLES:
+        foreign = foreign_pool(fs, runner, str(data["disk"]["pool_file"]))
+        conflicts.conflicts += foreign + foreign_projects(fs, runner)
     components = detect_components(
         fs,
         runner,
@@ -435,6 +443,7 @@ def run_preflight(
             vram_minimums=vram_minimums(matrix),
             gpu_unmet={str(e["feature"]): str(e["unmet"]) for e in decision.disabled_features},
             driver_pending=decision.driver_pending,
+            foreign_pool=bool(foreign),
         ),
     )
     overrides = Overrides(

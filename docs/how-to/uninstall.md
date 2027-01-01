@@ -38,7 +38,7 @@ Without `--purge-data` it also keeps the lab's data, wherever it lives:
 | The platforms' releases, state and restricted data; golden images; shared files, the published signing keys, the researchers' directories | `/srv/pinka/platforms/`, `/srv/pinka/restricted/`, `/srv/pinka/images/`, `/srv/pinka/shared/` (`shared/signing-keys/`), `/srv/pinka/users/` |
 | Local backup staging (database dumps) | `/srv/pinka/backups/` |
 | The data of a Docker, Incus or Tailscale pinka installed | Docker's data root (what `docker info` names, `/var/lib/docker` by default) and `/var/lib/containerd`; `/var/lib/incus`; `/var/lib/tailscale` |
-| A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool; Incus itself stays installed for it |
+| A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool, which `/var/lib/pinka/kept-accounts.json` names so that the next install knows it; Incus itself stays installed for it, as it does while any other project uses the pool, and when it [does not answer](#incus-that-does-not-answer) |
 | The accounts and groups that own the data: pinka's, the platforms', the researchers' | kept, the accounts locked: the password locked, a login shell that lets nobody in, expired; noted in `/var/lib/pinka/kept-accounts.json` (root only), which stays in `/var/lib/pinka` |
 | The researchers' homes, also with `--purge-data` | `/home/<name>`: uninstall never deletes a home or anything in it; it only takes the SSH keys pinka added out of `~/.ssh/authorized_keys` |
 | Records, attestations, verification results | copied to `/var/lib/pinka-kept/qa/` and `/var/lib/pinka-kept/records/` before `/etc/pinka` and `/var/lib/pinka` go |
@@ -261,8 +261,12 @@ Add `--purge-data` to remove the lab's data as well, and with it the
 accounts and groups that own it: `/srv/pinka`, the data of the components
 pinka installed (for example `/var/lib/docker`), and the accounts and
 groups pinka and the platforms created. Accounts, groups and data go only
-together. Uninstall asks for the machine name a second time. The backups
-stay.
+together. An Incus that pinka installed stays, with its data, while it has a
+storage pool `pool0` or a project `main` or `build` that is not pinka's (it
+does not carry the description pinka gave its own): delete that yourself
+first. It stays also when it does not tell all that it holds
+([Incus that does not answer](#incus-that-does-not-answer)). Uninstall asks
+for the machine name a second time. The backups stay.
 
 The homes of the researchers stay where they are, also with
 `--purge-data`: an administrator can keep anything in a home (a backup
@@ -320,7 +324,49 @@ sudo ./bootstrap/bootstrap.sh --uninstall --purge-data --machine <machine> --rem
 ```
 
 `<machine>` is the name this host was installed as; leave out the
-components pinka did not install.
+components pinka did not install. What happens to Incus depends on whether the
+first uninstall kept it:
+
+- **Incus is still installed:** it goes with everything in it, projects that
+  are not pinka's included, unless one of them has a name pinka uses. The plan
+  names these projects with `/var/lib/incus`: read it before you confirm.
+- **Incus is gone:** nobody can tell any more what `/var/lib/incus` holds, so
+  it stays. If you need nothing in it, restart the host and delete it yourself.
+
+## Incus that does not answer {#incus-that-does-not-answer}
+
+Uninstall asks Incus for its projects, storage pools, instances, volumes,
+images, profiles, networks, network ACLs and certificates. When Incus does not
+answer, or one of these lists fails, it may hold something that is not
+pinka's. So nothing in it is removed, and Incus and `/var/lib/incus` stay,
+with `--purge-data` too. The plan says which question failed.
+
+1. Answer no to the plan, and start Incus:
+
+    <!-- qa:skip reason="only when Incus does not answer" -->
+    ```bash
+    sudo systemctl start incus.socket incus.service
+    sudo incus list --all-projects
+    ```
+
+    When the second command lists the instances, or an empty table, Incus
+    answers. If not, `sudo journalctl -u incus.service` says why.
+
+2. Start the uninstall again.
+
+If you confirmed the plan already, the install record is gone. Once Incus
+answers, run the uninstall from the checkout again
+([above](#also-delete-the-labs-data)): with `--remove-component incus` only if
+pinka installed this Incus, because that option removes Incus itself; without
+it if Incus was there before pinka, and only pinka's own objects go. Without
+the record, uninstall takes no researcher's project (`user-<uid>`) for
+pinka's: delete those you do not need first.
+
+If pinka installed this Incus and it cannot be started any more, look into `/var/lib/incus` for what you
+still need, for example with the help of its backups. Then remove the
+packages whose names begin with `incus` with your package manager, restart
+the host, and delete `/var/lib/incus`. A storage pool on a disk of its own
+also leaves its LVM volume group `pool0` there (`sudo vgs`).
 
 ## The lab root {#the-lab-root}
 
@@ -542,8 +588,14 @@ before `snapshots`. The public halves of the platforms' signing keys stay in
 On a host whose install never wrote a record (an install interrupted early,
 or one from before the record existed), uninstall removes only what carries
 pinka's names, and keeps Docker Engine, Incus, Tailscale and an NVIDIA
-driver with the reason "origin unknown". Name each component pinka installed
-to remove it too:
+driver with the reason "origin unknown". Others may use the
+names of pinka's Incus storage pool (`pool0`) and projects (`main` and
+`build`) too, so each of these goes only when it carries the description
+pinka gave it, a project with what it holds; the plan lists any other as
+kept. Name each component pinka installed
+to remove it too. An Incus with such a pool or project, or with a personal
+project (`user-<uid>`), stays all the same, with its data: the plan names
+what it found, and Incus goes once you have deleted that yourself:
 
 <!-- qa:skip reason="removes components from the host" -->
 ```bash

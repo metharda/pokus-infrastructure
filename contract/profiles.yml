@@ -106,7 +106,7 @@ profiles:
     summary: runs the platform; the only service that drives the GPU arbiter and the run networks
     table:
       database: own login role; table grants from migrations, `restricted` schema allowed
-      incus: restricted certificate for projects `bench` and `build`; run networks only through the run-network helper
+      incus: restricted certificate for projects `main` and `build`; run networks only through the run-network helper
       telemetry: send; query Prometheus, Loki, Tempo through the query proxy only
       inference: inference API; the only service that may request GPU arbiter transitions (serve, train, idle, publish a dataset); never GPU devices
       restricted_data: read
@@ -117,7 +117,7 @@ profiles:
     database_role: true
     restricted_schema: allowed
     restricted_data: read
-    incus_projects: [bench, build]
+    incus_projects: [main, build]
     run_network_helper: true
     telemetry_send: otlp
     telemetry_query: true
@@ -171,10 +171,10 @@ profiles:
     own_package: false
   sandbox-operator:
     kind: service
-    summary: operates the target sandbox in project bench
+    summary: operates the target sandbox in project `main`
     table:
       database: own login role; never `restricted`
-      incus: restricted certificate for project `bench`
+      incus: restricted certificate for project `main`
       telemetry: send; query (via proxy)
       inference: none
       restricted_data: never
@@ -183,7 +183,7 @@ profiles:
     database_role: true
     restricted_schema: never
     restricted_data: never
-    incus_projects: [bench]
+    incus_projects: [main]
     run_network_helper: false
     telemetry_send: otlp
     telemetry_query: true
@@ -207,7 +207,7 @@ profiles:
     summary: works on targets with restricted data
     table:
       database: own login role; `restricted` allowed
-      incus: restricted certificate for project `bench`
+      incus: restricted certificate for project `main`
       telemetry: send
       inference: none
       restricted_data: read
@@ -216,7 +216,7 @@ profiles:
     database_role: true
     restricted_schema: allowed
     restricted_data: read
-    incus_projects: [bench]
+    incus_projects: [main]
     run_network_helper: false
     telemetry_send: otlp
     telemetry_query: false

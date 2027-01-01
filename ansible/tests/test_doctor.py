@@ -344,18 +344,18 @@ def test_the_database_check_follows_the_platform() -> None:
 def test_incus_and_images() -> None:
     data = render(pinka_features={"gpu_inference": False, "vm_targets": True})
     incus = data["incus"]
-    assert incus["pool"] == "pinka-targets"
+    assert incus["pool"] == "pool0"
     assert incus["backend"] == "lvm"
-    assert incus["projects"] == ["bench", "build"]
-    # Every profile the incus role creates in bench and build
+    assert incus["projects"] == ["main", "build"]
+    # Every profile the incus role creates in main and build
     # (test_incus_role.test_profiles), target-vm only with vm_targets.
     shared = [
-        {"name": "target-container", "project": "bench"},
-        {"name": "probe-client", "project": "bench"},
+        {"name": "target-container", "project": "main"},
+        {"name": "probe-client", "project": "main"},
         {"name": "build", "project": "build"},
         {"name": "build-offline", "project": "build"},
     ]
-    assert incus["profiles"] == [*shared, {"name": "target-vm", "project": "bench"}]
+    assert incus["profiles"] == [*shared, {"name": "target-vm", "project": "main"}]
     without = render(pinka_features={"gpu_inference": False, "vm_targets": False})
     assert without["incus"]["profiles"] == shared
     assert incus["cert_dir"] == "/etc/pinka/incus"
@@ -387,7 +387,7 @@ def test_incus_and_images() -> None:
         "account": "demo-ctl",
         "short": "demo-ctl",
         "name": "demo-ctl",
-        "projects": ["bench"],
+        "projects": ["main"],
     }
     with_platform = render(
         pinka_features={"gpu_inference": False, "vm_targets": True},
@@ -588,7 +588,7 @@ def test_the_periodic_service(role: str, pool_checks: bool) -> None:
     from pinka_lab.checks import CHECKS  # noqa: PLC0415 - the CLI's own list
 
     assert set(checks) <= {c.id for c in CHECKS}  # doctor --only refuses unknown IDs
-    # bench's disk budget is the platform's: the periodic run never creates
+    # main's disk budget is the platform's: the periodic run never creates
     # doctor's smoke targets there.
     assert "--smoke" not in argv
 

@@ -612,13 +612,13 @@
       "anyOf": [
         {
           "enum": [
-            "bench",
             "build",
             "build-offline",
+            "main",
             "pinka-build0",
             "pinka-otlp0",
             "pinka-run-default",
-            "pinka-targets",
+            "pool0",
             "probe-client",
             "target-container",
             "target-vm"

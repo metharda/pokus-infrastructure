@@ -597,8 +597,8 @@ def test_the_clarifications_have_a_section_and_a_rule() -> None:
         "label |",
         "| [PostgreSQL](#postgresql) | a hyphen in a profile becomes an underscore in its group "
         "role, for example `<platform>_restricted_operator` |",
-        "| [Incus](#incus) | `bench`'s disk budget is for the platform's concurrent runs; infra's "
-        "only instances in `bench` are doctor's smoke targets, one at a time, created only "
+        "| [Incus](#incus) | `main`'s disk budget is for the platform's concurrent runs; infra's "
+        "only instances in `main` are doctor's smoke targets, one at a time, created only "
         "during a doctor run with `--smoke`, never by the periodic run |",
         "| [Incus](#incus) | infra does not put back the profiles a client sets on a golden image "
         "in its own project; every launch names its profiles explicitly, as infra's do |",

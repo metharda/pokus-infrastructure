@@ -101,13 +101,13 @@ def test_create_then_no_change() -> None:
     api = FakeIncus()
     p = params(
         kind="project",
-        name="bench",
+        name="main",
         description="Benchmark runs",
         config={"restricted": True, "limits.instances": 20},
     )
     first = mod.converge(api, p, check_mode=False)
     assert first["changed"] and first["action"] == "create"
-    stored = api.objects[("/1.0/projects", "default")]["bench"]
+    stored = api.objects[("/1.0/projects", "default")]["main"]
     assert stored["config"]["restricted"] == "true"
     assert stored["config"]["limits.instances"] == "20"
     second = mod.converge(api, p, check_mode=False)
@@ -148,23 +148,23 @@ def test_create_only_never_updates() -> None:
 
 def test_profiles_are_project_scoped_and_devices_managed_whole() -> None:
     api = FakeIncus()
-    devices = {"root": {"type": "disk", "path": "/", "pool": "pinka-targets", "size": "8GiB"}}
+    devices = {"root": {"type": "disk", "path": "/", "pool": "pool0", "size": "8GiB"}}
     p = params(
         kind="profile",
         name="target-container",
-        project="bench",
+        project="main",
         config={"security.guestapi": False},
         devices=devices,
     )
     mod.converge(api, p, check_mode=False)
-    assert ("POST", "/1.0/profiles?project=bench") in api.calls
-    assert "target-container" in api.objects[("/1.0/profiles", "bench")]
+    assert ("POST", "/1.0/profiles?project=main") in api.calls
+    assert "target-container" in api.objects[("/1.0/profiles", "main")]
     assert mod.converge(api, p, check_mode=False)["changed"] is False
-    api.objects[("/1.0/profiles", "bench")]["target-container"]["devices"]["eth9"] = {"type": "nic"}
+    api.objects[("/1.0/profiles", "main")]["target-container"]["devices"]["eth9"] = {"type": "nic"}
     result = mod.converge(api, p, check_mode=False)
     assert result["action"] == "update"
-    assert ("PUT", "/1.0/profiles/target-container?project=bench") in api.calls
-    assert api.objects[("/1.0/profiles", "bench")]["target-container"]["devices"] == devices
+    assert ("PUT", "/1.0/profiles/target-container?project=main") in api.calls
+    assert api.objects[("/1.0/profiles", "main")]["target-container"]["devices"] == devices
 
 
 def test_acl_rules_ignore_empty_fields() -> None:
@@ -244,19 +244,19 @@ def test_certificates_by_fingerprint() -> None:
         name="demo-ctl",
         certificate=pem,
         restricted=True,
-        projects=["bench", "build"],
+        projects=["main", "build"],
     )
     assert mod.converge(api, p, check_mode=False)["action"] == "create"
     ((fp, stored),) = api.objects[("/1.0/certificates", "default")].items()
     assert fp == mod.fingerprint(pem) == hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
     assert stored["restricted"] is True and stored["type"] == "client"
     assert (
-        mod.converge(api, {**p, "projects": ["build", "bench"]}, check_mode=False)["changed"]
+        mod.converge(api, {**p, "projects": ["build", "main"]}, check_mode=False)["changed"]
         is False
     )
-    result = mod.converge(api, {**p, "projects": ["bench"]}, check_mode=False)
+    result = mod.converge(api, {**p, "projects": ["main"]}, check_mode=False)
     assert result["action"] == "update"
-    assert api.objects[("/1.0/certificates", "default")][fp]["projects"] == ["bench"]
+    assert api.objects[("/1.0/certificates", "default")][fp]["projects"] == ["main"]
     metrics = mod.converge(
         api,
         params(kind="certificate", name="pinka-metrics", certificate=pem, type="metrics"),
@@ -273,11 +273,11 @@ def test_values_are_strings() -> None:
     }
     body = mod.create_body(
         "storage_pool",
-        params(kind="storage_pool", name="pinka-targets", driver="lvm"),
+        params(kind="storage_pool", name="pool0", driver="lvm"),
         {"config": {"size": "300GiB"}},
     )
     assert json.loads(json.dumps(body)) == {
         "config": {"size": "300GiB"},
-        "name": "pinka-targets",
+        "name": "pool0",
         "driver": "lvm",
     }

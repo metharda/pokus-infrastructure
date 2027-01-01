@@ -1,7 +1,7 @@
 """``pinka doctor --smoke``: one throwaway target per golden image.
 
 For every blueprint the lab knows, the newest image is launched in the
-project ``bench`` on a fresh run network without NAT (named ``r-<12 chars>``
+project ``main`` on a fresh run network without NAT (named ``r-<12 chars>``
 like the platform's, with the run ACL) and with the OTLP proxy device and the
 resource attributes the platform would give it. Then systemd must be up, the
 blueprint's services active, its telemetry must reach Loki under the
@@ -86,6 +86,16 @@ def newest_alias(
     return max(versions)[1] if versions else None
 
 
+def short_id() -> str:
+    """Twelve random hexadecimal digits, which name one throwaway target's objects."""
+    return uuid.uuid4().hex[:12]
+
+
+def instance_name(short: str) -> str:
+    """The throwaway target's name: every running target can read it, so it tells nothing."""
+    return f"t-{short}"
+
+
 def smoke_one(ctx: Context, blueprint: dict[str, Any], alias: str) -> Outcome:
     """Launch one throwaway target, check it, and delete it.
 
@@ -99,11 +109,11 @@ def smoke_one(ctx: Context, blueprint: dict[str, Any], alias: str) -> Outcome:
     """
     system = ctx.system
     ctx.memo.setdefault(WINDOW, system.now())
-    short = uuid.uuid4().hex[:12]
+    short = short_id()
     run_id = f"smoke-{short}"
     network = f"r-{short}"
-    instance = f"smoke-{short}"
-    project = str(ctx.config.get("images", "bench_project", default="bench"))
+    instance = instance_name(short)
+    project = str(ctx.config.get("images", "bench_project", default="main"))
     acl = str(ctx.config.get("incus", "run_acl", default="pinka-run-default"))
     problems: list[str] = []
     try:

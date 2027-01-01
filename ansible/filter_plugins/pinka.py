@@ -698,7 +698,7 @@ def golden_image_problems(
 ) -> list[str]:
     """Why the image a golden alias points to is not the golden image of its export.
 
-    The projects build and bench use the default project's image store, so
+    The projects ``build`` and ``main`` use the default project's image store, so
     every client that may create images there (a platform controller's
     restricted certificate among them) can create an alias of the form
     ``<blueprint>/<version>`` before the role builds that version, or put a copy
@@ -1081,7 +1081,7 @@ SIZE_FACTORS = {
 
 
 def size_mib(value: str | int) -> int:
-    """A size in whole MiB, rounded up (the bench project's ``limits.memory``).
+    """A size in whole MiB, rounded up (the project ``main``'s ``limits.memory``).
 
     Args:
         value: Bytes, or a size as Incus writes it (``1GiB``, ``512MiB``,
@@ -1373,6 +1373,30 @@ def _incus_names(text: str) -> set[str]:
         else:
             names.add(urllib.parse.unquote(str(entry).split("?", 1)[0].rsplit("/", 1)[-1]))
     return names
+
+
+def incus_described(
+    listings: Mapping[str, Sequence[Mapping[str, Any]]],
+    wanted: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[str]:
+    """The Incus objects that carry the name and the description pinka gives its own.
+
+    Args:
+        listings: What Incus lists, by kind (``pool``, ``project``).
+        wanted: Pinka's own of each kind, with ``name`` and ``description``.
+
+    Returns:
+        ``kind:name`` of each.
+    """
+    return [
+        f"{kind}:{entry['name']}"
+        for kind, entries in listings.items()
+        for entry in entries
+        if any(
+            (w["name"], w["description"]) == (entry.get("name"), entry.get("description"))
+            for w in wanted.get(kind, [])
+        )
+    ]
 
 
 def incus_new_objects(found: Mapping[str, str], desired: Mapping[str, Any]) -> list[str]:
@@ -1858,6 +1882,7 @@ class FilterModule:
             "pinka_removed_record_problems": removed_record_problems,
             "pinka_key_entries": key_entries,
             "pinka_new_memberships": new_memberships,
+            "pinka_incus_described": incus_described,
             "pinka_incus_new_objects": incus_new_objects,
             "pinka_incus_preexisting_networks": incus_preexisting_networks,
             "pinka_incus_config_before": incus_config_before,

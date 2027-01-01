@@ -1,0 +1,93 @@
+# Managed by pinka (ansible/roles/incus/tasks/owners.yml). Local changes will be overwritten.
+#
+# The names of the pool and of the projects main and build say nothing of
+# pinka (a target can read them), so somebody else's may have them too. Only
+# one that the install record names and that carries the description the role
+# gives its own is pinka's: the role records each before it creates it, on a
+# legacy record too, and the record can take a name over from the note of an
+# uninstall, after which somebody may have made their own. The role stops at
+# any other one before it changes Incus. Preflight refuses, before the play,
+# one that the install record does not name. An Incus that somebody else
+# configured is only touched with --adopt-incus (preflight reports it as a
+# blocking conflict otherwise).
+- name: Read the storage pools and the projects
+  ansible.builtin.command:
+    argv: ["{{ incus_cli }}", query, "/1.0/{{ item.listing }}?recursion=1"]
+  loop:
+    - {kind: pool, listing: storage-pools}
+    - {kind: project, listing: projects}
+  loop_control:
+    label: "{{ item.listing }}"
+  register: incus_owner_listings
+  changed_when: false
+  failed_when: incus_owner_listings.rc != 0 and not ansible_check_mode
+  check_mode: false
+
+- name: Note whose name is free, pinka's or taken
+  ansible.builtin.set_fact:
+    incus_existing_pools: >-
+      {{ incus_names_there | select('match', 'pool:') | map('regex_replace', '^pool:', '') | list }}
+    incus_names_new: "{{ incus_names | difference(incus_names_there) }}"
+    incus_names_taken: "{{ incus_names | intersect(incus_names_there) | difference(incus_names_own) }}"
+    incus_pools_of_others: >-
+      {{ incus_names_there | select('match', 'pool:') | difference(incus_names_own)
+         | map('regex_replace', '^pool:', '') | sort }}
+  vars:
+    incus_names: "{{ ['pool:' ~ incus_pool_name, 'project:main', 'project:build'] }}"
+    incus_names_there: >-
+      {{ (incus_owner_listings.results[0].stdout | default('[]', true) | from_json | map(attribute='name')
+          | map('regex_replace', '^', 'pool:') | list)
+         + (incus_owner_listings.results[1].stdout | default('[]', true) | from_json | map(attribute='name')
+            | map('regex_replace', '^', 'project:') | list) }}
+    incus_names_own: >-
+      {{ {'pool': incus_owner_listings.results[0].stdout | default('[]', true) | from_json,
+          'project': incus_owner_listings.results[1].stdout | default('[]', true) | from_json}
+         | pinka_incus_described({'pool': [incus_pool], 'project': incus_projects})
+         | intersect(pinka_recorded_incus) }}
+
+- name: Read whether pinka manages this Incus
+  ansible.builtin.stat:
+    path: /etc/pinka/managed-incus
+  register: incus_marker
+
+- name: Stop when another configuration owns Incus
+  ansible.builtin.include_role:
+    name: bootstrap_signal
+  vars:
+    bootstrap_signal_code: 77
+    bootstrap_signal_message: >-
+      Incus already has a configuration that pinka did not create (storage pools:
+      {{ incus_pools_of_others | join(', ') }}). Re-run bootstrap with --adopt-incus to add the
+      pinka objects next to it, or remove that configuration first.
+  when:
+    - not incus_marker.stat.exists
+    - incus_pools_of_others | length > 0
+    - not (pinka_bootstrap.adopt_incus | default(false))
+
+- name: Stop when one of these names is taken
+  ansible.builtin.include_role:
+    name: bootstrap_signal
+  vars:
+    bootstrap_signal_code: 77
+    bootstrap_signal_descriptions: >-
+      {{ ([incus_pool] + incus_projects) | selectattr('name', 'in', incus_names_taken
+         | map('regex_replace', '^[^:]*:', '') | list)
+         | map(attribute='description') | join("', '") }}
+    bootstrap_signal_message: >-
+      Incus has {{ incus_names_taken | map('regex_replace', '^pool:', 'the storage pool ')
+      | map('regex_replace', '^project:', 'the project ') | join(' and ') }}: pinka's own have these
+      names, but the install record does not name what is there as pinka's, or it does not carry the
+      description pinka gives its own. pinka never uses what it did not create. If it is yours, free
+      the name: move a pool's instances and volumes to another pool, a project's to another project,
+      and delete it (Incus cannot rename a pool, nor a project that holds anything). If pinka created
+      it and only its description was changed, put that back ('{{ bootstrap_signal_descriptions }}'). If pinka
+      created it and the install record was lost, put {{ install_record_path }} back, or uninstall
+      first. Then re-run bootstrap.
+  when: incus_names_taken | length > 0
+
+- name: Record the storage pool and the projects before they are created
+  pinka_install_record:
+    state: add
+    added:
+      incus_objects: "{{ incus_names_new }}"
+  when: incus_names_new | length > 0

@@ -1,0 +1,17 @@
+{
+  "conflicts": [
+    "unmanaged_incus",
+    "foreign_pool",
+    "foreign_project"
+  ],
+  "needs_action": [
+    "foreign_pool",
+    "foreign_project"
+  ],
+  "needs_action_contains": [
+    "rename",
+    "pinka never uses or changes a pool it did not",
+    "Incus has the project main and the project build"
+  ],
+  "outcome": "needs_action"
+}

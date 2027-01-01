@@ -898,7 +898,7 @@ class IncusTest(Base):
             "driver": driver,
             "config": {"volume.size": "3GiB"} if config is None else config,
         }
-        return FakeSystem({"incus query /1.0/storage-pools/pinka-targets": (0, listing)})
+        return FakeSystem({"incus query /1.0/storage-pools/pool0": (0, listing)})
 
     def test_pool(self) -> None:
         self.assertOutcome(run(checks.check_incus_pool, self.pool("lvm")), "pass", "(lvm)")
@@ -992,30 +992,30 @@ class IncusTest(Base):
             {
                 "incus query /1.0/projects?recursion=1": (
                     0,
-                    [{"name": "bench"}, {"name": "build"}],
+                    [{"name": "main"}, {"name": "build"}],
                 ),
-                "incus query /1.0/profiles?project=bench": (
+                "incus query /1.0/profiles?project=main": (
                     0,
                     [
-                        "/1.0/profiles/default?project=bench",
-                        "/1.0/profiles/target-container?project=bench",
+                        "/1.0/profiles/default?project=main",
+                        "/1.0/profiles/target-container?project=main",
                     ],
                 ),
             }
         )
         self.assertOutcome(run(checks.check_incus_objects, system), "pass")
-        system.commands["incus query /1.0/projects?recursion=1"] = (0, [{"name": "bench"}])
-        system.commands["incus query /1.0/profiles?project=bench"] = (0, [])
+        system.commands["incus query /1.0/projects?recursion=1"] = (0, [{"name": "main"}])
+        system.commands["incus query /1.0/profiles?project=main"] = (0, [])
         outcome = run(checks.check_incus_objects, system)
         self.assertOutcome(outcome, "fail", "build")
-        self.assertIn("profile target-container (bench)", outcome.detail)
+        self.assertIn("profile target-container (main)", outcome.detail)
 
     # --- incus.networks -----------------------------------------------------------------
 
     RUN_LOG = "/var/lib/pinka/run-networks/operations.jsonl"
     PROJECTS = [
         {"name": "default", "config": {"features.networks": "true"}},
-        {"name": "bench", "config": {"features.networks": "false"}},
+        {"name": "main", "config": {"features.networks": "false"}},
         {"name": "build", "config": {"features.networks": "false"}},
         {"name": "user-1000", "config": {"features.networks": "false"}},
     ]
@@ -1023,7 +1023,7 @@ class IncusTest(Base):
     OWN = (
         "network:pinka-build0",
         "network:incusbr-1000",
-        "project:bench",
+        "project:main",
         "project:build",
         "project:user-1000",
     )
@@ -1138,7 +1138,7 @@ class IncusTest(Base):
     def test_networks_an_adopted_incus_keeps_its_own_apart(self) -> None:
         record = self.record(
             "network:pinka-build0",
-            "project:bench",
+            "project:main",
             incus_preexisting_networks=["incusbr-1000", "incusbr0", "lxdbr0"],
         )
         system = self.networks_host(
@@ -1254,11 +1254,11 @@ class IncusTest(Base):
     def test_networks_of_a_project_with_its_own_are_never_pinkas(self) -> None:
         projects = [
             *self.PROJECTS[:1],
-            {"name": "bench", "config": {"features.networks": "true"}},
+            {"name": "main", "config": {"features.networks": "true"}},
             *self.PROJECTS[2:],
             {"name": "theirs", "config": {"features.networks": "true"}},
         ]
-        bench = [
+        main = [
             {"name": "pinka-build0", "managed": True},
             {"name": "r-aaaaaaaaaaaa", "managed": True},
         ]
@@ -1266,13 +1266,13 @@ class IncusTest(Base):
             ["pinka-build0"],
             log=[{"network": "r-aaaaaaaaaaaa", "outcome": "created"}],
             projects=projects,
-            more={"incus query /1.0/networks?recursion=1&project=bench": (0, bench)},
+            more={"incus query /1.0/networks?recursion=1&project=main": (0, main)},
         )
         outcome = run(checks.check_incus_networks, system)
         self.assertOutcome(outcome, "fail")
         self.assertTrue(
             outcome.detail.startswith(
-                "not accounted for: pinka-build0 (project bench), r-aaaaaaaaaaaa (project bench);"
+                "not accounted for: pinka-build0 (project main), r-aaaaaaaaaaaa (project main);"
             ),
             outcome.detail,
         )

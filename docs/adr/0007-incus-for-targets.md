@@ -24,7 +24,7 @@ be able to escape a target or reach the host and the lab services.
 1. Targets are Incus system containers by default and Incus VMs for
    kernel-level scenarios, built from pinka's own golden images.
 2. Incus runs the LTS line (6.0), pinned and held.
-3. Official runs live in the restricted project `bench`, image builds in
+3. Official runs live in the restricted project `main`, image builds in
    `build`, researchers' sandboxes in one restricted project each.
 4. Platform services talk to Incus over its HTTPS API on `127.0.0.1` with
    restricted client certificates; the agent has no Incus access.

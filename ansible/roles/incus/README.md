@@ -27,12 +27,17 @@ Incus for benchmark targets and personal sandboxes:
   `record.yml`, on pinka's own in `record_settings.yml`; uninstall sets them
   back on both (on pinka's own also `core.https_address`, unset before
   pinka).
-- **Storage:** one LVM thin pool `pinka-targets` (ADR-0017), on a loop file
+- **Whose the pool and the projects are:** a target can read the names of the
+  pool and of the projects, so `pool0`, `main` and `build` say nothing of
+  pinka. The install record names each before it is created; one of these the
+  record does not name stops the role before Incus changes (`owners.yml`), as
+  preflight does before the play.
+- **Storage:** one LVM thin pool `pool0` (ADR-0017), on a loop file
   (`incus_pool_size`, preallocated and watched by doctor; on btrfs created
   with No_COW from its directory) or a dedicated
   device, with a 1 GiB metadata volume and the image volume size
   `incus_pool_volume_size` (`volume.size`, the one setting kept on an existing
-  pool). `bench` and `build` have `limits.disk` and block snapshots; the
+  pool). `main` and `build` have `limits.disk` and block snapshots; the
   personal projects' `limits.disk` (20 GiB) counts in the pool's size. A device
   is formatted only after these checks: the confirmation
   variable repeats the device, nothing is mounted, no signature
@@ -43,8 +48,8 @@ Incus for benchmark targets and personal sandboxes:
   created by the platform; the ACL `pinka-run-default` has no rules, so
   everything that leaves a run bridge (to the host, to other run networks, to
   the outside) is rejected except Incus's DHCP and DNS.
-- **Projects:** `bench` (restricted; nesting, proxy devices and snapshots
-  allowed; VMs only with `vm_targets`; its memory, disk and
+- **Projects:** `main` (restricted; nesting and proxy devices
+  allowed, snapshots blocked; VMs only with `vm_targets`; its memory, disk and
   `limits.processes` from `incus_concurrent_targets`, each target with a
   probe client), `build`
   (restricted to `pinka-build0`), and `user-<uid>` per researcher with the
@@ -52,18 +57,18 @@ Incus for benchmark targets and personal sandboxes:
   the personal projects in advance because incus-user sets no limits and
   points its profile at a pool named `default`.
 - **Profiles:** `target-container`, `target-vm` (with `vm_targets`),
-  `probe-client` in `bench`, `build` and `build-offline` in `build`, and the
+  `probe-client` in `main`, `build` and `build-offline` in `build`, and the
   `default` profile of each personal project. Target profiles set
   `security.guestapi=false`. `target-container` and `probe-client` set
   `limits.processes` (4096 and 1024 by default); `target-vm` carries
   `target-container`'s, which a VM's kernel never sees, because Incus 6.8
-  counts VMs in `bench`'s `limits.processes`. `build-offline` is `build`
+  counts VMs in `main`'s `limits.processes`. `build-offline` is `build`
   without a network device, for builds without a network.
 - **API and trust:** HTTPS on `127.0.0.1:8443`; one restricted client
   certificate per platform service whose profile has Incus access, generated
   on the host from the active platform's rendering (`controller` for
-  `bench` and `build`, `sandbox-operator` and `restricted-operator` for
-  `bench`), in `/etc/pinka/incus/<platform>-<service>/` (0600, owned by the
+  `main` and `build`, `sandbox-operator` and `restricted-operator` for
+  `main`), in `/etc/pinka/incus/<platform>-<service>/` (0600, owned by the
   service's account, with the server certificate); a metrics-only
   certificate in `/etc/pinka/incus/metrics/`. The platform role issues the
   certificates (`tasks_from: certificates`) once the accounts exist.
@@ -101,10 +106,10 @@ A new installation is initialized once from `incus/preseed.yaml.j2`; every
 run then converges the same objects with the role's module
 `pinka_incus_object` (create or update through `incus query`; it never
 deletes), the projects before their profiles. A project that gets
-`limits.processes` for the first time (`bench` on a lab installed before it
+`limits.processes` for the first time (`main` on a lab installed before it
 had one) gets its profiles' process limit first: Incus refuses the project's
 limit while a container there has none (on Incus 6.8 a VM too). The run
-still stops with Incus's error when a container in `bench` (on Incus 6.8 a VM
+still stops with Incus's error when a container in `main` (on Incus 6.8 a VM
 too) has no process limit from those profiles or its own, or when the
 instances there add up to more than the new limit. The
 rendered preseed is kept in `/etc/pinka/incus/preseed.yaml`.

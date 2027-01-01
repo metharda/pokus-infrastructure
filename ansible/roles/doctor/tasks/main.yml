@@ -326,7 +326,7 @@
         agent_socket: "{{ '/run/pinka/otlp/agent.sock' if doctor_runs_lab else '' }}"
       images:
         blueprints: "{{ doctor_blueprints | default([]) }}"
-        bench_project: bench
+        bench_project: main
         export_root: "{{ images_export_root | default(doctor_images_defaults.images_export_root) }}"
         files_helper: "{{ doctor_images_vars.images_files_helper }}"
       backup:

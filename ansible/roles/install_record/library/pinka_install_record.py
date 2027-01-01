@@ -70,7 +70,10 @@ component and uninstall removes only pinka's part.
   under another path (the kept-accounts file's ``lab_root``, there or moved
   away) in ``kept_lab_roots``, with the IDs of the accounts and groups
   kept with it: kept data that no role writes into, whose IDs new accounts
-  never take, and that uninstall keeps unless ``--purge-data``.
+  never take, and that uninstall keeps unless ``--purge-data``. ``init``
+  also takes over what the note says of Incus: the pool and projects of
+  pinka's that stayed (``incus_objects``), and that the data of pinka's own
+  Incus stayed (``kept_incus_data``).
 
 Check mode writes nothing and returns the record a real run would write.
 """
@@ -1027,6 +1030,7 @@ def init(
             merge(record, {"accounts": taken["accounts"], "groups": taken["groups"]})
             keep_notes(record, kept, notes)
             keep_lab_roots(record, kept, params.get("pinka_root"))
+            keep_incus(record, kept)
             if not check_mode:
                 write_record(path, record)
                 Path(kept_path).unlink()
@@ -1066,6 +1070,7 @@ def init(
     if kept is not None:
         keep_notes(record, kept, notes)
         keep_lab_roots(record, kept, params.get("pinka_root"))
+        keep_incus(record, kept)
     if not check_mode:
         write_record(path, record)
         if kept is not None:
@@ -1135,6 +1140,21 @@ def keep_lab_roots(record: dict[str, Any], kept: Mapping[str, Any], pinka_root: 
         )
     if roots:
         record["kept_lab_roots"] = roots
+
+
+def keep_incus(record: dict[str, Any], kept: Mapping[str, Any]) -> None:
+    """Take over what an uninstall noted of Incus.
+
+    The pool and projects it left in Incus are recorded as pinka's again. That it removed
+    pinka's own Incus and left its data is noted (``kept_incus_data``), so that preflight
+    still knows whose data it is when this install stops before it installs Incus. A note
+    from before ``incus_data`` existed does not say, and counts as if it did.
+    """
+    objects = kept.get("incus_objects")
+    if isinstance(objects, list):
+        merge(record, {"incus_objects": [o for o in objects if isinstance(o, str)]})
+    if kept.get("incus_data", True) is True:
+        record["kept_incus_data"] = True
 
 
 def look(path: str) -> dict[str, object] | None:

@@ -25,12 +25,12 @@
       "stderr": "",
       "stdout": "Mounted on Type 1B-blocks Avail\n/ ext4 1073741824000 429496729600\n"
     },
-    "df --output=target,fstype,size,avail -B1 /var/lib/incus/disks/pinka-targets.img": {
+    "df --output=target,fstype,size,avail -B1 /var/lib/incus/disks/pool0.img": {
       "rc": 0,
       "stderr": "",
       "stdout": "Mounted on Type 1B-blocks Avail\n/ ext4 1073741824000 429496729600\n"
     },
-    "lvs --noheadings --units b --nosuffix -o lv_size pinka-targets/IncusThinPool": {
+    "lvs --noheadings --units b --nosuffix -o lv_size pool0/IncusThinPool": {
       "rc": 0,
       "stderr": "",
       "stdout": "  104152956928\n"
@@ -40,7 +40,7 @@
       "stderr": "",
       "stdout": "SecureBoot disabled\n"
     },
-    "stat '--format=%s %b %B' /var/lib/incus/disks/pinka-targets.img": {
+    "stat '--format=%s %b %B' /var/lib/incus/disks/pool0.img": {
       "rc": 0,
       "stderr": "",
       "stdout": "107374182400 209715200 512\n"
@@ -80,10 +80,10 @@
       "stderr": "",
       "stdout": "       Server: 192.0.2.123\n       Offset: +1.250ms\n"
     },
-    "vgs --noheadings -o vg_name pinka-targets": {
+    "vgs --noheadings -o vg_name pool0": {
       "rc": 0,
       "stderr": "",
-      "stdout": "  pinka-targets\n"
+      "stdout": "  pool0\n"
     }
   },
   "cpu_count": 24,

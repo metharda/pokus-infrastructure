@@ -530,12 +530,12 @@ or datasets that are no longer needed, or give the file system more space.
 
 ## `incus.pool`: the pool has another driver {#check-incus-pool}
 
-The Incus pool `pinka-targets` uses another driver than LVM thin, the only
+The Incus pool `pool0` uses another driver than LVM thin, the only
 one pinka creates
 ([ADR-0017](../adr/0017-lvm-thin-only-for-the-incus-pool.md)). Bootstrap
 never recreates a pool, so a pool made before (or by hand) keeps its driver.
 Move the instances and images you need elsewhere, delete the pool
-(`incus storage delete pinka-targets` once nothing uses it), and run
+(`incus storage delete pool0` once nothing uses it), and run
 bootstrap again: it creates the pool as an LVM thin pool.
 
 ## `incus.pool.undersized`: the pool is smaller than its requirement {#check-incus-pool-undersized}
@@ -554,13 +554,13 @@ limits (`incus_concurrent_targets`, the profiles' root disks, the
 researchers' `incus_user_limits` `limits.disk`, `incus_pool_volume_size`)
 and run bootstrap again:
 
-- **A loop pool:** `sudo incus storage set pinka-targets size=<size>`,
+- **A loop pool:** `sudo incus storage set pool0 size=<size>`,
   with the size doctor names; Incus grows the file and the thin pool. The
   size must be larger than the pool's current size: Incus refuses a smaller
   size. Run bootstrap again: it preallocates the grown file.
 - **A dedicated device:** add a disk to the pool's volume group
-  (`sudo vgextend pinka-targets <device>`) and extend the thin pool into it
-  (`sudo lvextend -l +100%FREE pinka-targets/IncusThinPool`).
+  (`sudo vgextend pool0 <device>`) and extend the thin pool into it
+  (`sudo lvextend -l +100%FREE pool0/IncusThinPool`).
 
 `<size>` and `<device>` are the size doctor names and the added disk's
 `/dev/disk/by-id/` path. Then run `sudo pinka doctor` again.
@@ -609,7 +609,7 @@ The thin pool's metadata volume is at or above 80 % (lvmthin(7): LVM's own
 first warning), or its usage cannot be read (see
 [`incus.pool.metadata_full`](#check-incus-pool-metadata_full)). Each volume and snapshot takes metadata; delete unused
 images, snapshots and instances. To make room, extend the metadata volume
-(`sudo lvextend --poolmetadatasize +1G pinka-targets/IncusThinPool`, which
+(`sudo lvextend --poolmetadatasize +1G pool0/IncusThinPool`, which
 needs free space in the volume group).
 
 ## `incus.pool.metadata_full`: the thin pool's metadata is 90 % used or unreadable {#check-incus-pool-metadata_full}
@@ -618,8 +618,8 @@ The metadata volume is at or above 90 %, or its usage cannot be read (the
 thin pool is not active). A full metadata volume stops every thin volume of
 the pool: extend it now as under
 [`incus.pool.metadata_high`](#check-incus-pool-metadata_high). If the usage
-cannot be read, check the pool with `sudo lvs -a pinka-targets` and
-`sudo incus storage info pinka-targets`.
+cannot be read, check the pool with `sudo lvs -a pool0` and
+`sudo incus storage info pool0`.
 
 ## `incus.pool.loop_allocated`: the loop file is not fully allocated {#check-incus-pool-loop_allocated}
 
@@ -627,12 +627,12 @@ A loop pool's file has fewer blocks allocated than its size: part of the
 pool is not backed by the file system it lives on, and if that file system
 fills, the thin pool fails. Bootstrap preallocates the file (`fallocate`)
 when it creates the pool and whenever it finds the file sparse, for
-instance after `incus storage set pinka-targets size=...` grew it. Check the
+instance after `incus storage set pool0 size=...` grew it. Check the
 file and run bootstrap again:
 
 <!-- qa:skip reason="needs a lab host with Incus" -->
 ```bash
-sudo stat --format='%s bytes, %b blocks of %B' /var/lib/incus/disks/pinka-targets.img
+sudo stat --format='%s bytes, %b blocks of %B' /var/lib/incus/disks/pool0.img
 sudo ./bootstrap/bootstrap.sh --machine <machine> --tags incus
 ```
 
@@ -651,8 +651,8 @@ and set it:
 
 <!-- qa:skip reason="needs a lab host with Incus" -->
 ```bash
-sudo lvs -o lv_name,discards pinka-targets
-sudo lvchange --discards nopassdown pinka-targets/IncusThinPool
+sudo lvs -o lv_name,discards pool0
+sudo lvchange --discards nopassdown pool0/IncusThinPool
 ```
 
 Then run [`incus.pool.loop_allocated`](#check-incus-pool-loop_allocated)'s
@@ -696,24 +696,24 @@ the pool's file, or move the pool to a dedicated device:
 
 <!-- qa:skip reason="needs a lab host with Incus" -->
 ```bash
-lsattr /var/lib/incus/disks/pinka-targets.img
+lsattr /var/lib/incus/disks/pool0.img
 ```
 
 To re-create it, Incus must find nothing that uses the pool:
 
 1. Export the instances and custom volumes you need (`sudo incus export
    <instance> --project <project>`, `sudo incus storage volume export
-   pinka-targets <volume> --project <project>`), then delete them.
+   pool0 <volume> --project <project>`), then delete them.
 2. Remove the root disk on this pool from every profile that has one
    (`sudo incus profile device remove <profile> root --project <project>`;
-   `incus storage show pinka-targets` lists them under `used_by`).
-3. Delete the pool (`sudo incus storage delete pinka-targets`); Incus deletes
+   `incus storage show pool0` lists them under `used_by`).
+3. Delete the pool (`sudo incus storage delete pool0`); Incus deletes
    its file.
 4. Run bootstrap again: it creates the pool with a No_COW file and gives the
    profiles their root disks back; then import what you exported.
 
 `<instance>`, `<volume>`, `<profile>` and `<project>` are the names
-`incus storage show pinka-targets` lists. Avoid snapshots of the subvolume
+`incus storage show pool0` lists. Avoid snapshots of the subvolume
 that holds the file (snapper, timeshift): after one, writes into the file
 take new space even with No_COW.
 
@@ -726,8 +726,8 @@ any bucket. Find and delete them:
 
 <!-- qa:skip reason="needs a lab host with Incus" -->
 ```bash
-sudo incus storage bucket list pinka-targets --all-projects
-sudo incus storage bucket delete pinka-targets <bucket> --project <project>
+sudo incus storage bucket list pool0 --all-projects
+sudo incus storage bucket delete pool0 <bucket> --project <project>
 ```
 
 `<bucket>` and `<project>` are a bucket's name and project from the list.
@@ -754,7 +754,7 @@ Exit status 3 means doctor itself failed (its message is in the journal);
 
 ## `incus.objects`: a project or profile is missing {#check-incus-objects}
 
-The `bench` or `build` project or one of the lab's profiles is missing. Run
+The `main` or `build` project or one of the lab's profiles is missing. Run
 bootstrap with `--tags incus`; it creates missing objects and never deletes
 any.
 
@@ -867,7 +867,7 @@ another image than the record names, or to an image with an update source
 (an image infra built or imported from its export never has one), or its
 record has another schema than 2 (an older record names only some of the
 image's properties), or its record names a fingerprint that is not 64
-lowercase hexadecimal digits. The projects `build` and `bench` share the
+lowercase hexadecimal digits. The projects `build` and `main` share the
 image store, so a client allowed to create images there (a platform
 controller) can create the alias of a version before infra builds it; an
 earlier run that stopped between the build and its export leaves an alias
@@ -918,7 +918,7 @@ export recorded) lacks a property its build published, has another value of
 one, has a property its build did not set (such as a `requirements.*` key
 that stops every instance created from it), is public, or has its
 `auto_update` on. A client allowed to create images in the projects `build`
-and `bench` can rewrite an existing image's record this way, through a new
+and `main` can rewrite an existing image's record this way, through a new
 image request that names its fingerprint; it cannot change the image's
 files, so the image is still the golden one. The export record holds every
 property the build published, read from the export's own files; bootstrap

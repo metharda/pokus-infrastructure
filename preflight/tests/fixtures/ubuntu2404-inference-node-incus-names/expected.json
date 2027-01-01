@@ -1,0 +1,6 @@
+{
+  "conflicts": [
+    "unmanaged_incus"
+  ],
+  "outcome": "unsupported"
+}

@@ -107,7 +107,7 @@ blueprints again on every run.
 An alias without its export, of another image or of an image with an update
 source is refused, never exported or used (the filter
 `pinka_golden_image_problems`; the restore applies it too): the projects
-`build` and `bench` share the image store, and a client allowed to create
+`build` and `main` share the image store, and a client allowed to create
 images there (a platform controller's restricted certificate) can create the
 alias of a version before it is built, put a copy of an exported image into
 the store, and rewrite an image's record, but not change an image's files.

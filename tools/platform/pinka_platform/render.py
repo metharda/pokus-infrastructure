@@ -110,7 +110,7 @@ def principals_json(document: Mapping[str, Any]) -> str:
     )
 
 
-# The disk budget of endpoints.toml's [incus] section, in bytes: the bench and
+# The disk budget of endpoints.toml's [incus] section, in bytes: the `main` and
 # build projects' limits.disk (build's is shared with infra's own golden image
 # builds) and the Incus pool's volume.size, the largest image volume.
 INCUS_DISK = ("bench_limits_disk", "build_limits_disk", "pool_volume_size")
@@ -130,7 +130,7 @@ class LabFacts:
         vm_collector_address: Address of the collector listener for VM targets.
         cpuset_targets: CPUs of the target instances, when set.
         incus_disk: The disk budget in bytes, by the keys of ``INCUS_DISK``:
-            the bench and build projects' ``limits.disk`` and the Incus
+            the projects' (``main``, ``build``) ``limits.disk`` and the Incus
             pool's ``volume.size``.
     """
 
@@ -210,7 +210,7 @@ def endpoints(manifest: Mapping[str, Any], facts: LabFacts) -> dict[str, Any]:
         incus: dict[str, Any] = {
             "url": f"https://{loopback}:{ports['incus_https']}",
             "cert_dir": layout.INCUS_CERT_DIR,
-            "projects": ["bench", "build"],
+            "projects": ["main", "build"],
             "run_network_socket": layout.RUN_NETWORK_SOCKET,
         }
         if facts.cpuset_targets:

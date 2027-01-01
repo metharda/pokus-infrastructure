@@ -209,9 +209,9 @@ def test_incus_access() -> None:
         if p.data["incus_projects"]
     }
     assert projects == {
-        "controller": ["bench", "build"],
-        "sandbox-operator": ["bench"],
-        "restricted-operator": ["bench"],
+        "controller": ["main", "build"],
+        "sandbox-operator": ["main"],
+        "restricted-operator": ["main"],
     }
     assert {n for n, p in CONTRACT.profiles.items() if p.flag("run_network_helper")} == {
         "controller"

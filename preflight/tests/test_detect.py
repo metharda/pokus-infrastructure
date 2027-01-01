@@ -21,6 +21,7 @@ from pinka_preflight.detect import (
     timesync,
 )
 from pinka_preflight.fs import FileSystem
+from pinka_preflight.runner import FixtureRunner
 
 
 class OsReleaseTest(TempRootCase):
@@ -681,6 +682,179 @@ class ConflictsTest(TempRootCase):
             self.detect(gpu_linux_driver_in_wsl=True, env_class="wsl2"),
             [("linux_nvidia_driver_in_wsl", "blocking")],
         )
+
+
+class ForeignPoolTest(TempRootCase):
+    """Something that has the name of pinka's Incus pool and is not pinka's."""
+
+    POOL_FILE = "/var/lib/incus/disks/pool0.img"
+    VGS = "vgs --noheadings -o vg_name pool0"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.group = runner({self.VGS: "  pool0\n"})
+
+    def record(self, *objects: str, **more: object) -> None:
+        self.put(
+            conflicts.INSTALL_RECORD,
+            json.dumps({"added": {"incus_objects": list(objects)}, **more}),
+        )
+
+    def found(self, r: FixtureRunner | None = None) -> list[tuple[str, str]]:
+        return [
+            (c.id, c.severity)
+            for c in conflicts.foreign_pool(self.fs(), r or runner(), self.POOL_FILE)
+        ]
+
+    def test_a_free_name_is_no_conflict(self) -> None:
+        self.mkdir("/var/lib/incus/storage-pools/default")
+        self.assertEqual(self.found(), [])
+
+    def test_a_pool_a_loop_file_or_a_volume_group_of_that_name_is_refused(self) -> None:
+        refused = [("foreign_pool", "needs_action")]
+        self.assertEqual(self.found(self.group), refused)
+        self.record("network:pinka-build0", "pool:other")
+        self.assertEqual(self.found(self.group), refused)
+        self.mkdir("/var/lib/incus/storage-pools/pool0")  # a pool of any driver
+        self.assertEqual(self.found(), refused)
+        self.put(self.POOL_FILE)
+        (conflict,) = conflicts.foreign_pool(self.fs(), self.group, self.POOL_FILE)
+        for what in ("storage-pools/pool0", self.POOL_FILE, "vgs pool0"):
+            self.assertIn(what, conflict.message)
+        # What the operator can do, whoever's it is.
+        for way in ("move its instances and volumes", "vgrename", "uninstall first"):
+            self.assertIn(way, conflict.remediation)
+
+    def test_the_pool_the_install_record_names_is_pinkas(self) -> None:
+        self.record("pool:pool0")
+        self.assertEqual(self.found(self.group), [])
+        self.record("pool:pool0", legacy=True)
+        self.assertEqual(self.found(self.group), [])
+
+    def test_the_pool_an_uninstall_kept_is_pinkas(self) -> None:
+        self.put(
+            conflicts.KEPT_ACCOUNTS,
+            json.dumps({"incus_objects": ["pool:pool0"], "incus_data": False}),
+        )
+        self.assertEqual(self.found(self.group), [])
+        self.put(conflicts.KEPT_ACCOUNTS, json.dumps({"incus_objects": ["pool:other"]}))
+        self.assertEqual(self.found(self.group), [("foreign_pool", "needs_action")])
+
+    def test_a_record_this_user_may_not_read_refuses_nothing(self) -> None:
+        self.record("network:pinka-build0")
+        fs = self.fs()
+        with mock.patch.object(fs, "read_text", return_value=None):
+            self.assertEqual(conflicts.foreign_pool(fs, self.group, self.POOL_FILE), [])
+
+    def test_a_note_this_user_may_not_read_refuses_nothing(self) -> None:
+        self.put(conflicts.KEPT_ACCOUNTS, "{}")
+        fs = self.fs()
+        self.assertEqual(len(conflicts.foreign_pool(fs, self.group, self.POOL_FILE)), 1)
+        with mock.patch.object(fs, "read_text", return_value=None):
+            self.assertEqual(conflicts.foreign_pool(fs, self.group, self.POOL_FILE), [])
+
+
+class ForeignProjectTest(TempRootCase):
+    """An Incus project that has the name of one of pinka's and is not pinka's."""
+
+    LIST = "incus query /1.0/projects"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.put("/var/lib/incus/database/global/db.bin")
+
+    def record(self, *objects: str, **more: object) -> None:
+        self.put(
+            conflicts.INSTALL_RECORD,
+            json.dumps({"added": {"incus_objects": list(objects)}, **more}),
+        )
+
+    def found(self, *projects: str, answer: object = None) -> list[conflicts.Conflict]:
+        listed = json.dumps([f"/1.0/projects/{p}" for p in ("default", *projects)])
+        r = runner({self.LIST: answer or listed}, which={"incus": "/usr/bin/incus"})
+        return conflicts.foreign_projects(self.fs(), r)
+
+    def test_free_names_are_no_conflict(self) -> None:
+        self.assertEqual(self.found("user-1001", "mainframe", "my-build"), [])
+
+    def test_a_project_the_record_does_not_name_is_refused(self) -> None:
+        for recorded in ([], ["project:main2", "pool:main", "project:user-1001"]):
+            self.record(*recorded)
+            (conflict,) = self.found("main")
+            self.assertEqual((conflict.id, conflict.severity), ("foreign_project", "needs_action"))
+            self.assertIn("Incus has the project main, which", conflict.message)
+        (conflict,) = self.found("main", "build")
+        self.assertIn("the project main and the project build", conflict.message)
+        self.record("project:build")
+        (conflict,) = self.found("main", "build")
+        self.assertNotIn("build", conflict.message)
+        for way in ("to another project and delete it", "incus project rename", "uninstall first"):
+            self.assertIn(way, conflict.remediation)
+
+    def test_the_projects_the_record_names_are_pinkas_and_incus_is_not_asked(self) -> None:
+        for legacy in (False, True):
+            self.record("project:main", "project:build", legacy=legacy)
+            self.assertEqual(self.found("main", "build"), [])
+            self.assertEqual(
+                conflicts.foreign_projects(
+                    self.fs(), runner({}, which={"incus": "/usr/bin/incus"})
+                ),
+                [],
+            )
+
+    def test_an_incus_that_does_not_answer_is_named(self) -> None:
+        for answer in (("", 1), "not json", "{}"):
+            (conflict,) = self.found(answer=answer)
+            self.assertEqual((conflict.id, conflict.severity), ("incus_projects_unread", "warning"))
+
+    def test_the_data_of_an_incus_that_is_gone_is_refused(self) -> None:
+        # Installing Incus would open it, with whatever projects it holds.
+        for recorded in ([], ["project:build"]):
+            self.record(*recorded)
+            (conflict,) = conflicts.foreign_projects(self.fs(), runner({}))
+            self.assertEqual(
+                (conflict.id, conflict.severity), ("leftover_incus_data", "needs_action")
+            )
+            for way in ("--adopt-incus", "move /var/lib/incus away"):
+                self.assertIn(way, conflict.remediation)
+        # A note of an uninstall that left an Incus of the owner's says nothing of it.
+        self.put(
+            conflicts.KEPT_ACCOUNTS,
+            json.dumps({"incus_objects": ["pool:pool0"], "incus_data": False}),
+        )
+        self.assertEqual(len(conflicts.foreign_projects(self.fs(), runner({}))), 1)
+
+    def test_the_data_of_pinkas_own_incus_is_not_refused(self) -> None:
+        def found() -> list[conflicts.Conflict]:
+            return conflicts.foreign_projects(self.fs(), runner({}))
+
+        self.record()
+        self.assertEqual(len(found()), 1)
+        # An uninstall left it, and an install that took the note over stopped early.
+        self.put(conflicts.KEPT_ACCOUNTS, json.dumps({"incus_data": True}))
+        self.assertEqual(found(), [])
+        self.put(conflicts.KEPT_ACCOUNTS, "{}")
+        self.record(kept_incus_data=True)
+        self.assertEqual(found(), [])
+        # Pinka was installing Incus, or its command is gone.
+        self.put(conflicts.INSTALL_RECORD, json.dumps({"added": {"components": {"incus": True}}}))
+        self.assertEqual(found(), [])
+        self.record("project:main", "project:build")
+        self.assertEqual(found(), [])
+
+    def test_without_incus_data_nothing_is_asked(self) -> None:
+        fs = self.fs()
+        with mock.patch.object(fs, "exists", return_value=False):
+            for which in ({}, {"incus": "/usr/bin/incus"}):
+                self.assertEqual(conflicts.foreign_projects(fs, runner({}, which=which)), [])
+
+    def test_a_record_this_user_may_not_read_refuses_nothing(self) -> None:
+        self.record("network:pinka-build0")
+        fs = self.fs()
+        r = runner({self.LIST: '["/1.0/projects/main"]'}, which={"incus": "/usr/bin/incus"})
+        self.assertEqual(len(conflicts.foreign_projects(fs, r)), 1)
+        with mock.patch.object(fs, "read_text", return_value=None):
+            self.assertEqual(conflicts.foreign_projects(fs, r), [])
 
 
 class KeptLabTest(TempRootCase):

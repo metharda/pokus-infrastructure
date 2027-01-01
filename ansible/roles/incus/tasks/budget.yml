@@ -7,7 +7,7 @@
 
 # Each limits and sizes mapping of host_vars is merged key by key with its
 # defaults, the profiles first (their one merge is incus_profiles_merged in
-# the defaults): the defaults of bench's and build's limits are computed from
+# the defaults): the defaults of `main`'s and `build`'s limits are computed from
 # it. Preflight's pool sum takes the same merged values (the plan); a
 # limits.disk set to null or empty is refused.
 - name: Merge the profiles' sizes with their defaults
@@ -55,7 +55,7 @@
       - (item.value | int) <= item.most
     fail_msg: >-
       {{ item.name }} is {{ item.value | string | to_json }}, not a whole number from 1 to
-      {{ item.most }}: Incus takes limits.processes as one, and the bench project's
+      {{ item.most }}: Incus takes limits.processes as one, and the `main` project's
       limits.processes is the sum of the target-container and probe-client profiles' over
       the concurrent targets.
     quiet: true
@@ -81,7 +81,7 @@
          if (incus_pool_volume_size | string) == 'auto' else incus_pool_volume_size }}
 
 # In bytes, exactly as Incus reads them (rounded down, never more than Incus
-# enforces): the bench and build projects' limits.disk (build's is shared
+# enforces): the `main` and `build` projects' limits.disk (build's is shared
 # with infra's own golden image builds) and the pool's volume.size.
 - name: Describe the disk budget the platform reads
   ansible.builtin.set_fact:

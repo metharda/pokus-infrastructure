@@ -1,7 +1,7 @@
 {
   "uid": "pinka-incus-targets",
   "title": "pinka: Incus targets",
-  "description": "Managed by pinka (config/grafana/dashboards/incus-targets.json). Local changes will be overwritten. Instances in the bench, build and personal projects (Incus metrics with the metrics certificate).",
+  "description": "Managed by pinka (config/grafana/dashboards/incus-targets.json). Local changes will be overwritten. Instances in the main, build and personal projects (Incus metrics with the metrics certificate).",
   "tags": [
     "pinka"
   ],
@@ -105,7 +105,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(count by (name) (incus_procs_total{project=\"bench\"}))",
+          "expr": "count(count by (name) (incus_procs_total{project=\"main\"}))",
           "legendFormat": ""
         }
       ],

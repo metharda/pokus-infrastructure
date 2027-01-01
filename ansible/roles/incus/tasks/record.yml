@@ -43,7 +43,11 @@
          | combine({'incus_preexisting_networks': incus_found | pinka_incus_preexisting_networks}
                    if incus_adopting else {}) }}
   vars:
-    incus_adopting: "{{ ((pinka_record_added | default({})).incus_objects | default([])) | length == 0 }}"
+    # The pool and the projects main and build are recorded on their own
+    # (owners.yml), or the pool is taken over from an uninstall that kept it.
+    incus_adopting: >-
+      {{ (pinka_record_added | default({})).incus_objects | default([])
+         | reject('match', '(pool:.*|project:(main|build))$') | list | length == 0 }}
     incus_found: >-
       {{ dict(incus_found_objects.results | map(attribute='item.key')
               | zip(incus_found_objects.results | map(attribute='stdout', default='')))

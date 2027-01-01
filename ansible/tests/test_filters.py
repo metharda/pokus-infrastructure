@@ -575,6 +575,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_component_packages",
         "pinka_component_repos",
         "pinka_settings_before",
+        "pinka_incus_described",
         "pinka_incus_new_objects",
         "pinka_incus_preexisting_networks",
         "pinka_incus_config_before",
@@ -1020,15 +1021,15 @@ def test_incus_new_objects_are_those_missing_from_an_adopted_incus() -> None:
         "projects": json.dumps(["/1.0/projects/default", "/1.0/projects/user-1000"]),
         "certificates": json.dumps([{"name": "owner-laptop"}]),
         "profiles:user-1000": json.dumps(["/1.0/profiles/default?project=user-1000"]),
-        "profiles:bench": "",
+        "profiles:main": "",
     }
     desired = {
-        "pool": "pinka-targets",
+        "pool": "pool0",
         "networks": ["pinka-build0", "incusbr-1000"],
         "acls": ["pinka-run-default"],
-        "projects": ["bench", "user-1000"],
+        "projects": ["main", "user-1000"],
         "profiles": [
-            {"project": "bench", "name": "target-container", "config": {}},
+            {"project": "main", "name": "target-container", "config": {}},
             {"project": "user-1000", "name": "default"},
         ],
         "certificates": ["pinka-metrics"],
@@ -1039,9 +1040,9 @@ def test_incus_new_objects_are_those_missing_from_an_adopted_incus() -> None:
         "acl:pinka-run-default",
         "certificate:pinka-metrics",
         "network:pinka-build0",
-        "pool:pinka-targets",
-        "profile:bench/target-container",
-        "project:bench",
+        "pool:pool0",
+        "profile:main/target-container",
+        "project:main",
     ]
     # Every managed network there when pinka adopts the Incus is the host's
     # (incus-user's personal network included); the host's own interfaces,

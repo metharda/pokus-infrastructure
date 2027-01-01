@@ -3,7 +3,7 @@
 The guest helper (``guest.py sandbox``) fetches the golden images' pinned
 base image (``versions.lock.yml`` ``incus_base_images``, for the VM's
 architecture) with the images role's own helper, has the run-network helper
-create two run networks, launches a target on each in ``bench`` with the
+create two run networks, launches a target on each in ``main`` with the
 target profile, and runs the in-target probe in each as root. This module
 names the image and compares the report with what a target may reach: Incus's DNS on its
 own bridge and its own listener (which shows that it listens), nothing

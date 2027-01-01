@@ -10,11 +10,15 @@ from __future__ import annotations
 import configparser
 import ipaddress
 import json
+import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from pinka_lab import smoke
+from pinka_test_distros import guest
 
 from ansible_testlib import (
     INFRA,
@@ -28,6 +32,7 @@ from ansible_testlib import (
     role_vars,
     template_value,
 )
+from pinka_preflight.detect import conflicts as preflight_conflicts
 from pinka_preflight.detect.conflicts import MANAGED_MARKER
 
 INCUS_DIR = INFRA / "incus"
@@ -150,7 +155,7 @@ def test_server_and_pool(desired: dict[str, Any]) -> None:
     assert desired["incus_server_config"] == {"core.https_address": "127.0.0.1:8443"}
     assert desired["incus_default_project_config"] == {"images.auto_update_interval": "0"}
     assert desired["incus_pool"] == {
-        "name": "pinka-targets",
+        "name": "pool0",
         "description": "pinka instances",
         "driver": "lvm",
         # incus_pool_size and incus_pool_volume_size: auto, computed by preflight.
@@ -311,20 +316,235 @@ def test_pinkas_own_incus_records_its_networks_and_projects(desired: dict[str, A
     assert {o for o in objects if o.startswith("network:incusbr-")} == {
         f"network:{r['network']}" for r in desired["incus_researchers"]
     }
-    assert {"project:bench", "project:build"} <= set(objects)
+    assert {"project:main", "project:build"} <= set(objects)
     assert {o for o in objects if o.startswith("project:user-")} == {
         f"project:user-{r['uid']}" for r in desired["incus_researchers"]
     }
     assert all(o.split(":", 1)[0] in ("network", "project") for o in objects)
 
 
-@pytest.mark.parametrize(("recorded", "adopting"), [([], True), (["pool:pinka-targets"], False)])
+OWNERS = ROLES / "incus" / "tasks" / "owners.yml"
+SHARED = ["pool:pool0", "project:main", "project:build"]
+
+
+@pytest.mark.parametrize(
+    ("pools", "projects", "recorded", "taken", "new"),
+    [
+        ([], ["default"], [], [], SHARED),
+        (["default"], ["default", "user-1001"], ["project:user-1001"], [], SHARED),
+        (["default", "pool0"], ["default"], [], ["pool:pool0"], SHARED[1:]),
+        (["pool0"], ["default"], ["pool:pool01"], ["pool:pool0"], SHARED[1:]),
+        ([], ["default", "main"], [], ["project:main"], ["pool:pool0", "project:build"]),
+        (["pool0"], ["build", "main"], ["project:main2"], SHARED, []),
+        (["pool0"], ["main", "build"], ["pool:pool0", "project:build"], ["project:main"], []),
+        # A pool named like a project, and a project named like the pool, are neither.
+        (["main"], ["default", "pool0"], [], [], SHARED),
+        (["pool0"], ["main", "build"], SHARED, [], []),
+        # Recorded, or named in the note of an uninstall, and made by somebody since.
+        (["pool0!"], ["main", "build!"], SHARED, ["pool:pool0", "project:build"], []),
+    ],
+)
+def test_only_a_recorded_pool_or_project_is_pinkas(  # noqa: PLR0917 - the parameters, and the role's
+    pools: list[str],
+    projects: list[str],
+    recorded: list[str],
+    taken: list[str],
+    new: list[str],
+    desired: dict[str, Any],
+) -> None:
+    marks = {
+        p["name"]: p["description"] for p in [desired["incus_pool"], *desired["incus_projects"]]
+    }
+
+    def listing(names: list[str]) -> dict[str, str]:
+        """Each name with pinka's description; with another one when it ends in "!"."""
+        entries = [
+            {"name": n.rstrip("!"), "description": "mine" if n[-1] == "!" else marks.get(n, "")}
+            for n in names
+        ]
+        return {"stdout": json.dumps(entries)}
+
+    variables = {
+        "incus_pool_name": "pool0",
+        "incus_pool": desired["incus_pool"],
+        "incus_projects": desired["incus_projects"],
+        "pinka_recorded_incus": recorded,
+        "incus_owner_listings": {"results": [listing(pools), listing(projects)]},
+    }
+    tasks = {t["name"]: t for t in load_yaml(OWNERS)}
+    note = tasks["Note whose name is free, pinka's or taken"]
+    for name, text in note["vars"].items():
+        variables[name] = text
+    variables["incus_names"] = template_value(variables["incus_names"], variables)
+    variables["incus_names_there"] = template_value(variables["incus_names_there"], variables)
+    variables["incus_names_own"] = template_value(variables["incus_names_own"], variables)
+    for name, text in note["ansible.builtin.set_fact"].items():
+        variables[name] = template_value(text, variables)
+    assert sorted(variables["incus_names_taken"]) == sorted(taken)
+    assert sorted(variables["incus_names_new"]) == sorted(new)
+    there = [p.rstrip("!") for p in pools]
+    assert variables["incus_existing_pools"] == there
+    others = [p for p in there if p != "pool0" or "pool:pool0" in taken]
+    assert sorted(variables["incus_pools_of_others"]) == sorted(others)
+
+    def runs(name: str) -> bool:
+        return all(evaluate(c, variables) for c in conditions(tasks[name]))
+
+    stop = tasks["Stop when one of these names is taken"]
+    assert runs(stop["name"]) is bool(taken)
+    assert stop["vars"]["bootstrap_signal_code"] == 77
+    message = template_value(
+        stop["vars"]["bootstrap_signal_message"],
+        {
+            **variables,
+            "install_record_path": "/record",
+            "bootstrap_signal_descriptions": template_value(
+                stop["vars"]["bootstrap_signal_descriptions"], variables
+            ),
+        },
+    )
+    for entry in taken:
+        kind, _, name = entry.partition(":")
+        assert {"pool": f"the storage pool {name}", "project": f"the project {name}"}[
+            kind
+        ] in message
+        assert f"'{marks[name]}'" in message
+    for way in ("free the name", "put /record back", "uninstall first"):
+        assert way in message
+    assert runs("Record the storage pool and the projects before they are created") is bool(new)
+
+
+def test_every_variable_of_the_role_is_set_somewhere() -> None:
+    texts = {p.name: p.read_text(encoding="utf-8") for p in (ROLES / "incus" / "tasks").glob("*")}
+    everything = "\n".join(texts.values())
+    known = set(role_vars("incus")) | set(load_yaml(INFRA / "ansible/group_vars/all/main.yml"))
+    for path in [*(ROLES / "incus" / "vars").glob("*.yml"), *(ROLES / "incus" / "meta").glob("*")]:
+        known |= set(re.findall(r"^ *(incus_\w+):", path.read_text(encoding="utf-8"), re.M))
+    known |= set(re.findall(r"^ *(?:- )?(incus_\w+):", everything, re.M))  # set_fact and vars
+    known |= set(re.findall(r"(?:register|loop_var): (incus_\w+)", everything))
+    strings = re.sub(r"^ *#.*$", "", everything, flags=re.M)
+    used = set(re.findall(r"(?<![\w./'-])(incus_\w+)", strings))
+    assert sorted(used - known) == []
+    # initialize.yml stops before the device is formatted by this one.
+    assert "incus_existing_pools" in used & known
+
+
+def test_the_names_the_role_checks_are_those_it_creates(desired: dict[str, Any]) -> None:
+    shared = [p["name"] for p in desired["incus_projects"] if not p["name"].startswith("user-")]
+    created = [f"pool:{desired['incus_pool']['name']}"] + [f"project:{p}" for p in shared]
+    tasks = {t["name"]: t for t in load_yaml(OWNERS)}
+    names = tasks["Note whose name is free, pinka's or taken"]["vars"]["incus_names"]
+    assert template_value(names, {"incus_pool_name": desired["incus_pool"]["name"]}) == created
+    # Preflight refuses the same projects, before the play.
+    assert list(preflight_conflicts.SHARED_PROJECTS) == shared
+
+
+def test_the_names_are_checked_and_recorded_before_anything_in_incus_changes() -> None:
+    names = [t["name"] for t in load_yaml(ROLES / "incus" / "tasks" / "main.yml")]
+    check = names.index("Check whose the storage pool and the projects are, and record new ones")
+    for later in (
+        "Record what pinka creates in an Incus that is not its own",
+        "Record the settings pinka changes in its own Incus",
+        "Initialize a new installation",
+        "Converge the Incus objects",
+    ):
+        assert check < names.index(later)
+    inside = [t["name"] for t in load_yaml(OWNERS)]
+    assert inside[-3:] == [
+        "Stop when another configuration owns Incus",
+        "Stop when one of these names is taken",
+        "Record the storage pool and the projects before they are created",
+    ]
+
+
+def test_a_legacy_records_pool_and_projects_are_exposed() -> None:
+    tasks = {t["name"]: t for t in load_yaml(ROLES / "install_record" / "tasks" / "main.yml")}
+    text = tasks["Expose what existed before pinka"]["ansible.builtin.set_fact"][
+        "pinka_recorded_incus"
+    ]
+    added = {"incus_objects": ["network:x", "pool:pool0", "profile:main/a", "project:main"]}
+    init = {"install_record_init": {"record": {"legacy": True, "added": added}}}
+    assert template_value(text, init) == ["pool:pool0", "project:main"]
+    assert template_value(text, {"install_record_init": {"record": {"added": {}}}}) == []
+
+
+# What no name a target can read may hold, besides the names the golden images'
+# leakage lint refuses (the project's own among them).
+TELLING = ("(?i)bench", "(?i)smoke", "(?i)test", "(?i)lab")
+
+
+def telling(names: Sequence[str]) -> list[tuple[str, str]]:
+    words = load_yaml(ROLES / "images" / "defaults" / "main.yml")["images_leakage_patterns"]
+    return [(n, w) for n in names for w in (*words, *TELLING) if re.search(w, n)]
+
+
+def test_no_name_a_target_can_read_tells_of_the_lab(desired: dict[str, Any]) -> None:
+    # A target reads the host's device mapper names and loop files: the pool's
+    # name, its volume group's and its file's, and each running instance's with
+    # its project's.
+    names = [desired["incus_pool"]["name"], str(desired["incus_pool"]["config"])]
+    names += [p["name"] for p in desired["incus_projects"]]
+    for path in sorted((ROLES / "incus" / "vars").glob("*.yml")):
+        data = load_yaml(path)
+        names += [
+            template_value(data[key], {"incus_pool_name": desired["incus_pool"]["name"]})
+            for key in ("incus_pool_file", "incus_pool_thinpool")
+        ]
+    # Every instance infra itself starts in the project main, and its builds.
+    names += [smoke.instance_name(smoke.short_id()) for _ in range(50)]
+    names += [*guest.SANDBOX_TARGETS, guest.OFFLINE_INSTANCE]
+    build = load_yaml(ROLES / "images" / "tasks" / "build.yml")[0]["ansible.builtin.set_fact"]
+    names += [
+        template_value(build["images_instance"], {"images_name": p.parent.name})
+        for p in sorted((INFRA / "images").glob("*/image.yaml"))
+    ]
+    assert telling(names) == []
+    # The check itself: the names these had before, and each word.
+    for name in ("pinka-targets", "bench", "smoke-0123", "a-test", "mylab"):
+        assert telling([name]), name
+
+
+def test_no_other_code_starts_an_instance() -> None:
+    # A new one needs its name in the test above. incus.py starts the disposable
+    # VMs of make test-distros, outside the lab (harness.py and targets.py name it).
+    verbs = "launch|init|create|copy|start"
+    launch = re.compile(
+        rf"""["']launch["'],\s|, launch,|incus_cli \}}\}}["'],\s*["']?({verbs})\b"""
+        rf"""|\bincus["',\s]+(--\S+["',\s]+)*(launch|init|copy|start)\b"""
+        rf"""|_?incus\(\s*system,\s*["']({verbs})["']"""
+    )
+    found = {
+        str(p.relative_to(INFRA))
+        for top in ("ansible/roles", "tools")
+        for p in sorted((INFRA / top).rglob("*"))
+        if p.suffix in {".py", ".yml", ".j2"}
+        and "tests" not in p.relative_to(INFRA).parts
+        and launch.search(p.read_text(encoding="utf-8"))
+    }
+    outer = {f"tools/test-distros/pinka_test_distros/{n}.py" for n in ("harness", "targets")}
+    assert found - outer == {
+        "ansible/roles/images/tasks/build.yml",
+        "tools/pinka-lab/pinka_lab/smoke.py",
+        "tools/test-distros/pinka_test_distros/guest.py",
+        "tools/test-distros/pinka_test_distros/incus.py",
+    }
+
+
+@pytest.mark.parametrize(
+    ("recorded", "adopting"),
+    [
+        ([], True),
+        (["pool:pool0", "project:build", "project:main"], True),
+        (["pool:pool0", "project:user-1001"], False),
+        (["network:pinka-build0", "pool:pool0"], False),
+    ],
+)
 def test_an_adopted_incus_notes_its_networks_once_when_adopted(
     recorded: list[str], adopting: bool
 ) -> None:
-    # Only the run that adopts the Incus (no object of pinka's recorded yet)
-    # notes its managed networks; a later run would take networks created
-    # since for pre-existing ones.
+    # Only the run that adopts the Incus (nothing of pinka's recorded yet but
+    # what is recorded first) notes its managed networks; a later run would take
+    # networks created since for pre-existing ones.
     tasks = {t["name"]: t for t in load_yaml(ROLES / "incus" / "tasks" / "record.yml")}
     entry = tasks["Record what pinka creates and changes in this Incus"]
     listing = [
@@ -334,12 +554,12 @@ def test_an_adopted_incus_notes_its_networks_once_when_adopted(
     variables = {
         "pinka_record_added": {"incus_objects": recorded},
         "incus_found": {"networks": json.dumps(listing), "server": "{}"},
-        "incus_desired": {"pool": "pinka-targets", "networks": ["pinka-build0"]},
+        "incus_desired": {"pool": "pool0", "networks": ["pinka-build0"]},
         "incus_server_config": {},
     }
     variables["incus_adopting"] = template_value(entry["vars"]["incus_adopting"], variables)
     added = template_value(entry["pinka_install_record"]["added"], variables)
-    assert added["incus_objects"] == ["network:pinka-build0", "pool:pinka-targets"]
+    assert added["incus_objects"] == ["network:pinka-build0", "pool:pool0"]
     if adopting:
         assert added["incus_preexisting_networks"] == ["lxdbr0"]  # managed only
     else:
@@ -391,23 +611,23 @@ def test_volume_size_is_kept_on_an_existing_pool_and_the_loop_file_preallocated(
 
 def test_projects(desired: dict[str, Any]) -> None:
     projects = desired["incus_projects"]
-    assert [p["name"] for p in projects] == ["bench", "build", "user-1001", "user-1002"]
+    assert [p["name"] for p in projects] == ["main", "build", "user-1001", "user-1002"]
     for project in projects:
         assert all_strings(project["config"]), project["name"]
         assert project["config"]["restricted"] == "true"
-    bench = by_name(projects, "bench")["config"]
-    assert bench["features.networks"] == "false"  # run networks are bridges (default project)
-    assert bench["features.images"] == "false"
-    assert bench["restricted.devices.proxy"] == "allow"
-    assert bench["limits.virtual-machines"] == "4"
+    main = by_name(projects, "main")["config"]
+    assert main["features.networks"] == "false"  # run networks are bridges (default project)
+    assert main["features.images"] == "false"
+    assert main["restricted.devices.proxy"] == "allow"
+    assert main["limits.virtual-machines"] == "4"
     # Two concurrent targets (the default), each a VM (vm_targets) of 2 GiB
     # with a probe client of 512 MiB.
-    assert bench["limits.memory"] == f"{2 * (2048 + 512)}MiB"
+    assert main["limits.memory"] == f"{2 * (2048 + 512)}MiB"
     # Their root disks with each VM target's 500 MiB state volume.
-    assert bench["limits.disk"] == f"{2 * (16384 + 500 + 4096) * 2**20}B"  # exact bytes
+    assert main["limits.disk"] == f"{2 * (16384 + 500 + 4096) * 2**20}B"  # exact bytes
     # Their process limits: a target container's 4096 and a probe client's 1024.
-    assert bench["limits.processes"] == str(2 * (4096 + 1024))
-    assert bench["restricted.snapshots"] == "block"
+    assert main["limits.processes"] == str(2 * (4096 + 1024))
+    assert main["restricted.snapshots"] == "block"
     build = by_name(projects, "build")["config"]
     assert "limits.processes" not in build
     assert build["restricted.networks.access"] == "pinka-build0"
@@ -460,7 +680,7 @@ def test_the_platforms_disk_budget_is_the_rendered_configuration(
     budget = {k: int(v) for k, v in facts["incus_disk_budget"].items()}
     assert set(budget) == set(render.INCUS_DISK)
     assert budget == {
-        "bench_limits_disk": size(projects["bench"]["limits.disk"]),
+        "bench_limits_disk": size(projects["main"]["limits.disk"]),
         "build_limits_disk": size(projects["build"]["limits.disk"]),
         "pool_volume_size": size(facts["incus_pool"]["config"]["volume.size"]),
     }
@@ -476,22 +696,22 @@ def test_profiles(desired: dict[str, Any]) -> None:
     profiles = desired["incus_profiles"]
     keys = [(p["project"], p["name"]) for p in profiles]
     assert keys == [
-        ("bench", "target-container"),
-        ("bench", "probe-client"),
+        ("main", "target-container"),
+        ("main", "probe-client"),
         ("build", "build"),
         ("build", "build-offline"),
-        ("bench", "target-vm"),
+        ("main", "target-vm"),
         ("user-1001", "default"),
         ("user-1002", "default"),
     ]
     for profile in profiles:
         assert all_strings(profile["config"])
-        assert profile["devices"]["root"]["pool"] == "pinka-targets"
-        if profile["project"] == "bench":
+        assert profile["devices"]["root"]["pool"] == "pool0"
+        if profile["project"] == "main":
             assert profile["config"]["security.guestapi"] == "false"  # contracts.md#incus
             assert "eth0" not in profile["devices"]  # the platform adds the run network NIC
     assert by_name(profiles, "build")["devices"]["eth0"]["network"] == "pinka-build0"
-    # Every profile in bench has a process limit (Incus refuses a container
+    # Every profile in main has a process limit (Incus refuses a container
     # there without one, and 6.8 a VM too); the VM's is a container's.
     processes = {p["name"]: p["config"].get("limits.processes") for p in profiles}
     assert processes["target-container"] == "4096"
@@ -529,7 +749,7 @@ def test_build_offline_is_build_without_a_network_device(desired: dict[str, Any]
 
 def test_infras_profiles_are_reserved_incus_names(desired: dict[str, Any]) -> None:
     reserved = load_yaml(INFRA / "contract" / "reserved-names.yml")["namespaces"]["incus"]
-    ours = {p["name"] for p in desired["incus_profiles"] if p["project"] in ("bench", "build")}
+    ours = {p["name"] for p in desired["incus_profiles"] if p["project"] in ("main", "build")}
     assert ours == {"target-container", "target-vm", "probe-client", "build", "build-offline"}
     assert ours <= set(reserved["names"])
     # Incus's own profile name in every project is not infra's.
@@ -555,8 +775,8 @@ def test_bench_processes_are_the_profiles_over_the_concurrent_targets(
         ROLES / "incus" / "tasks" / "desired.yml",
         incus_vars(vm_targets=vm_targets, researchers=[], **variables),
     )
-    bench = by_name(facts["incus_projects"], "bench")["config"]
-    assert bench["limits.processes"] == str(processes)
+    main = by_name(facts["incus_projects"], "main")["config"]
+    assert main["limits.processes"] == str(processes)
     profiles = {p["name"]: p["config"] for p in facts["incus_profiles"]}
     container = profiles["target-container"]["limits.processes"]
     assert container == str((variables.get("incus_target_container") or {}).get("processes", 4096))
@@ -608,7 +828,7 @@ def test_a_process_limit_that_is_not_a_whole_number_from_1_to_its_bound_is_refus
 def test_an_infinite_process_limit_stops_the_run() -> None:
     # YAML's .inf has no whole number: the check fails with a templating error
     # instead of its message, and the run stops all the same (for a profile's
-    # processes the bench sum's int filter already stops it before the check).
+    # processes main's int filter already stops it before the check).
     from ansible.errors import AnsibleTemplateError  # noqa: PLC0415 - heavy import
 
     tasks = yaml.safe_load((ROLES / "incus" / "tasks" / "budget.yml").read_text())
@@ -668,12 +888,12 @@ def test_no_vms_without_vm_targets() -> None:
 def test_bench_memory_follows_the_concurrent_targets(
     targets: int, vm_targets: bool, memory: str
 ) -> None:
-    """The bench project holds the chosen targets, not a share of the host."""
+    """The project main holds the chosen targets, not a share of the host."""
     facts = run_set_facts(
         ROLES / "incus" / "tasks" / "desired.yml",
         incus_vars(vm_targets=vm_targets, researchers=[], incus_concurrent_targets=targets),
     )
-    assert by_name(facts["incus_projects"], "bench")["config"]["limits.memory"] == memory
+    assert by_name(facts["incus_projects"], "main")["config"]["limits.memory"] == memory
 
 
 def test_preseed_lists_everything(desired: dict[str, Any]) -> None:
@@ -904,8 +1124,8 @@ def test_the_limits_are_the_parts_preflight_counts(vm_targets: bool, case: str) 
         return int(number) * BUDGET_UNITS.get(text[len(number) :], 1)
 
     # exact, to the byte: the rendered limits are what preflight's sum counts
-    for name in ("bench", "build"):
-        assert size(projects[name]["limits.disk"]) == round(sizes[name] * 2**30), name
+    for name, part in (("main", "bench"), ("build", "build")):
+        assert size(projects[name]["limits.disk"]) == round(sizes[part] * 2**30), name
     assert size(projects["user-1001"]["limits.disk"]) == round(sizes["personal"] * 2**30)
     if case == "another key":
         # the other keys are taken, the sizes are the defaults'
@@ -1025,11 +1245,11 @@ def current_projects(*names: str, processes: tuple[str, ...] = ()) -> str:
 @pytest.mark.parametrize(
     ("now", "first"),
     [
-        # a lab installed before bench had limits.processes: its profiles first
-        (current_projects("default", "bench", "build", "user-1001"), ["bench"]),
-        # bench has it already: the usual order (a raised limit reaches the project first)
-        (current_projects("default", "bench", "build", "user-1001", processes=("bench",)), []),
-        # bench does not exist yet: nothing to converge first
+        # a lab installed before main had limits.processes: its profiles first
+        (current_projects("default", "main", "build", "user-1001"), ["main"]),
+        # main has it already: the usual order (a raised limit reaches the project first)
+        (current_projects("default", "main", "build", "user-1001", processes=("main",)), []),
+        # main does not exist yet: nothing to converge first
         (current_projects("default"), []),
     ],
 )
@@ -1183,10 +1403,10 @@ def test_every_argument_templates_before_the_merge(vm_targets: bool, case: str) 
         before[option] = template_value(variables[option], variables)
     facts = run_set_facts(ROLES / "incus" / "tasks" / "desired.yml", variables)
     projects = {p["name"]: p["config"] for p in facts["incus_projects"]}
-    for name in ("bench", "build"):
+    for name, prefix in (("main", "incus_bench"), ("build", "incus_build")):
         expected = {
-            **before[f"incus_{name}_limits_defaults"],
-            **(before[f"incus_{name}_limits"] or {}),
+            **before[f"{prefix}_limits_defaults"],
+            **(before[f"{prefix}_limits"] or {}),
         }
         rendered = {k: v for k, v in projects[name].items() if k in LIMIT_KEYS}
         assert rendered == {k: str(v) for k, v in expected.items()}, name
@@ -1200,12 +1420,12 @@ def test_every_argument_templates_before_the_merge(vm_targets: bool, case: str) 
         assert before["incus_profiles_merged"][profile] == merged, profile
     # the rendered profiles carry the merged sizes
     rendered_profiles = {
-        "target_container": by_name(facts["incus_profiles"], "target-container", "bench"),
-        "probe_client": by_name(facts["incus_profiles"], "probe-client", "bench"),
+        "target_container": by_name(facts["incus_profiles"], "target-container", "main"),
+        "probe_client": by_name(facts["incus_profiles"], "probe-client", "main"),
         "build_instance": by_name(facts["incus_profiles"], "build", "build"),
     }
     if vm_targets:
-        rendered_profiles["target_vm"] = by_name(facts["incus_profiles"], "target-vm", "bench")
+        rendered_profiles["target_vm"] = by_name(facts["incus_profiles"], "target-vm", "main")
     for profile, rendered_profile in rendered_profiles.items():
         sizes = facts[f"incus_{profile}"]
         assert rendered_profile["config"]["limits.memory"] == sizes["memory"], profile
@@ -1218,5 +1438,5 @@ def test_every_argument_templates_before_the_merge(vm_targets: bool, case: str) 
     if case == "another key":
         # a target's memory plus the probe client's, for each concurrent target
         target = 4096 if vm_targets else 1024
-        assert projects["bench"]["limits.memory"] == f"{2 * (target + 512)}MiB"
-        assert projects["bench"]["limits.processes"] == str(2 * (4096 + 2048))
+        assert projects["main"]["limits.memory"] == f"{2 * (target + 512)}MiB"
+        assert projects["main"]["limits.processes"] == str(2 * (4096 + 2048))

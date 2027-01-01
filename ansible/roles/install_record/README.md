@@ -74,6 +74,7 @@ stays locked.
 | --- | --- |
 | `pinka_preexisting` | the record's `preexisting` part; for a legacy record empty, or only its `access` when nothing of pinka's was on the host yet |
 | `pinka_closed_access` | the record's `added.closed_access` |
+| `pinka_recorded_incus` | the Incus pool and projects pinka recorded before it created them (`pool:<name>`, `project:<name>`), also from a legacy record |
 
 Before anything changes, the role checks every entry of
 `firewall_close_listeners` against the recorded listeners (the filter

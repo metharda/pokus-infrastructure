@@ -2,7 +2,7 @@
 #
 # Incus for benchmark targets and personal sandboxes:
 # the LTS line from the component source matrix, one storage pool, the build
-# bridge, the run network ACL, the projects build, bench and one per
+# bridge, the run network ACL, the projects `build`, `main` and one per
 # researcher, the target profiles, restricted client certificates for the
 # active platform's services, the run-network helper, the HTTPS API on
 # 127.0.0.1, and a journal feed of Incus events. A new installation is initialized once from incus/preseed.yaml.j2;
@@ -17,6 +17,9 @@
 
 - name: Work out the desired configuration
   ansible.builtin.include_tasks: desired.yml
+
+- name: Check whose the storage pool and the projects are, and record new ones
+  ansible.builtin.include_tasks: owners.yml
 
 # Uninstall removes from an Incus that is not pinka's only what the record
 # names, whether it was there at the first install or adopted later; a legacy

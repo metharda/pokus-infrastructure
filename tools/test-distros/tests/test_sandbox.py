@@ -327,7 +327,7 @@ def test_two_targets_on_two_run_networks_and_nothing_left() -> None:
             IMAGE,
             name,
             "--project",
-            "bench",
+            "main",
             "--profile",
             "target-container",
             "--network",
@@ -740,12 +740,12 @@ def test_the_guest_and_the_comparison_name_the_same_checks() -> None:
     assert names <= set(sandbox.CHECKS)
     assert guest.SANDBOX_TARGETS == ("ptd-sandbox-a", "ptd-sandbox-b")
     assert len(guest.SANDBOX_TARGETS) == sandbox.TARGETS
-    assert (guest.SANDBOX_PROJECT, guest.SANDBOX_PROFILE) == ("bench", "target-container")
+    assert (guest.SANDBOX_PROJECT, guest.SANDBOX_PROFILE) == ("main", "target-container")
     # The profile is infra's own, in the project the targets launch in.
     profile = (INFRA / "incus" / "profiles" / "target-container.yaml.j2").read_text(
         encoding="utf-8"
     )
-    assert "name: target-container\nproject: bench\n" in profile
+    assert "name: target-container\nproject: main\n" in profile
     assert guest.RUN_NETWORK_SOCKET == layout.RUN_NETWORK_SOCKET
     assert tuple(chain for chain, _ in guest.EGRESS_CHAINS) == sandbox.CHAINS
     assert set(sandbox.OUTSIDE) == {"lab host", "lan", "tailnet", "internet"}

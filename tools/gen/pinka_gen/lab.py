@@ -185,7 +185,7 @@ def checks_page() -> str:
             "\n## Smoke checks\n\n",
             "`pinka doctor --smoke` adds one check `smoke.<blueprint>` (severity `error`) per "
             "golden image blueprint of the lab description. It launches a throwaway target of "
-            "the newest image in the project `bench` on a fresh run network without NAT, with "
+            "the newest image in the project `main` on a fresh run network without NAT, with "
             "the run ACL and the telemetry proxy device, and asserts that systemd is running, "
             "the blueprint's services are active, a log line tagged with the throwaway run ID "
             "reaches Loki, the internet is unreachable, and the lab host does not answer on the "

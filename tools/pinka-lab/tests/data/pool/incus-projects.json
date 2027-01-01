@@ -6,7 +6,7 @@
   }
  },
  {
-  "name": "bench",
+  "name": "main",
   "config": {
    "limits.disk": "24GiB",
    "restricted": "true"
@@ -28,7 +28,7 @@
   "name": "extra",
   "config": {
    "limits.disk": "50GiB",
-   "limits.disk.pool.pinka-targets": "10GiB"
+   "limits.disk.pool.pool0": "10GiB"
   }
  }
 ]

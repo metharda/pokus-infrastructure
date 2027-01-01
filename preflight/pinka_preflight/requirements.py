@@ -1190,7 +1190,7 @@ def pool_parts(
     parts: list[dict[str, Any]] = [
         {
             "id": "bench",
-            "title": "the bench project's limits.disk",
+            "title": "the project main's limits.disk",
             "basis": "configured",
             "size_gib": bench_set if bench_set is not None else count * (target + probe + state),
             "detail": "incus_bench_limits limits.disk" if bench_set is not None else bench_detail,
@@ -1584,6 +1584,7 @@ def _pool(
     runner: Runner,
     unsupported: list[str],
     needs_action: list[dict[str, str]],
+    foreign: bool = False,
 ) -> dict[str, Any]:
     """The Incus pool: its required size, its size, and its loop file's items.
 
@@ -1597,7 +1598,8 @@ def _pool(
     file on a file system that cannot preallocate it is refused, one whose
     file system cannot be read and an existing one on btrfs without No_COW
     are operator actions. What an existing sparse loop file still needs on its
-    mount point, and the auto pool's item, are appended to ``entries``.
+    mount point, and the auto pool's item, are appended to ``entries``. What has
+    the pool's name without being pinka's (``foreign``) is not measured.
     """
     pool = plan["pool"]
     size_vol, parts, required = pool_parts(data, plan, features)
@@ -1629,17 +1631,19 @@ def _pool(
             f"pool: the loop file {path} would be on {fstype}, which cannot preallocate "
             "it: put the Incus pool on a dedicated device (incus_pool_source: device)"
         )
-    to_allocate = _pool_checks(
-        plan,
-        parts,
-        required,
-        path=path,
-        name=name,
-        fstype=fstype,
-        fs=fs,
-        runner=runner,
-        needs_action=needs_action,
-    )
+    to_allocate = 0.0
+    if not foreign:
+        to_allocate = _pool_checks(
+            plan,
+            parts,
+            required,
+            path=path,
+            name=name,
+            fstype=fstype,
+            fs=fs,
+            runner=runner,
+            needs_action=needs_action,
+        )
     if not loop:
         return {
             "source": "device",
@@ -1966,6 +1970,7 @@ def compute(
     vram_minimums: Mapping[str, float] | None = None,
     gpu_unmet: Mapping[str, str] | None = None,
     driver_pending: bool = False,
+    foreign_pool: bool = False,
 ) -> Requirements:
     """Compute the requirements of a plan on this host.
 
@@ -1987,6 +1992,9 @@ def compute(
             it turned off (the decision's ``disabled_features``).
         driver_pending: Bootstrap installs the NVIDIA driver in this run (the
             decision's ``driver_pending``).
+        foreign_pool: The pool's name is taken by something that is not
+            pinka's (a conflict of its own), so what is there is not measured
+            as pinka's pool.
 
     Returns:
         The requirements, with what does not fit.
@@ -2075,9 +2083,10 @@ def compute(
             runner=runner,
             unsupported=req.unsupported,
             needs_action=req.needs_action,
+            foreign=foreign_pool,
         )
     measured = _disks(entries, fs, runner, req, measured)
-    if str(plan["node_role"]) in LAB_ROLES:
+    if str(plan["node_role"]) in LAB_ROLES and not foreign_pool:
         _existing_loop_space(data, plan, req, fs, runner)
     srv = str(plan["srv_path"])
     srv_info = measured.get(f"{srv.rstrip('/')}/models") or disk_info(fs, runner, srv)

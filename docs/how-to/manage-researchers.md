@@ -83,6 +83,14 @@ never deleted: a researcher who leaves is locked and their files are kept.
     must be root's own, writable by root only and well formed, or bootstrap
     stops before it changes anything.
 
+4. Tell the researcher how to name their Incus instances
+   ([How to connect to the lab](connect.md#name-your-instances)). Every
+   target that is a container can read the name of each running instance, those
+   in the researchers' own projects included, and the project's name,
+   `user-<uid>`. A name that speaks of a scenario, a fault or a test could
+   tell a target what is being measured. pinka neither hides the names nor
+   checks them.
+
 ## Rotate a researcher's SSH key
 
 `sudo pinka user keys <name> --key-file <key-file>` replaces the key file

@@ -141,6 +141,8 @@ def test_containers_projects_and_incus_objects_are_pinkas() -> None:
     assert incus["acls"] == ["pinka-run-default"]  # the run-network helper's (test_run_network)
     assert set(incus["projects"]) <= set(reserved["incus"]["names"])
     assert incus["run_network_patterns"] == reserved["incus"]["patterns"]
+    helper = (ROLES / "incus" / "files" / "pinka_run_network.py").read_text(encoding="utf-8")
+    assert f'DESCRIPTION = "{incus["run_network_description"]}"' in helper
     assert NAMES["interfaces"] == ["pinka-otlp0"]
     assert set(NAMES["interfaces"]) <= set(reserved["incus"]["names"])
     patterns = GROUP["pinka_incus_bridge_patterns"] + GROUP["pinka_incus_personal_bridge_patterns"]
@@ -150,6 +152,17 @@ def test_containers_projects_and_incus_objects_are_pinkas() -> None:
         for p in ["pinka-build0", *GROUP["pinka_incus_personal_bridge_patterns"]]
     )
     assert incus["personal_network_patterns"] == GROUP["pinka_incus_personal_bridge_patterns"]
+
+
+def test_the_descriptions_uninstall_looks_for_are_those_the_role_writes() -> None:
+    written = {}
+    for name in NAMES["incus"]["projects"]:
+        text = (INFRA / "incus" / "projects" / f"{name}.yaml.j2").read_text(encoding="utf-8")
+        (written[f"project:{name}"],) = re.findall(r"^description: (.+)$", text, re.MULTILINE)
+    desired = (ROLES / "incus" / "tasks" / "desired.yml").read_text(encoding="utf-8")
+    (pool,) = NAMES["incus"]["pools"]
+    (written[f"pool:{pool}"],) = re.findall(r"^ +description: (pinka instances)$", desired, re.M)
+    assert NAMES["incus"]["descriptions"] == written
 
 
 def test_firewall_objects_are_the_firewall_roles() -> None:
@@ -727,7 +740,7 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
         {"item": {"key": "certificates"}, "stdout": "[]"},
     ]
     profiles = [
-        {"item": "bench", "rc": 1, "stdout": ""},
+        {"item": "main", "rc": 1, "stdout": ""},
         {"item": "user-1000", "stdout": json.dumps(["/1.0/profiles/default?project=user-1000"])},
     ]
     variables = with_task_vars(
@@ -735,11 +748,11 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
         {
             "incus_found_objects": {"results": found},
             "incus_found_profiles": {"results": profiles},
-            "incus_pool": {"name": "pinka-targets"},
+            "incus_pool": {"name": "pool0"},
             "incus_networks": [{"name": "pinka-build0"}, {"name": "incusbr-1000"}],
-            "incus_projects": [{"name": "bench"}, {"name": "user-1000"}],
+            "incus_projects": [{"name": "main"}, {"name": "user-1000"}],
             "incus_profiles": [
-                {"project": "bench", "name": "target-container"},
+                {"project": "main", "name": "target-container"},
                 {"project": "user-1000", "name": "default"},
             ],
             "incus_service_certificates": [],
@@ -752,9 +765,9 @@ def test_incus_records_what_it_creates_in_an_incus_it_did_not_install() -> None:
         "acl:pinka-run-default",
         "certificate:pinka-metrics",
         "network:pinka-build0",
-        "pool:pinka-targets",
-        "profile:bench/target-container",
-        "project:bench",
+        "pool:pool0",
+        "profile:main/target-container",
+        "project:main",
     ]
     assert added["changed"] == {"incus:config:core.https_address": "[::]:8443"}
     # The run that adopts the Incus also notes its managed networks;

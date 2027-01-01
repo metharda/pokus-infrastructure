@@ -29,7 +29,7 @@ Incus projects separate who may do what:
 
 | Project | Used by | Restrictions |
 | --- | --- | --- |
-| `bench` | official runs; the platform's service certificates | restricted; nesting, proxy devices and snapshots allowed; VMs only with the `vm_targets` feature; memory and CPU limits from the host's size |
+| `main` | official runs; the platform's service certificates | restricted; nesting and proxy devices allowed, snapshots blocked; VMs only with the `vm_targets` feature; memory and CPU limits from the host's size |
 | `build` | golden image builds; only the orchestrator's certificate | restricted to the NAT bridge `pinka-build0` |
 | `user-<uid>` | one per researcher, through `incus-user` | the restrictions `incus-user` sets, resource limits, no GPU |
 
@@ -65,11 +65,11 @@ describes.
 
 ## Resource limits
 
-Project limits cap the sum over all instances in `bench`, `build` and every
+Project limits cap the sum over all instances in `main`, `build` and every
 personal project, disk included (`limits.disk`); profiles give each instance
 default CPU, memory and root disk limits that blueprints may raise within the
-project's limits. Snapshots are blocked in `bench` and `build`: no limit
-counts them. All instances live in one LVM thin pool, `pinka-targets`: an
+project's limits. Snapshots are blocked in `main` and `build`: no limit
+counts them. All instances live in one LVM thin pool, `pool0`: an
 instance cannot write past its root disk, whatever it creates inside, and the
 sum of the limits Incus enforces never exceeds the thin pool. What Incus does
 not count (images, a backup import, and any other such path) doctor counts
@@ -83,6 +83,37 @@ restores the backup's snapshots, which no limit counts, and a VM's disk at
 the backup's own size. It may take the pool past what it holds and make
 doctor fail; delete the imported snapshots you do not need, or ask the
 operator first.
+
+## What a target can read of the host {#what-a-target-can-read}
+
+A container shares the host's kernel, and the kernel shows some of the
+host's names in every container, to root and to ordinary users alike:
+
+| Where | What it shows |
+| --- | --- |
+| `/sys/block/*/dm/name` | the storage pool's name, and the project and name of **every running instance** on the lab: other targets, image builds (`build-<blueprint>`) and the researchers' own; on a host whose own disks use LVM, its volume groups too |
+| `/sys/block/loop*/loop/backing_file` | the path of a loop pool's file, which has the pool's name |
+| `/proc/self/mountinfo`, `/sys/kernel/security/apparmor/.ns_name` | the target's own project and name |
+| `/sys/class/dmi/id/*`, `/proc/cmdline` | the machine's maker and model, and the kernel's command line with its root disk |
+| DNS (`<name>.incus`) | the instances on the target's own run network, nobody else's |
+
+The names of networks, profiles and images are in none of them, nor is the
+host's own name, unless a volume group of its disks is named after it, as
+Debian's installer does. A target that is a virtual machine has a kernel of its own;
+what it can read has not been measured.
+
+So the pool is called `pool0` and the projects `main` and `build`, names
+that say nothing of the lab; doctor's throwaway targets have random names;
+and a platform must choose instance names that say nothing about the
+scenario, the fault or the run order
+([Contract v2](../contracts.md#incus)). The lab does not try to hide these
+paths: root in the target could mount `/sys` again and read them, and the
+project `main` would have to allow low-level settings, which protect the
+host.
+
+Because anyone could have a pool or a project of these names, pinka takes
+only those its install record names for its own. Preflight refuses any other
+before the host changes, and bootstrap checks again before it changes Incus ([What already exists on the host](pre-existing-components.md)).
 
 ## CPU sets
 
@@ -107,7 +138,7 @@ when a core's threads are split between `cpuset_services` and
   containers on the machine keep their own settings.
 - The platform pins targets: it sets each instance's `limits.cpu` to CPUs
   inside `cpuset_targets`, which `endpoints.toml` passes to it. A plain CPU
-  count would let Incus place the instance on any CPU. The `bench` project's
+  count would let Incus place the instance on any CPU. The `main` project's
   `limits.cpu` is the number of CPUs in `cpuset_targets`.
 - Instances of the build project and of the researchers' personal projects
   are not pinned; they do not run during measurements.

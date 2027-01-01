@@ -1,6 +1,6 @@
 """The images stage: what a client restricted like a platform service may do.
 
-The projects ``build`` and ``bench`` use the default project's image store
+The projects ``build`` and ``main`` use the default project's image store
 (``features.images: "false"``). The images role and doctor's
 ``images.golden`` rely on what a client certificate restricted to them can
 do there: it can create images and aliases, but it can neither delete an

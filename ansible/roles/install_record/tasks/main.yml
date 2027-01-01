@@ -63,6 +63,11 @@
     # The pre-existing access already closed with the owner's consent
     # (tcp/8080, install_path).
     pinka_closed_access: "{{ install_record_init.record.added.closed_access | default([]) }}"
+    # The Incus pool and projects pinka recorded before it created them
+    # (pool:<name>, project:<name>), on a legacy record too: the names alone
+    # would not say whose they are.
+    pinka_recorded_incus: >-
+      {{ install_record_init.record.added.incus_objects | default([]) | select('match', '(pool|project):') | list }}
     # The lab roots an uninstall kept elsewhere: their accounts' IDs stay taken (users_groups).
     pinka_kept_lab_roots: "{{ install_record_init.record.kept_lab_roots | default([]) }}"
 

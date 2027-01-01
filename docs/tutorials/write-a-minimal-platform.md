@@ -363,7 +363,7 @@ agents, and no network at all.
     platform miniplat 0.1.0 (python-uv)
     requires: nothing
     services:
-      ctl: controller as miniplat-ctl (Incus bench/build; restricted data)
+      ctl: controller as miniplat-ctl (Incus main/build; restricted data)
       agent: untrusted-agent as miniplat-agent
     socket ctl/api: researchers, root
     socket ctl/session: untrusted-agent  [dedicated to the agent]

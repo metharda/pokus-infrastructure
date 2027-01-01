@@ -142,7 +142,7 @@ When an alias is missing but its export exists (for example on a restored
 host), the role checks the export's fingerprint and imports it instead of
 building a different image.
 
-Only an exported image is golden. The projects `build` and `bench` use the
+Only an exported image is golden. The projects `build` and `main` use the
 default project's image store, so every client that may create images in
 them, a platform controller's certificate restricted to those projects among
 them, can create an alias `<blueprint>/<version>` for a version infra has not

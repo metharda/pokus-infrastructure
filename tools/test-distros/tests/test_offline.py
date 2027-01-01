@@ -42,7 +42,7 @@ class Host:
     ) -> None:
         self.images = set(images)
         self.instances: set[str] = set()
-        self.devices = {"root": {"type": "disk", "path": "/", "pool": "pinka-targets"}}
+        self.devices = {"root": {"type": "disk", "path": "/", "pool": "pool0"}}
         if devices is not None:
             self.devices = devices
         self.interfaces = interfaces

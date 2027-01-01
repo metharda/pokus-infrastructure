@@ -1,38 +1,7 @@
 # Managed by pinka (ansible/roles/incus/tasks/initialize.yml). Local changes will be overwritten.
 #
-# A new installation is initialized once from the preseed. An Incus that
-# someone else configured is only touched with --adopt-incus (preflight
-# reports it as a blocking conflict otherwise).
-- name: Read the storage pools
-  ansible.builtin.command:
-    argv: ["{{ incus_cli }}", query, "/1.0/storage-pools?recursion=1"]
-  register: incus_pools_raw
-  changed_when: false
-  check_mode: false
-
-- name: Read whether pinka manages this Incus
-  ansible.builtin.stat:
-    path: /etc/pinka/managed-incus
-  register: incus_marker
-
-- name: Note the existing storage pools
-  ansible.builtin.set_fact:
-    incus_existing_pools: "{{ incus_pools_raw.stdout | from_json | map(attribute='name') | list }}"
-
-- name: Stop when another configuration owns Incus
-  ansible.builtin.include_role:
-    name: bootstrap_signal
-  vars:
-    bootstrap_signal_code: 77
-    bootstrap_signal_message: >-
-      Incus already has a configuration that pinka did not create (storage pools:
-      {{ incus_existing_pools | join(', ') }}). Re-run bootstrap with --adopt-incus to add the
-      pinka objects next to it, or remove that configuration first.
-  when:
-    - not incus_marker.stat.exists
-    - incus_existing_pools | length > 0
-    - not (pinka_bootstrap.adopt_incus | default(false))
-
+# A new installation is initialized once from the preseed. owners.yml has
+# stopped the role before this where the configuration is somebody else's.
 - name: Check the pool device before it is formatted
   ansible.builtin.include_tasks: pool_device.yml
   when:

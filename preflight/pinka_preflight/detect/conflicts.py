@@ -684,6 +684,15 @@ def _kept_lab_at(fs: FileSystem, lab_root: str, srv_path: str, *, last: bool) ->
 
 # The install record (pinka_install_record): its lab_root names the lab root's identity.
 INSTALL_RECORD = "/var/lib/pinka/install-record.json"
+# The Incus projects pinka creates on every lab (incus/projects/); the
+# researchers' personal ones are incus-user's too.
+SHARED_PROJECTS = ("main", "build")
+INCUS_DATA = "/var/lib/incus"
+# What the operator does when pinka itself created what the record does not name.
+_RECORD_LOST = (
+    f"If pinka created it and the install record was lost, put {INSTALL_RECORD} back, or uninstall "
+    "first (docs/how-to/uninstall.md)."
+)
 
 
 def unfinished_purge(fs: FileSystem) -> list[Conflict]:
@@ -908,3 +917,166 @@ def _kept_lab_remediation(kept: str, srv: str, link: str | None) -> str:
         "did not finish, run sudo ./bootstrap/bootstrap.sh --uninstall again first. See "
         "docs/how-to/uninstall.md."
     )
+
+
+def foreign_pool(fs: FileSystem, runner: Runner, pool_file: str) -> list[Conflict]:
+    """Something that has the name of pinka's Incus pool and is not pinka's.
+
+    The name says nothing of pinka, since a target can read it, so others may
+    use it too. Only the install record, or the note of an uninstall that kept
+    the pool because something uses it, makes it pinka's: the incus role
+    records the pool before it creates it. An Incus pool of any driver, LVM's
+    volume group and the loop file are looked for without asking Incus.
+
+    Args:
+        fs: Filesystem view.
+        runner: Command runner.
+        pool_file: The loop file of pinka's pool, named after the pool.
+
+    Returns:
+        A ``foreign_pool`` conflict (needs action), or nothing; nothing either
+        when the record or the note is there and this user may not read it.
+    """
+    name = posixpath.splitext(posixpath.basename(pool_file))[0]
+    directory = posixpath.join(
+        posixpath.dirname(posixpath.dirname(pool_file)), "storage-pools", name
+    )
+    found = []
+    if fs.exists(directory):
+        found.append(f"an Incus storage pool ({directory})")
+    if fs.exists(pool_file):
+        found.append(f"a loop file ({pool_file})")
+    if runner.run(["vgs", "--noheadings", "-o", "vg_name", name]).ok:
+        found.append(f"an LVM volume group ('vgs {name}')")
+    recorded = _recorded_incus(fs)
+    if not found or recorded is None or f"pool:{name}" in recorded:
+        return []
+    return [
+        Conflict(
+            "foreign_pool",
+            "needs_action",
+            f"{name}, the name of pinka's Incus pool, is taken on this host: "
+            f"{' and '.join(found)}, which the install record does not name as pinka's",
+            "pinka never uses or changes a pool it did not create. If it is yours, free the name: "
+            "Incus cannot rename a storage pool, so move its instances and volumes to another "
+            "pool and delete it; a volume group of your own can be renamed (vgrename) once "
+            f"nothing uses it under its old name. {_RECORD_LOST} Then re-run preflight.",
+        )
+    ]
+
+
+def _recorded_incus(fs: FileSystem) -> list[str] | None:
+    """The Incus objects that are pinka's: the install record's, and those an uninstall left.
+
+    Returns:
+        ``kind:name`` of each; None when the record or the note of what an
+        uninstall kept is there and this user may not read it.
+    """
+    if any(fs.exists(p) and fs.read_text(p) is None for p in (INSTALL_RECORD, KEPT_ACCOUNTS)):
+        return None
+    added = _json_object(fs, INSTALL_RECORD).get("added")
+    named = [
+        added.get("incus_objects") if isinstance(added, dict) else None,
+        _json_object(fs, KEPT_ACCOUNTS).get("incus_objects"),
+    ]
+    return [str(o) for objects in named if isinstance(objects, list) for o in objects]
+
+
+def foreign_projects(fs: FileSystem, runner: Runner) -> list[Conflict]:
+    """Incus projects that have the names of pinka's shared ones and are not pinka's.
+
+    As with the pool, a target can read the names, so they say nothing of
+    pinka, and only the install record or the note of an uninstall makes a
+    project pinka's (the incus role compares its description, too). Incus is asked
+    only when it holds data and the record does not name the projects. The data
+    of an Incus that is not installed any more cannot be asked: installing
+    Incus again would open it, so it stops preflight too, unless it is the data
+    of pinka's own Incus: the record says that pinka installed Incus, or the note
+    of an uninstall says that it left the data (``incus_data``, which the next
+    install's record takes over as ``kept_incus_data``).
+
+    Args:
+        fs: Filesystem view.
+        runner: Command runner.
+
+    Returns:
+        A ``foreign_project`` conflict (needs action) that names them, or
+        ``leftover_incus_data`` (needs action); a warning when Incus did not
+        answer; or nothing.
+    """
+    recorded = _recorded_incus(fs)
+    if recorded is None or not fs.exists(f"{INCUS_DATA}/database"):
+        return []
+    unnamed = [p for p in SHARED_PROJECTS if f"project:{p}" not in recorded]
+    if not unnamed:
+        return []
+    if not runner.which("incus"):
+        if _own_incus_data(fs):
+            return []
+        return [
+            Conflict(
+                "leftover_incus_data",
+                "needs_action",
+                f"{INCUS_DATA} holds the data of an Incus that is not installed any more, and "
+                "the install record does not name it as pinka's",
+                "Installing Incus would open that data again, with projects and pools pinka did "
+                "not create. If you need it, install that Incus again and re-run with "
+                f"--adopt-incus. If not, move {INCUS_DATA} away or delete it. If the install "
+                f"record was lost, put {INSTALL_RECORD} back. Then re-run preflight.",
+            )
+        ]
+    answer = runner.run(["incus", "query", "/1.0/projects"], timeout=60)
+    try:
+        listed = json.loads(answer.stdout) if answer.ok else None
+    except ValueError:
+        listed = None
+    if not isinstance(listed, list):
+        return [
+            Conflict(
+                "incus_projects_unread",
+                "warning",
+                f"Incus did not say whether it has a project {' or '.join(unnamed)}, the names of "
+                "pinka's own projects",
+                "Run preflight as root with Incus running. Bootstrap checks again before it "
+                "changes Incus, and stops when such a project is not pinka's.",
+            )
+        ]
+    return _foreign_projects(
+        [p for p in unnamed if p in {str(u).rsplit("/", 1)[-1] for u in listed}]
+    )
+
+
+def _own_incus_data(fs: FileSystem) -> bool:
+    """Whether the data of an Incus that is not installed is known as pinka's own Incus's.
+
+    A note this user may not read, or one from before ``incus_data`` existed, counts as
+    known: neither says that it is not.
+    """
+    record = _json_object(fs, INSTALL_RECORD)
+    added = record.get("added")
+    components = added.get("components") if isinstance(added, dict) else None
+    if isinstance(components, dict) and components.get("incus") is True:
+        return True
+    if record.get("kept_incus_data") is True:
+        return True
+    if not fs.exists(KEPT_ACCOUNTS):
+        return False
+    return _json_object(fs, KEPT_ACCOUNTS).get("incus_data", True) is True
+
+
+def _foreign_projects(taken: list[str]) -> list[Conflict]:
+    """The conflict that names the projects somebody else has, when there are any."""
+    if not taken:
+        return []
+    return [
+        Conflict(
+            "foreign_project",
+            "needs_action",
+            f"Incus has the project {' and the project '.join(taken)}, which the install record "
+            "does not name as pinka's; pinka's own have these names",
+            "pinka never uses or changes a project it did not create. If it is yours, free its "
+            "name: move its instances, volumes and images to another project and delete it, or "
+            f"rename it while it holds nothing (incus project rename). {_RECORD_LOST} Then re-run "
+            "preflight.",
+        )
+    ]

@@ -82,11 +82,11 @@ def test_the_refusals_are_incus_6_0_6s() -> None:
 
 def test_the_runs_cover_every_restricted_profile() -> None:
     assert imagestore.runs(CONTRACT) == [
-        (["bench"], "bench"),
-        (["bench", "build"], "bench"),
-        (["bench", "build"], "build"),
+        (["build", "main"], "build"),
+        (["build", "main"], "main"),
+        (["main"], "main"),
     ]
-    assert sorted(CONTRACT.profile("controller").data["incus_projects"]) == ["bench", "build"]
+    assert sorted(CONTRACT.profile("controller").data["incus_projects"]) == ["build", "main"]
 
 
 def test_the_address_and_certificate_are_the_incus_roles() -> None:
@@ -297,7 +297,7 @@ class FakeStore:
 
 
 def check(
-    tmp_path: Path, store: FakeStore, projects: Sequence[str] = ("bench", "build")
+    tmp_path: Path, store: FakeStore, projects: Sequence[str] = ("main", "build")
 ) -> dict[str, Any]:
     server = tmp_path / "server.crt"
     server.write_text("server")
@@ -327,7 +327,7 @@ def test_the_image_store_check(tmp_path: Path) -> None:
     put = next(a for a in client if "PUT" in a)
     assert put[-1] == "store:/1.0/images/aliases/pinka-test-store/1.0.0?project=build"
     trust = next(a for a in root if a[:3] == ["config", "trust", "add-certificate"])
-    assert trust[4:] == ["--restricted", "--projects", "bench,build", "--name", guest.STORE_NAME]
+    assert trust[4:] == ["--restricted", "--projects", "main,build", "--name", guest.STORE_NAME]
     # Everything created is removed: both images and the trusted certificate.
     assert store.images == {} and store.trust == {}
     assert ["config", "trust", "remove", hashlib.sha256(bytes(range(5))).hexdigest()] in root
@@ -347,7 +347,7 @@ def test_the_client_configuration(tmp_path: Path) -> None:
 
     server = tmp_path / "server.crt"
     server.write_text("server")
-    guest.image_store(["bench"], "bench", "127.0.0.1:8443", server, run=run, work=tmp_path / "work")
+    guest.image_store(["main"], "main", "127.0.0.1:8443", server, run=run, work=tmp_path / "work")
     assert yaml.safe_load(seen["config"]) == {
         "default-remote": "store",
         "remotes": {
@@ -355,7 +355,7 @@ def test_the_client_configuration(tmp_path: Path) -> None:
                 "addr": "https://127.0.0.1:8443",
                 "protocol": "incus",
                 "auth_type": "tls",
-                "project": "bench",
+                "project": "main",
             }
         },
     }
@@ -485,7 +485,7 @@ def test_the_command_line(
         [
             "image-store",
             "--projects",
-            "bench,build",
+            "main,build",
             "--project",
             "build",
             "--address",
@@ -495,7 +495,7 @@ def test_the_command_line(
         ]
     )
     assert code == 0
-    assert seen == [(["bench", "build"], "build", "a:1", Path("/x"))]
+    assert seen == [(["main", "build"], "build", "a:1", Path("/x"))]
     assert json.loads(capsys.readouterr().out) == {"ok": True, "steps": []}
 
 

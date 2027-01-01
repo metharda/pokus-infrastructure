@@ -4,12 +4,12 @@
 # platform adds the run network NIC and the telemetry proxy device and sets
 # per-blueprint limits and security.nesting.
 name: target-container
-project: bench
+project: main
 description: pinka benchmark target container
 config:
   limits.cpu: "{{ incus_target_container.cpu }}"
   limits.memory: "{{ incus_target_container.memory }}"
-  # The cgroup's pids.max (threads count): the bench project's limits.processes
+  # The cgroup's pids.max (threads count): the `main` project's limits.processes
   # is the sum over the concurrent targets and their probe clients.
   limits.processes: "{{ incus_target_container.processes }}"
   security.nesting: "false"

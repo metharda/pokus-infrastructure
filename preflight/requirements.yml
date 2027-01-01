@@ -179,7 +179,7 @@ disk:
 # The Incus pool holds the sum of everything that may be written to it
 # (ADR-0017), from one formula that gives both incus_pool_size: auto and the
 # check of an explicit size:
-#   the limits.disk of bench (the concurrent targets' and their probe clients'
+#   the limits.disk of `main` (the concurrent targets' and their probe clients'
 #   root disks, with each VM target's size.state), of build (two build
 #   instances' root disks with their size.state) and of every personal
 #   project (researchers x incus_user_limits limits.disk), counted in full

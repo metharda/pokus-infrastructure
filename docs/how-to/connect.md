@@ -48,6 +48,28 @@ it by SSH port forwarding.
     The output contains `pinka`; admins also see `pinka-admin`. Researchers
     are never in `docker` or `incus-admin`.
 
+## Name your instances {#name-your-instances}
+
+Give the instances in your own Incus project names that say nothing about a
+scenario, a fault or a test: `dev1` or `amber`, not `postgres-disk-full` or
+`agent-test-3`.
+
+While an instance runs, every target on the lab that is a container can read
+its name and the name of your project, `user-<uid>` with your account's number
+([Target isolation](../explanation/target-isolation.md)). The
+software under test in a target could learn from such a name that it is being
+tested, or what is about to fail, and the measurement would be worth nothing.
+To give an instance another name, stop it first:
+
+<!-- qa:skip reason="renames a researcher's own instance" -->
+```bash
+incus stop <instance>
+incus rename <instance> <new-name>
+incus start <new-name>
+```
+
+`<instance>` is its name now, `<new-name>` the one that says nothing.
+
 ## Forward a lab service to your computer
 
 Forward the port of the service with `-L`, then open it on your own computer:

@@ -159,7 +159,7 @@
     {
       "phase": "incus",
       "kind": "instance",
-      "name": "bench/t1",
+      "name": "main/t1",
       "action": "remove",
       "result": "removed",
       "reason": "an instance in pinka's project"
@@ -175,7 +175,7 @@
     {
       "phase": "incus",
       "kind": "profile",
-      "name": "bench/target-container",
+      "name": "main/target-container",
       "action": "remove",
       "result": "removed",
       "reason": "a profile of pinka's project"
@@ -183,7 +183,7 @@
     {
       "phase": "incus",
       "kind": "project",
-      "name": "bench",
+      "name": "main",
       "action": "remove",
       "result": "removed",
       "reason": "pinka's project"
@@ -239,7 +239,7 @@
     {
       "phase": "incus",
       "kind": "pool",
-      "name": "pinka-targets",
+      "name": "pool0",
       "action": "remove",
       "result": "removed",
       "reason": "pinka's storage pool, removed last"

@@ -678,6 +678,20 @@ class KeptAccountsTest(unittest.TestCase):
             self.record_path.unlink()
             self.run_state("unlock", accounts=["researcher1"])
 
+    def test_a_kept_incus_pool_is_recorded_as_pinkas_again(self) -> None:
+        for before in (None, {"schema_version": 1, "preexisting": {}, "added": mod.empty_added()}):
+            noted = {"incus_objects": ["pool:pool0", "project:main"], "incus_data": True}
+            self.kept.write_text(json.dumps({**KEPT, **noted}))
+            self.kept.chmod(0o600)
+            self.record_path.unlink(missing_ok=True)
+            if before is not None:
+                mod.write_record(str(self.record_path), before)
+            self.run_state("init")
+            self.assertEqual(
+                sorted(self.record()["added"]["incus_objects"]), ["pool:pool0", "project:main"]
+            )
+            self.assertIs(self.record()["kept_incus_data"], True)
+
     def test_an_existing_record_gets_what_was_kept(self) -> None:
         mod.write_record(
             str(self.record_path),
@@ -1025,6 +1039,29 @@ class LabRootTest(unittest.TestCase):
             self.run_state()
         self.assertIn("cannot be read", str(caught.exception))
         self.assertFalse(self.marker().exists())
+
+
+class KeptIncusTest(unittest.TestCase):
+    """init takes over what an uninstall noted of Incus."""
+
+    def test_the_kept_pool_is_recorded(self) -> None:
+        record: dict[str, Any] = {}
+        mod.keep_incus(record, {"incus_objects": ["pool:pool0"], "incus_data": False})
+        self.assertEqual(record["added"]["incus_objects"], ["pool:pool0"])
+        self.assertNotIn("kept_incus_data", record)
+
+    def test_without_one_nothing_is(self) -> None:
+        notes: list[dict[str, Any]] = [{}, {"incus_objects": []}, {"incus_objects": "pool:pool0"}]
+        for kept in notes:
+            record: dict[str, Any] = {}
+            mod.keep_incus(record, {**kept, "incus_data": False})
+            self.assertEqual(record.get("added", {}).get("incus_objects", []), [])
+            self.assertNotIn("kept_incus_data", record)
+
+    def test_a_note_that_says_nothing_of_incus_counts_as_pinkas_data(self) -> None:
+        record: dict[str, Any] = {}
+        mod.keep_incus(record, {"lab_root": "/srv/pinka", "accounts": []})
+        self.assertEqual(record, {"kept_incus_data": True})
 
 
 class KeptLabRootsTest(unittest.TestCase):

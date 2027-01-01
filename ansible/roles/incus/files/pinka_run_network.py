@@ -6,7 +6,7 @@ Installed as ``/usr/local/libexec/pinka/run-network`` and run as root by
 ``pinka-run-network@.service``, one instance per connection on
 ``/run/pinka/run-network.sock`` (``pinka-run-network.socket``, ``Accept=yes``,
 0600, owned by the active platform's controller account). Run networks live
-in Incus's ``default`` project, where a certificate restricted to ``bench``
+in Incus's ``default`` project, where a certificate restricted to ``main``
 can create a network but neither change nor delete it, so the controller
 creates and deletes them only through this helper.
 

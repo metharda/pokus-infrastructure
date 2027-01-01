@@ -1,0 +1,9 @@
+{
+  "needs_action": [
+    "leftover_incus_data"
+  ],
+  "needs_action_contains": [
+    "the data of an Incus that is not installed any more"
+  ],
+  "outcome": "needs_action"
+}
