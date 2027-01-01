@@ -57,7 +57,8 @@ Doctor fails when it is missing, is not a JSON object, lacks one of its parts
 writable by anyone else.
 
 - **Missing:** run bootstrap. On a host pinka provisioned before the record
-  existed it writes a *legacy* record, which decides nothing: pinka's marks
+  existed (its own files or units are already there) it writes a *legacy*
+  record, which decides nothing: pinka's marks
   (its names, the managed `daemon.json` label, the `tag:pinka-*` tags) then
   say what is pinka's.
 - **Damaged:** restore the file from the last backup of `/var/lib/pinka`.
@@ -144,7 +145,8 @@ host itself or without a key does not count. The run closes the path at its end;
 stays open until you leave it. If the path is meant to stay open, the
 warning stays.
 The check is skipped when the install ran on the console or over the
-tailnet, and where the install record is missing or legacy.
+tailnet, and where the install record is missing or legacy (one marked so
+[by mistake](troubleshoot.md#locked-out-after-a-stopped-first-run) counts).
 
 ## `network.firewall`: firewall rules are missing {#check-network-firewall}
 

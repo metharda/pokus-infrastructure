@@ -92,7 +92,7 @@ argument_specs:
         description: Bridges of a pre-existing LXD, on which the input policy admits DHCP and DNS for LXD's dnsmasq (derived from the host profile).
       firewall_access:
         type: dict
-        description: The access to the host before pinka's first install, from the install record (derived; empty for a legacy record).
+        description: The access to the host before pinka, from the install record (derived; empty when the record cannot say it).
       firewall_listener_rules:
         type: dict
         description: The pre-existing listeners kept and closed, and those held open for the install's access path (derived, pinka_listener_rules).

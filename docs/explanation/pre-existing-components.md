@@ -33,7 +33,8 @@ record never misses something pinka made, even when a run stops halfway.
 Preflight reads the record to give each component its origin in the host
 profile (`components.<name>.origin`): `pinka` when the record's `added` part
 names it, `pre-existing` otherwise. A machine pinka provisioned before the
-record existed gets a *legacy* record, which decides nothing; there, and on
+record existed, where its own files or units are already there, gets a
+*legacy* record, which decides nothing; there, and on
 a machine without a record, pinka's own marks decide: the `org.pinka.managed`
 label of a `daemon.json` pinka wrote, a node tag starting with `tag:pinka-`,
 the `/etc/pinka/managed-incus` marker.

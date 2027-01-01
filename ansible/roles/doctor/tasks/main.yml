@@ -224,6 +224,11 @@
         health_wait: "{{ doctor_health_wait | int }}"
       units: "{{ doctor_units }}"
       containers: "{{ doctor_containers }}"
+      # The record is marked legacy by mistake, so its access counts (the
+      # install_record role).
+      legacy_access_kept: >-
+        {{ (pinka_record_legacy | default(false) | bool)
+           and ((pinka_preexisting | default({})).access | default({})) | length > 0 }}
       listeners:
         processes: "{{ doctor_listener_processes }}"
         addresses: "{{ [pinka_vm_otlp.address] if observability_vm_listener else [] }}"

@@ -40,8 +40,9 @@ firewall_vm_otlp_ports: >-
   {{ [pinka_ports.otlp_grpc, pinka_ports.otlp_http]
      if (pinka_features.vm_targets | default(false)) and node_role in ['full', 'lab'] else [] }}
 # The access that existed before pinka's first install, from the install record.
-# A record without it (a legacy one) keeps
-# nothing: pinka's strict policy was already in place.
+# A record without it (one of a host pinka
+# provisioned before the record existed, or an old one) keeps nothing: pinka's
+# strict policy was already in place.
 firewall_access: "{{ (pinka_preexisting | default({})).access | default({}) }}"
 # Shared host: the pre-existing listeners kept reachable as found and those
 # closed with the owner's consent (firewall_close_listeners), and those held

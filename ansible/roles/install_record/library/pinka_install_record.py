@@ -11,12 +11,14 @@ component and uninstall removes only pinka's part.
   with their members, and the content of each file pinka manages that already
   existed with its mode and owner, and the access to the host that existed:
   preflight's ``access``) and an empty ``added`` part. On a host that pinka provisioned
-  before the record existed (``/etc/pinka/bootstrap-state.json`` names a run
-  that reached the play; a run that stopped before it changed nothing) the
-  record is marked ``legacy``: its ``preexisting`` part then includes
-  pinka's own items, so it decides nothing and uninstall removes by pinka's
-  names only. The ``preexisting`` part of an existing record is never
-  rewritten.
+  before the record existed (its own files or enabled units are already
+  there; how far an earlier run came does not matter) the record is marked
+  ``legacy``: its ``preexisting`` part then includes pinka's own items, so it
+  decides nothing and uninstall removes by pinka's names only. The
+  ``preexisting`` part of an existing record is never rewritten. ``init``
+  returns the access that existed before pinka as ``access``: empty for a
+  legacy record, unless its ``preexisting`` part holds nothing of pinka's (an
+  earlier version marked it so after a first run that had stopped early).
 
   An uninstall without ``--purge-data`` keeps the accounts and groups that
   own the lab's data, the accounts locked, and notes them in the
@@ -136,12 +138,6 @@ options:
     type: list
     elements: path
     default: []
-  bootstrap_state:
-    description: >-
-      init only; bootstrap's state file, which names a run that reached the play only on
-      hosts pinka provisioned before.
-    type: path
-    default: /etc/pinka/bootstrap-state.json
   originals:
     description: >-
       init only; managed files that bootstrap changed before the record existed, mapped to the
@@ -510,32 +506,50 @@ def file_mode(path: str) -> dict[str, str]:
     return {"mode": f"{stat.S_IMODE(info.st_mode):04o}", "owner": owner, "group": group}
 
 
-# Stages of a bootstrap run that ran the play, so changed the host.
-PROVISIONED_STAGES = ("ansible", "restore", "doctor")
+# What marks pinka's own on a host: its header, in a file named after it, and
+# the names of its units. Not the header alone: an uninstall without a usable
+# record leaves files of the distribution that pinka had written.
+OWN_NAME = "pinka"
+OWN_HEADER = "# Managed by pinka ("
 
 
-def provisioned_before(state_file: str) -> bool:
-    """Whether bootstrap's state file names a run that reached the play.
+def provisioned_before(preexisting: Mapping[str, Any]) -> bool:
+    """Whether pinka's own items are among what existed when the record was written.
 
-    A run that stopped before the play (pre-preflight, tooling, preflight)
-    changed nothing, so its state file does not make the record legacy. A
-    state file that cannot be read counts as provisioned: a legacy record
-    decides nothing, which is the safe side.
+    Decided by what is on the host, never by how far an earlier run came: a run
+    that stopped at the play's checks, before the record, provisioned nothing,
+    and the next run is still the first install. Once the base role is through,
+    journald's drop-in with pinka's header is there.
 
     Args:
-        state_file: ``/etc/pinka/bootstrap-state.json``.
+        preexisting: What :func:`gather` read, or a record's ``preexisting``.
 
     Returns:
-        True when the host was provisioned before the record existed.
+        True when pinka provisioned the host before the record existed, and
+        when the record lacks what this is decided by.
     """
-    if not Path(state_file).exists():
-        return False
-    try:
-        with Path(state_file).open(encoding="utf-8") as handle:
-            state = json.load(handle)
-        return str(state.get("stage", "")) in PROVISIONED_STAGES
-    except (OSError, ValueError, AttributeError):
+    files, units = preexisting.get("files"), preexisting.get("units_enabled")
+    if not isinstance(files, Mapping) or not isinstance(units, list):
         return True
+    return any(
+        OWN_NAME in posixpath.basename(str(path)) and OWN_HEADER in str(text)
+        for path, text in files.items()
+    ) or any(str(unit).startswith(f"{OWN_NAME}-") for unit in units)
+
+
+def known_access(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The access to the host before pinka, as far as the record can say it.
+
+    A legacy record says nothing: the access it lists is pinka's own. But an
+    earlier version marked a record legacy, too, when the first run had stopped
+    before the record: nothing of pinka's was there yet, so the access is the
+    host's own and stays kept. The rest of such a record decides nothing, as
+    with any legacy one: the roles noted less while it was marked.
+    """
+    preexisting = record.get("preexisting") or {}
+    if record.get("legacy") and provisioned_before(preexisting):
+        return {}
+    return dict(preexisting.get("access") or {})
 
 
 def read_file(path: str) -> str | None:
@@ -997,7 +1011,8 @@ def init(
     """Write the record at the first install, and take over what an uninstall kept with the data.
 
     Returns:
-        ``changed``, ``record``, ``exists`` and ``taken_over``.
+        ``changed``, ``record``, ``exists``, ``taken_over`` and ``access``
+        (:func:`known_access`).
 
     Raises:
         ValueError: If ``pkg_manager`` is missing or the kept-accounts file is not an object.
@@ -1008,15 +1023,20 @@ def init(
     taken, notes = take_over(kept)
     if record is not None:
         # An uninstall that did not finish kept the record: what it kept is added.
-        if kept is None:
-            return {"changed": False, "record": record, "exists": True, "taken_over": taken}
-        merge(record, {"accounts": taken["accounts"], "groups": taken["groups"]})
-        keep_notes(record, kept, notes)
-        keep_lab_roots(record, kept, params.get("pinka_root"))
-        if not check_mode:
-            write_record(path, record)
-            Path(kept_path).unlink()
-        return {"changed": True, "record": record, "exists": True, "taken_over": taken}
+        if kept is not None:
+            merge(record, {"accounts": taken["accounts"], "groups": taken["groups"]})
+            keep_notes(record, kept, notes)
+            keep_lab_roots(record, kept, params.get("pinka_root"))
+            if not check_mode:
+                write_record(path, record)
+                Path(kept_path).unlink()
+        return {
+            "changed": kept is not None,
+            "record": record,
+            "exists": True,
+            "taken_over": taken,
+            "access": known_access(record),
+        }
     if not params.get("pkg_manager"):
         raise ValueError("state=init needs pkg_manager")
     found = gather(
@@ -1037,7 +1057,7 @@ def init(
     record = build_record(
         components=params.get("components") or {},
         found=found,
-        legacy=provisioned_before(str(params["bootstrap_state"])),
+        legacy=provisioned_before(found),
         created_at=utc_now(),
         access=params.get("access") or {},
     )
@@ -1050,7 +1070,13 @@ def init(
         write_record(path, record)
         if kept is not None:
             Path(kept_path).unlink()
-    return {"changed": True, "record": record, "exists": not check_mode, "taken_over": taken}
+    return {
+        "changed": True,
+        "record": record,
+        "exists": not check_mode,
+        "taken_over": taken,
+        "access": known_access(record),
+    }
 
 
 def _ids(entries: object, key: str) -> list[int]:
@@ -1295,7 +1321,6 @@ def main() -> None:  # pragma: no cover - exercised on hosts
             "access": {"type": "dict", "default": {}},
             "pkg_manager": {"type": "str", "choices": sorted(PACKAGE_LIST)},
             "managed_files": {"type": "list", "elements": "path", "default": []},
-            "bootstrap_state": {"type": "path", "default": "/etc/pinka/bootstrap-state.json"},
             "originals": {"type": "dict", "default": {}},
             "kept_accounts": {"type": "path", "default": KEPT_ACCOUNTS},
             "accounts": {"type": "list", "elements": "str", "default": []},

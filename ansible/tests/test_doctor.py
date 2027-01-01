@@ -411,6 +411,17 @@ def test_incus_and_images() -> None:
     assert blueprints["docker-host"]["nesting"] is True
 
 
+def test_the_access_of_a_legacy_record_counts_only_when_the_roles_kept_it() -> None:
+    access = {"access": {"host": "shared", "listeners": []}}
+    for facts, kept in (
+        ({}, False),
+        ({"pinka_record_legacy": False, "pinka_preexisting": access}, False),
+        ({"pinka_record_legacy": True, "pinka_preexisting": {}}, False),
+        ({"pinka_record_legacy": True, "pinka_preexisting": access}, True),
+    ):
+        assert render(**facts)["legacy_access_kept"] is kept, facts
+
+
 def test_layout_is_absolute() -> None:
     layout = {e["path"]: e for e in render()["layout"]}
     assert layout["/srv/pinka"]["mode"] == "2775"

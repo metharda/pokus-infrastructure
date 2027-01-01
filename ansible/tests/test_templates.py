@@ -1262,6 +1262,53 @@ def test_sshd_drop_in_on_a_dedicated_host() -> None:
     assert "AllowGroups pinka" in sshd_drop_in(pinka_preexisting={"access": console})
 
 
+def test_sshd_keeps_the_hosts_access_when_the_record_was_marked_legacy_by_mistake() -> None:
+    """What install_record exposes from the module's result, up to sshd's settings."""
+    tasks = load_yaml(ROLES / "install_record" / "tasks" / "main.yml")
+    exposed = next(t for t in tasks if t["name"] == "Expose what existed before pinka")
+    expression = exposed["ansible.builtin.set_fact"]["pinka_preexisting"]
+    before = {"access": SHARED_ACCESS, "users": ["owner1"], "packages": {"curl": "8.5.0"}}
+    for legacy, access, preexisting, first in (
+        (False, SHARED_ACCESS, before, "Match Group pinka"),
+        # Nothing of pinka's was on the host: only the access counts.
+        (True, SHARED_ACCESS, {"access": SHARED_ACCESS}, "Match Group pinka"),
+        # Provisioned before the record existed.
+        (True, {}, {}, "PasswordAuthentication no"),
+    ):
+        init = {"record": {"legacy": legacy, "preexisting": before}, "access": access}
+        found = template_value(expression, {"install_record_init": init})
+        assert found == preexisting, (legacy, access)
+        assert sshd_drop_in(pinka_preexisting=found)[0] == first
+        # The firewall keeps the listeners, too; none after an earlier provisioning.
+        rules = access_rules(found.get("access", {}))
+        assert rules == (access_rules(SHARED_ACCESS) if access else [])
+
+
+def test_a_run_names_the_access_that_counts_although_the_record_is_legacy() -> None:
+    tasks = load_yaml(ROLES / "install_record" / "tasks" / "main.yml")
+    name = "Show the access that counts although the record is legacy"
+    show = next(t for t in tasks if t["name"] == name)
+    path = "/var/lib/pinka/install-record.json"
+    for legacy, access, listeners in (
+        (True, SHARED_ACCESS, "tcp/22, tcp/8080, udp/5353, udp/68"),
+        (True, {"host": "dedicated", "session": {"via": "console"}}, "none"),
+        (True, {}, None),
+        (False, SHARED_ACCESS, None),
+    ):
+        facts = {
+            "install_record_path": path,
+            "pinka_record_legacy": legacy,
+            "pinka_preexisting": {"access": access} if access else {},
+        }
+        shown = all(template_value("{{ " + str(when) + " }}", facts) for when in show["when"])
+        assert shown is (listeners is not None), (legacy, access)
+        if listeners is not None:
+            found = template_value(show["vars"]["install_record_listeners"], facts)
+            text = show["ansible.builtin.debug"]["msg"]
+            message = template_value(text, {**facts, "install_record_listeners": found})
+            assert f"Listeners recorded then: {listeners}." in message
+
+
 def test_sshd_drop_in() -> None:
     text = render_template("ssh", "10-pinka.conf.j2", role_vars("ssh"))
     directives = dict(

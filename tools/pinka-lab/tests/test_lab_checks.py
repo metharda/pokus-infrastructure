@@ -359,6 +359,15 @@ class NetworkTest(Base):
                 system.files[RECORD] = record
             self.assertOutcome(run(checks.check_listeners, system), "fail", "tcp *:8080")
 
+    def test_a_record_marked_legacy_by_mistake_still_accepts_the_listeners(self) -> None:
+        # The last bootstrap run kept that access (lab.json).
+        listeners = [self.WEB, self.MDNS]
+        system = self.shared()
+        system.files[RECORD] = access_record(listeners=listeners, legacy=True)
+        for kept, status in ((True, "pass"), (False, "fail"), ("yes", "fail")):
+            outcome = run(checks.check_listeners, system, legacy_access_kept=kept)
+            self.assertOutcome(outcome, status, "tcp")
+
     def test_pinkas_own_services_never_use_the_exception(self) -> None:
         for cgroup in (
             "0::/pinka.slice/pinka-services.slice/docker-0123.scope\n",
@@ -448,6 +457,10 @@ class NetworkTest(Base):
         self.assertOutcome(outcome(access_record(session={"via": "console"})), "skip", "console")
         for record in (access_record(session=lan, legacy=True), install_record(), None):
             self.assertOutcome(outcome(record), "skip", "notes no access")
+        mistaken = FakeSystem(files={RECORD: access_record(session=lan, legacy=True)})
+        self.assertOutcome(
+            run(checks.check_install_path, mistaken, legacy_access_kept=True), "fail", "is open"
+        )
         check = next(c for c in CHECKS if c.id == "network.install_path")
         self.assertEqual(check.severity, "warning")
 
@@ -624,6 +637,8 @@ class InstallRecordTest(Base):
         self.assertOutcome(run(checks.check_install_record, good), "pass", "first install")
         legacy = FakeSystem(files={RECORD: install_record(legacy=True)})
         self.assertOutcome(run(checks.check_install_record, legacy), "pass", "legacy")
+        mistaken = run(checks.check_install_record, legacy, legacy_access_kept=True)
+        self.assertOutcome(mistaken, "pass", "by mistake")
         self.assertOutcome(run(checks.check_install_record, FakeSystem()), "fail", "missing")
         broken = FakeSystem(files={RECORD: "[]"})
         self.assertOutcome(run(checks.check_install_record, broken), "fail", "not a JSON object")

@@ -97,16 +97,21 @@ def _adopted_tailscale(ctx: Context) -> dict[str, Any] | None:
     return dict(before) if before.get("origin") == "pre-existing" else None
 
 
+def _legacy_by_mistake(ctx: Context) -> bool:
+    """Whether bootstrap found the record marked legacy by mistake, so that its access counts."""
+    return ctx.config.get("legacy_access_kept", default=False) is True
+
+
 def _preexisting_access(ctx: Context) -> tuple[dict[str, Any], list[str]] | None:
     """The access to the host before pinka and what of it was closed with consent.
 
     Returns:
         The record's ``preexisting.access`` and ``added.closed_access``; None
-        where the record is missing, legacy (it decides nothing) or older than
-        the access it notes.
+        where the record is missing, older than the access it notes, or legacy
+        (it decides nothing), unless it was marked so by mistake.
     """
     record = _install_record(ctx)
-    if record is None or record.get("legacy"):
+    if record is None or (record.get("legacy") and not _legacy_by_mistake(ctx)):
         return None
     access = (record.get("preexisting") or {}).get("access")
     if not isinstance(access, dict) or not access:
@@ -3454,7 +3459,12 @@ def check_install_record(ctx: Context) -> Outcome:
         return failed(f"{path} is {shown}; only root may change it")
     kind = "first install"
     if record["legacy"]:
-        kind = "legacy (pinka provisioned this host before the record existed)"
+        kind = (
+            "legacy (marked so by mistake after a first run that stopped early; "
+            "only its access counts)"
+            if _legacy_by_mistake(ctx)
+            else "legacy (pinka provisioned this host before the record existed)"
+        )
     return passed(f"{path} from {record['created_at']}, {kind}")
 
 

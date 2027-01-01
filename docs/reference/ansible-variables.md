@@ -1290,7 +1290,7 @@ Bridges of a pre-existing LXD, on which the input policy admits DHCP and DNS for
 
 ### `firewall_access`
 
-The access to the host before pinka's first install, from the install record (derived; empty for a legacy record).
+The access to the host before pinka, from the install record (derived; empty when the record cannot say it).
 
 - Type: `dict`
 - Default: `{{ (pinka_preexisting | default({})).access | default({}) }}`

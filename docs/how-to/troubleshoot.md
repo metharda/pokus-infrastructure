@@ -363,6 +363,38 @@ Bootstrap stopped and printed what to do. Common messages:
 `<machine>` is the name you pass with `--machine`; `<file>` is a file that
 contains the vault password; `<key>` is the key file the message names.
 
+### Locked out after a stopped first run {#locked-out-after-a-stopped-first-run}
+
+An older checkout could do this: the first run stopped in the play before it
+had changed anything, for example with *The host changed since bootstrap
+validated it*. The next run went through, and from then on only researchers
+could log in over SSH. The account you installed with was refused, and
+services that were reachable before were closed. That run had taken the
+machine for one that pinka had provisioned earlier, so it kept no access that
+existed before. This version does not. To get your access back:
+
+1. Log in on the machine's console with your account; a console login is not
+   affected. A researcher can still log in over SSH, but `sudo` asks for a
+   password, which the accounts pinka creates do not have.
+2. Update the checkout. The next run makes the services that were reachable
+   before pinka reachable again. If one is to stay closed, name it in
+   `firewall_close_listeners` first (see
+   [Access to the host](install-next-to-existing-components.md#access-to-the-host)).
+3. Run the whole bootstrap again, without `--tags`, as in
+   [Verify the fix](#verify-the-fix). It names the ports that were reachable
+   before pinka, and sets sshd and the firewall to what a clean first install
+   leaves.
+4. Check from another machine that your account can log in before you close
+   the console. If it is still refused, restart the machine once: a run that
+   failed on the way may not have reloaded sshd.
+
+A machine that had no login account but the researchers' and no service of its
+own lets only researchers in over SSH after a clean first install, too.
+
+Doctor's `install.record` check goes on calling the record *legacy*, marked so by mistake. So an
+uninstall on this machine removes only what carries pinka's names, as on
+[a host without an install record](uninstall.md#uninstall-from-a-host-without-an-install-record).
+
 ## Exit code 80: uninstall refused {#exit-code-80}
 
 `bootstrap.sh --uninstall` removed nothing. The message above the exit code

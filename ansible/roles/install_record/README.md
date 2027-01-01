@@ -28,10 +28,18 @@ longer wants it closed, and nothing else. Preflight reads the record to
 tell a component pinka installed from one that was there before; uninstall
 removes only the added part.
 
-On a host that pinka provisioned before the record existed
-(`/etc/pinka/bootstrap-state.json` is present) the record is marked
-`legacy`: its "pre-existing" part then contains pinka's own items, so it
-decides nothing, and pinka's marks decide as before.
+On a host that pinka provisioned before the record existed (its own files,
+such as journald's drop-in with pinka's header, or its enabled units are
+already there) the record is marked `legacy`: its "pre-existing" part then
+contains pinka's own items, so it decides nothing, and pinka's marks decide
+as before. How far an earlier run came does not matter: one that stopped
+before the record provisioned nothing, and the next run is still the first
+install.
+
+An earlier version marked the record `legacy` after such a stopped first
+run, too. The pre-existing part of that record holds nothing of pinka's, so
+the access in it is the host's own: `init` returns it, and the roles keep it.
+The mark stays, and the rest of the record decides nothing.
 
 `state: lab_root` (called by the layout role) records the lab root's
 identity once (`lab_root`: path, resolved path, mount point or not, the
@@ -64,7 +72,7 @@ stays locked.
 
 | Fact | Content |
 | --- | --- |
-| `pinka_preexisting` | the record's `preexisting` part; empty for a legacy record |
+| `pinka_preexisting` | the record's `preexisting` part; for a legacy record empty, or only its `access` when nothing of pinka's was on the host yet |
 | `pinka_closed_access` | the record's `added.closed_access` |
 
 Before anything changes, the role checks every entry of

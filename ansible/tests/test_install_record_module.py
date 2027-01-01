@@ -56,7 +56,6 @@ def params(path: Path, **overrides: Any) -> dict[str, Any]:
         "access": ACCESS,
         "pkg_manager": "apt",
         "managed_files": [],
-        "bootstrap_state": str(path.parent / "bootstrap-state.json"),
         # Never the host's own: a test reads only what it wrote.
         "kept_accounts": str(path.parent / "kept-accounts.json"),
         "added": {},
@@ -114,21 +113,88 @@ class InstallRecordTest(unittest.TestCase):
         )
         self.assertEqual(added, {"changed": False, "record": {}, "exists": False})
 
-    def test_a_host_pinka_provisioned_before_is_legacy(self) -> None:
+    def test_a_run_that_stopped_before_the_record_leaves_a_first_install(self) -> None:
+        # The play stopped at its checks: bootstrap's state names the stage, and
+        # nothing on the host changed. The next run still records the access.
         state = self.tmp / "bootstrap-state.json"
-        # A run that stopped before the play changed nothing; one that reached
-        # it provisioned the host; an unreadable state counts as provisioned.
-        for text, legacy in (
-            ('{"stage": "preflight"}', False),
-            ('{"stage": "prepreflight"}', False),
-            ('{"stage": "ansible"}', True),
-            ('{"stage": "doctor"}', True),
-            ("not json", True),
+        for number, text in enumerate(
+            (
+                '{"stage": "prepreflight", "result": "failed"}',
+                '{"stage": "preflight", "result": "failed"}',
+                '{"stage": "ansible", "result": "signal", "exit_code": 77}',
+                '{"stage": "ansible", "result": "failed", "exit_code": 60}',
+                "not json",
+            )
         ):
             state.write_text(text)
-            record = self.tmp / f"r-{legacy}-{len(text)}.json"
-            result = mod.run_module(params(record), check_mode=False, run=fake_run())
-            self.assertIs(result["record"]["legacy"], legacy, text)
+            record = self.tmp / f"r{number}.json"
+            # Not an option of the module: init must not decide by it.
+            p = params(record, bootstrap_state=str(state))
+            result = mod.run_module(p, check_mode=False, run=fake_run())
+            self.assertTrue(result["changed"], text)
+            self.assertIs(result["record"]["legacy"], False, text)
+            self.assertEqual(result["record"]["preexisting"]["access"], ACCESS)
+
+    def test_a_host_pinka_provisioned_before_is_legacy(self) -> None:
+        own = f"{mod.OWN_HEADER}ansible/x.j2). Local changes will be overwritten.\n"
+        enabled = ENABLED + "pinka-lab.target enabled enabled\n"
+        for number, (name, text, units, legacy) in enumerate(
+            (
+                ("60-pinka.conf", own, ENABLED, True),
+                # Of the same name, but not pinka's.
+                ("60-pinka.conf", "[Journal]\nStorage=volatile\n", ENABLED, False),
+                # A distribution's file an uninstall left as pinka had written it.
+                ("automatic.conf", own, ENABLED, False),
+                ("absent.conf", None, enabled, True),
+            )
+        ):
+            folder = self.tmp / str(number)
+            folder.mkdir()
+            if text is not None:
+                (folder / name).write_text(text)
+            p = params(folder / "record.json", managed_files=[str(folder / name)])
+            with mock.patch(f"{__name__}.ENABLED", units):
+                result = mod.run_module(p, check_mode=False, run=fake_run())
+                again = mod.run_module(p, check_mode=False, run=fake_run())
+            self.assertIs(result["record"]["legacy"], legacy, (name, text))
+            # The access such a record lists is pinka's own.
+            self.assertEqual(result["access"], {} if legacy else ACCESS, (name, text))
+            self.assertFalse(again["changed"])
+            self.assertEqual(again["access"], result["access"])
+
+    def test_the_access_of_a_record_marked_legacy_by_mistake_counts(self) -> None:
+        # An earlier version marked the record legacy after a first run that had
+        # stopped before it: nothing of pinka's was on the host yet.
+        path = self.tmp / "install-record.json"
+        p = params(path)
+        mod.run_module(p, check_mode=False, run=fake_run())
+        record = json.loads(path.read_text())
+        record["legacy"] = True
+        path.write_text(json.dumps(record))
+        for check_mode in (True, False):
+            result = mod.run_module(p, check_mode=check_mode, run=fake_run())
+            self.assertFalse(result["changed"])
+            self.assertEqual(result["access"], ACCESS)
+            self.assertIs(result["record"]["legacy"], True)
+        self.assertEqual(json.loads(path.read_text()), record)
+        # A record without what decides it says nothing, nor does one of a
+        # version that recorded no access.
+        for key in ("files", "units_enabled", "access"):
+            partial = json.loads(json.dumps(record))
+            del partial["preexisting"][key]
+            path.write_text(json.dumps(partial))
+            result = mod.run_module(p, check_mode=False, run=fake_run())
+            self.assertEqual(result["access"], {}, key)
+
+    def test_the_base_role_leaves_the_file_that_marks_a_provisioned_host(self) -> None:
+        role = Path(__file__).resolve().parents[1] / "roles"
+        defaults = (role / "install_record/defaults/main.yml").read_text()
+        tasks = (role / "base/tasks/main.yml").read_text()
+        template = (role / "base/templates/journald.conf.j2").read_text()
+        path = "/etc/systemd/journald.conf.d/60-pinka.conf"
+        self.assertIn(f"  - {path}\n", defaults)
+        self.assertIn(f"dest: {path}\n", tasks)
+        self.assertTrue(template.startswith(mod.OWN_HEADER))
 
     def test_an_original_kept_before_the_record_is_recorded(self) -> None:
         # Pre-preflight edits /etc/wsl.conf before the record exists and keeps
