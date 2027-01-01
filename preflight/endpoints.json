@@ -170,12 +170,6 @@
       "required": true
     },
     {
-      "id": "ansible-galaxy",
-      "url": "https://galaxy.ansible.com/",
-      "purpose": "Pinned Ansible collections",
-      "required": true
-    },
-    {
       "id": "docker-hub",
       "url": "https://registry-1.docker.io/v2/",
       "purpose": "Container images of the lab services",

@@ -13,7 +13,7 @@ node_modules/
 # Build outputs
 /site/
 /build/
-# An unpacked release package's collections, NOTICE and RELEASE.json; never committed.
+# An unpacked release package's RELEASE.json; never committed.
 /release/
 
 # Real deployment data never belongs in the public project (the privacy

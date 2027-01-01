@@ -82,14 +82,10 @@ endpoints:
     purpose: Incus packages for Debian and Ubuntu
     required: true
     when: {distros: [ubuntu, debian]}
-  # Python packages and Ansible collections (bootstrap)
+  # Python packages (bootstrap)
   - id: pypi
     url: https://pypi.org/simple/
     purpose: Python packages for the pinned Ansible and installer environments
-    required: true
-  - id: ansible-galaxy
-    url: https://galaxy.ansible.com/  # TODO(verify)
-    purpose: Pinned Ansible collections
     required: true
   # Container registries
   - id: docker-hub

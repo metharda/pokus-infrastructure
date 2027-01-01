@@ -1,0 +1,331 @@
+NOTICE: the Ansible collections in this directory
+
+These are the Ansible Galaxy artifacts pinned in versions.lock.yml
+(ansible_collections.artifacts), unchanged: the same bytes and the same
+sha256 as on Galaxy. make lock-collections writes them and this file; do
+not edit either. Each artifact keeps its own license texts inside it.
+
+This list is built from the files of each artifact (its license texts,
+the SPDX-License-Identifier lines of its files and its REUSE.toml
+annotations), not from the licenses it declares in its metadata.
+
+ansible.posix 2.2.2
+  file: ansible-posix-2.2.2.tar.gz
+  sha256: 00a58c5d804c9adc99c3c3dc1b9f2246f4bb5f7337941440e0956f0e31c3b82b
+  source: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/ansible-posix-2.2.2.tar.gz
+  license texts in the artifact:
+    COPYING: GNU GENERAL PUBLIC LICENSE
+    PSF-license.txt: PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2
+  licenses named by its files (SPDX identifiers, files naming each):
+    GPL-3.0-or-later: 1
+  licenses declared in its metadata (MANIFEST.json): none
+  files in the artifact (FILES.json): 215
+  files naming no license and carrying no license text:
+    .azure-pipelines/README.md
+    .azure-pipelines/azure-pipelines.yml
+    .azure-pipelines/scripts/aggregate-coverage.sh
+    .azure-pipelines/scripts/combine-coverage.py
+    .azure-pipelines/scripts/process-results.sh
+    .azure-pipelines/scripts/publish-codecov.sh
+    .azure-pipelines/scripts/report-coverage.sh
+    .azure-pipelines/scripts/run-tests.sh
+    .azure-pipelines/scripts/time-command.py
+    .azure-pipelines/templates/coverage.yml
+    .azure-pipelines/templates/matrix.yml
+    .azure-pipelines/templates/test.yml
+    .github/workflows/certification.yml
+    .gitignore
+    CHANGELOG.rst
+    README.md
+    bindep.txt
+    changelogs/changelog.yaml
+    changelogs/config.yaml
+    changelogs/fragments/.keep
+    codecov.yml
+    hacking/cgroup_perf_recap_graph.py
+    meta/runtime.yml
+    plugins/action/__init__.py
+    plugins/action/patch.py
+    plugins/action/synchronize.py
+    plugins/callback/__init__.py
+    plugins/callback/cgroup_perf_recap.py
+    plugins/callback/debug.py
+    plugins/callback/json.py
+    plugins/callback/jsonl.py
+    plugins/callback/profile_roles.py
+    plugins/callback/profile_tasks.py
+    plugins/callback/timer.py
+    plugins/module_utils/__init__.py
+    plugins/module_utils/_respawn.py
+    plugins/module_utils/_version.py
+    plugins/module_utils/firewalld.py
+    plugins/module_utils/mount.py
+    plugins/module_utils/version.py
+    plugins/modules/__init__.py
+    plugins/modules/acl.py
+    plugins/modules/at.py
+    plugins/modules/authorized_key.py
+    plugins/modules/firewalld.py
+    plugins/modules/firewalld_info.py
+    plugins/modules/mount.py
+    plugins/modules/patch.py
+    plugins/modules/rhel_facts.py
+    plugins/modules/rhel_rpm_ostree.py
+    plugins/modules/rpm_ostree_upgrade.py
+    plugins/modules/seboolean.py
+    plugins/modules/selinux.py
+    plugins/modules/synchronize.py
+    plugins/modules/sysctl.py
+    plugins/shell/__init__.py
+    plugins/shell/csh.py
+    plugins/shell/fish.py
+    requirements.txt
+    shippable.yml
+    test-requirements.txt
+    tests/.gitignore
+    tests/integration/requirements.yml
+    tests/integration/targets/acl/aliases
+    tests/integration/targets/acl/tasks/acl.yml
+    tests/integration/targets/acl/tasks/main.yml
+    tests/integration/targets/at/aliases
+    tests/integration/targets/at/meta/main.yml
+    tests/integration/targets/at/tasks/main.yml
+    tests/integration/targets/authorized_key/aliases
+    tests/integration/targets/authorized_key/defaults/main.yml
+    tests/integration/targets/authorized_key/files/existing_authorized_keys
+    tests/integration/targets/authorized_key/meta/main.yml
+    tests/integration/targets/authorized_key/tasks/check_mode.yml
+    tests/integration/targets/authorized_key/tasks/check_path.yml
+    tests/integration/targets/authorized_key/tasks/check_permissions.yml
+    tests/integration/targets/authorized_key/tasks/check_symlink.yml
+    tests/integration/targets/authorized_key/tasks/check_symlink_cleanup.yml
+    tests/integration/targets/authorized_key/tasks/check_symlink_setup.yml
+    tests/integration/targets/authorized_key/tasks/comments.yml
+    tests/integration/targets/authorized_key/tasks/main.yml
+    tests/integration/targets/authorized_key/tasks/multiple_keys.yml
+    tests/integration/targets/authorized_key/tasks/setup_steps.yml
+    tests/integration/targets/authorized_key/tasks/ssh_dss.yml
+    tests/integration/targets/firewalld/aliases
+    tests/integration/targets/firewalld/meta/main.yml
+    tests/integration/targets/firewalld/tasks/icmp_block_inversion_test_cases.yml
+    tests/integration/targets/firewalld/tasks/interface_test_cases.yml
+    tests/integration/targets/firewalld/tasks/main.yml
+    tests/integration/targets/firewalld/tasks/masquerade_test_cases.yml
+    tests/integration/targets/firewalld/tasks/port_forward_test_cases.yml
+    tests/integration/targets/firewalld/tasks/port_test_cases.yml
+    tests/integration/targets/firewalld/tasks/protocol_test_cases.yml
+    tests/integration/targets/firewalld/tasks/run_all_tests.yml
+    tests/integration/targets/firewalld/tasks/service_test_cases.yml
+    tests/integration/targets/firewalld/tasks/source_test_cases.yml
+    tests/integration/targets/firewalld/tasks/zone_target_test_cases.yml
+    tests/integration/targets/firewalld/tasks/zone_test_cases.yml
+    tests/integration/targets/firewalld_info/aliases
+    tests/integration/targets/firewalld_info/tasks/main.yml
+    tests/integration/targets/firewalld_info/tasks/run_tests_in_started.yml
+    tests/integration/targets/firewalld_info/tasks/run_tests_in_stopped.yml
+    tests/integration/targets/mount/aliases
+    tests/integration/targets/mount/tasks/main.yml
+    tests/integration/targets/patch/aliases
+    tests/integration/targets/patch/files/origin.txt
+    tests/integration/targets/patch/files/result.patch
+    tests/integration/targets/patch/files/result.txt
+    tests/integration/targets/patch/files/result_whitespace.patch
+    tests/integration/targets/patch/meta/main.yml
+    tests/integration/targets/patch/tasks/main.yml
+    tests/integration/targets/prepare_tests/tasks/main.yml
+    tests/integration/targets/seboolean/aliases
+    tests/integration/targets/seboolean/tasks/main.yml
+    tests/integration/targets/seboolean/tasks/seboolean.yml
+    tests/integration/targets/selinux/aliases
+    tests/integration/targets/selinux/tasks/main.yml
+    tests/integration/targets/selinux/tasks/selinux.yml
+    tests/integration/targets/selinux/tasks/selogin.yml
+    tests/integration/targets/setup_pkg_mgr/tasks/main.yml
+    tests/integration/targets/synchronize/aliases
+    tests/integration/targets/synchronize/files/bar.txt
+    tests/integration/targets/synchronize/files/foo.txt
+    tests/integration/targets/synchronize/meta/main.yml
+    tests/integration/targets/synchronize/tasks/main.yml
+    tests/integration/targets/sysctl/aliases
+    tests/integration/targets/sysctl/files/sysctl.conf
+    tests/integration/targets/sysctl/meta/main.yml
+    tests/integration/targets/sysctl/tasks/main.yml
+    tests/sanity/ignore-2.16.txt
+    tests/sanity/ignore-2.17.txt
+    tests/sanity/ignore-2.18.txt
+    tests/sanity/ignore-2.19.txt
+    tests/sanity/ignore-2.20.txt
+    tests/sanity/ignore-2.21.txt
+    tests/sanity/ignore-2.22.txt
+    tests/unit/__init__.py
+    tests/unit/compat/__init__.py
+    tests/unit/compat/mock.py
+    tests/unit/compat/unittest.py
+    tests/unit/mock/__init__.py
+    tests/unit/modules/__init__.py
+    tests/unit/modules/system/__init__.py
+    tests/unit/modules/system/test_mount.py
+    tests/unit/plugins/__init__.py
+    tests/unit/plugins/action/__init__.py
+    tests/unit/plugins/action/fixtures/__init__.py
+    tests/unit/plugins/action/fixtures/synchronize/__init__.py
+    tests/unit/plugins/action/fixtures/synchronize/basic/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic/taskvars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic/taskvars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_become/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become_cli/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_become_cli/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become_cli/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_become_cli/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_become_cli/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_become_cli/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_become_cli/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_become_cli/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_sudo/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_sudo/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_sudo/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_vagrant_sudo/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_with_private_key/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/basic_with_private_key/taskvars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/basic_with_private_key/taskvars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_play_context_private_key/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_play_context_private_key/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_play_context_private_key/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_su/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_su/task_args_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_su/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_su/task_vars_out.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_with_private_key/meta.yaml
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_with_private_key/task_vars_in.json
+    tests/unit/plugins/action/fixtures/synchronize/delegate_remote_with_private_key/task_vars_out.json
+    tests/unit/plugins/action/test_synchronize.py
+    tests/unit/requirements.txt
+    tests/unit/requirements.yml
+    tests/utils/shippable/aix.sh
+    tests/utils/shippable/aws.sh
+    tests/utils/shippable/azure.sh
+    tests/utils/shippable/check_matrix.py
+    tests/utils/shippable/cloud.sh
+    tests/utils/shippable/cs.sh
+    tests/utils/shippable/freebsd.sh
+    tests/utils/shippable/hcloud.sh
+    tests/utils/shippable/lint.sh
+    tests/utils/shippable/linux.sh
+    tests/utils/shippable/macos.sh
+    tests/utils/shippable/osx.sh
+    tests/utils/shippable/remote.sh
+    tests/utils/shippable/rhel.sh
+    tests/utils/shippable/sanity.sh
+    tests/utils/shippable/shippable.sh
+    tests/utils/shippable/timing.py
+    tests/utils/shippable/timing.sh
+    tests/utils/shippable/tower.sh
+    tests/utils/shippable/units.sh
+
+community.crypto 3.4.0
+  file: community-crypto-3.4.0.tar.gz
+  sha256: 5025c31e448592004076da1d8e09d3060224c56cdf9252f9a740efadbbadac2e
+  source: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/community-crypto-3.4.0.tar.gz
+  license texts in the artifact:
+    COPYING: GNU GENERAL PUBLIC LICENSE
+    LICENSES/Apache-2.0.txt: Apache License
+    LICENSES/BSD-3-Clause.txt: Copyright (c) Individual contributors.
+    LICENSES/GPL-3.0-or-later.txt: GNU GENERAL PUBLIC LICENSE
+  licenses named by its files (SPDX identifiers, files naming each):
+    Apache-2.0: 2
+    BSD-3-Clause: 1
+    GPL-3.0-or-later: 529
+  licenses declared in its metadata (MANIFEST.json): GPL-3.0-or-later, Apache-2.0, BSD-2-Clause, BSD-3-Clause, PSF-2.0
+  declared in its metadata but carried by no file in the artifact: BSD-2-Clause, PSF-2.0
+  files in the artifact (FILES.json): 579
+  files naming no license and carrying no license text:
+    none
+
+community.docker 5.3.0
+  file: community-docker-5.3.0.tar.gz
+  sha256: fd721d1ec3dca67a5c665ab6a43cf137f4114de18cb31afe1370efc76f9f8dfa
+  source: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/community-docker-5.3.0.tar.gz
+  license texts in the artifact:
+    COPYING: GNU GENERAL PUBLIC LICENSE
+    LICENSES/Apache-2.0.txt: Apache License
+    LICENSES/GPL-3.0-or-later.txt: GNU GENERAL PUBLIC LICENSE
+  licenses named by its files (SPDX identifiers, files naming each):
+    Apache-2.0: 49
+    GPL-3.0-or-later: 581
+  licenses declared in its metadata (MANIFEST.json): GPL-3.0-or-later, Apache-2.0
+  files in the artifact (FILES.json): 642
+  files naming no license and carrying no license text:
+    none
+
+community.general 13.4.0
+  file: community-general-13.4.0.tar.gz
+  sha256: efd1c0b5dc6f89b9667e4bd77f2426c30545861910dba188593871095ede1804
+  source: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/community-general-13.4.0.tar.gz
+  license texts in the artifact:
+    COPYING: GNU GENERAL PUBLIC LICENSE
+    LICENSES/BSD-2-Clause.txt: Redistribution and use in source and binary forms, with or without mo...
+    LICENSES/GPL-3.0-or-later.txt: GNU GENERAL PUBLIC LICENSE
+    LICENSES/MIT.txt: MIT License
+  licenses named by its files (SPDX identifiers, files naming each):
+    BSD-2-Clause: 37
+    GPL-3.0-or-later: 3056
+    MIT: 2
+  licenses declared in its metadata (MANIFEST.json): none
+  files in the artifact (FILES.json): 3453
+  files naming no license and carrying no license text:
+    plugins/module_utils/__init__.py
+    tests/integration/targets/archive/files/empty.txt
+    tests/integration/targets/archive/files/sub/subfile.txt
+    tests/integration/targets/django_command/files/base_test/startproj/.keep
+    tests/integration/targets/django_manage/files/base_test/startproj/.keep
+    tests/integration/targets/lookup_collection_version/collections/ansible_collections/testns/testcoll_mf/README.md
+    tests/integration/targets/ssh_config/files/fake_id_rsa
+    tests/integration/targets/ssh_config/files/ssh_config_test
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv4.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv4_post_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv4_pre_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv6.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv6_post_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_change_ipv6_pre_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/address_family_revert.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/default_dhcp_change_ipv4.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/default_dhcp_change_ipv4_post_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/default_dhcp_change_ipv4_pre_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/default_dhcp_revert.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_add_aggi_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_add_aggi_up_twice.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_add_and_delete_aggi_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_aggi_remove_dup.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_change_method.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/servers.com_set_aggi_slaves.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/up_down_dup_add_aggi_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/up_down_dup_add_aggi_up_twice.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/up_down_dup_add_and_delete_aggi_up.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/up_down_dup_aggi_remove_dup.exceptions.txt
+    tests/unit/plugins/modules/interfaces_file/interfaces_file_fixtures/golden_output/up_down_dup_set_aggi_slaves.exceptions.txt
+
+community.library_inventory_filtering_v1 1.1.5
+  file: community-library_inventory_filtering_v1-1.1.5.tar.gz
+  sha256: cbb9e86c5b1720df21e940cedcd2f3e1226c38262623e090a883712610733851
+  source: https://galaxy.ansible.com/api/v3/plugin/ansible/content/published/collections/artifacts/community-library_inventory_filtering_v1-1.1.5.tar.gz
+  license texts in the artifact:
+    COPYING: GNU GENERAL PUBLIC LICENSE
+    LICENSES/GPL-3.0-or-later.txt: GNU GENERAL PUBLIC LICENSE
+  licenses named by its files (SPDX identifiers, files naming each):
+    GPL-3.0-or-later: 47
+  licenses declared in its metadata (MANIFEST.json): GPL-3.0-or-later
+  files in the artifact (FILES.json): 66
+  files naming no license and carrying no license text:
+    plugins/plugin_utils/py.typed

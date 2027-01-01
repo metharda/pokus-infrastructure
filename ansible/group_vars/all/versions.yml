@@ -2,7 +2,7 @@
 # Generated from versions.lock.yml by tools/gen (make generate); do not edit.
 # bootstrap.sh stops when pinka_versions_lock_sha256 is not the sha256 of
 # versions.lock.yml.
-pinka_versions_lock_sha256: "dcc54a925d888bae57b01e148b9472e4e7df4125fb9984532c6473be978f950c"
+pinka_versions_lock_sha256: "464b66899c194ed79a8aa8603ad7a6c5d790996545dda7cb1b09b7ae686dd9bd"
 pinka_versions:
   schema_version: 1
   verified_on: '2026-10-05'

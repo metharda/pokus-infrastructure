@@ -147,7 +147,7 @@ Each code has a section in [docs/how-to/troubleshoot.md](docs/how-to/troubleshoo
 | `tools/pinka-lab/` | `pinka`, the operator CLI of a provisioned host (doctor, fingerprint, start and stop, backups, pairing). |
 | `tools/test-distros/` | `make test-distros`: the distribution tests in Incus VMs and the CI fast lane. `make record-real-machine`: records a full-install test on a real machine ([How to record it](docs/how-to/record-real-machine-results.md)). |
 | `tools/gen/` | Generators: compiled matrix JSON, bootstrap pins, Ansible `versions.yml` and the generated reference pages (`make generate`, drift and coverage checks). |
-| `tools/lockcheck/` | `make lock-check` and `make verify-todos`: schema, unverified markers, and network re-verification of every pinned digest, checksum and key, and of every apt and rpm package pin in its index. `make lock-collections` (maintainers) and `make lock-collections-check` (CI, weekly too): Galaxy's checked artifacts of the Ansible collections, and the one artifact check `make setup` and bootstrap run. `make lock-pins` (maintainers): the checked pins of the repository keys, the apt and rpm packages of the vendor and distribution repositories and of the NVIDIA driver with its GPU list and oldest kernels, the DCGM exporter image, the Incus base images and GitHub's SSH host keys ([How to pin the vendor sources](docs/how-to/pin-vendor-sources.md)). `make release-package` and `make release-package-check`: the release package of a `vX.Y.Z` tag with its pinned collections and `NOTICE` ([How to publish a release package](docs/how-to/publish-a-release-package.md)). |
+| `tools/lockcheck/` | `make lock-check` and `make verify-todos`: schema, unverified markers, and network re-verification of every pinned digest, checksum and key, and of every apt and rpm package pin in its index. `make lock-collections` (maintainers) and `make lock-collections-check` (CI, weekly too): Galaxy's checked artifacts of the Ansible collections, which it writes to `third_party/collections/`, and the one artifact check `make setup` and bootstrap run. `make lock-pins` (maintainers): the checked pins of the repository keys, the apt and rpm packages of the vendor and distribution repositories and of the NVIDIA driver with its GPU list and oldest kernels, the DCGM exporter image, the Incus base images and GitHub's SSH host keys ([How to pin the vendor sources](docs/how-to/pin-vendor-sources.md)). `make release-package` and `make release-package-check`: the release package of a `vX.Y.Z` tag ([How to publish a release package](docs/how-to/publish-a-release-package.md)). |
 | `tools/repo-checks/` | Repository checks: privacy scan, docs lint, link check, Mermaid extraction. |
 | `tools/platform/` | `pinka-platform`: the contract v2 validator, the platform deployment (sources, mirrors, staging, sandboxed build, publishing, replace and purge) and the renderer of the principals and endpoints files. |
 | `versions.lock.yml` | Every pinned external artifact with its verification source (`docs/reference/versions.md`). |
@@ -189,23 +189,18 @@ verified; it changes nothing outside the checkout (no `sudo`).
 | The Python development tools (`.venv`) | PyPI | `uv sync --frozen`: every package's hash in `uv.lock` |
 | The Node.js tools (`node_modules`) | the npm registry | `npm ci`: every package's integrity hash in `package-lock.json` |
 | OPA | GitHub release (`binaries.opa`) into `build/tools/` | its sha256 from the lock |
-| The Ansible collections for linting (`.ansible-collections`) | Ansible Galaxy, at the versions of `ansible/requirements.yml` (asked from Galaxy's API the way `ansible-galaxy` does, by `tools/lockcheck/pinka_lockcheck/lockcollections.py`) | each artifact's sha256 against Galaxy's, then its sha256 and size against its pin in `ansible_collections.artifacts` of the lock (an artifact without a verified pin is reported as unpinned), then the artifact checked like bootstrap's (`tools/lockcheck/pinka_lockcheck/artifact.py`: `MANIFEST.json`, `FILES.json`, only relative symbolic links inside the collection) before an offline install, then `ansible-galaxy collection verify --offline`: every file against the collection's `FILES.json`, and the locked version |
-| The same collections when Galaxy is unreachable | a published release package (`make setup COLLECTIONS_PACKAGE=<file or https URL>`): its `release/collections/` | the same pins, which must all be verified, and the same checks |
 
-Setup verifies the installed collections every time and installs them again
-when anything differs. A transport error (no connection, a timeout, a
-connection that broke off, HTTP 408, 429 or 5xx) or a malformed answer from
-Galaxy is tried again, up to three attempts 5 and 15 seconds apart, and every
-attempt is logged; any other failed download stops setup at once, and so
-does a checksum mismatch, with the expected and the actual value. Nothing
-unverified is installed. Without
-Galaxy and without `COLLECTIONS_PACKAGE`, setup stops and says so; from a
-release package, every collection needs a verified pin, and there is no
-other source. Bootstrap installs the artifacts pinned in
-`ansible_collections.artifacts`, from Galaxy or, when it runs from a release
-package, from the package
-(see [How bootstrap works](docs/explanation/bootstrap.md) and
-[How to install from a release package](docs/how-to/install-from-a-release-package.md)).
+The Ansible collections for linting (`.ansible-collections`) are not
+downloaded: they come from `third_party/collections/`. Each artifact's sha256
+and size are compared with its pin in `ansible_collections.artifacts` of the
+lock, the artifact is checked like bootstrap's
+(`tools/lockcheck/pinka_lockcheck/artifact.py`: `MANIFEST.json`, `FILES.json`,
+only relative symbolic links inside the collection) and installed offline,
+then `ansible-galaxy collection verify --offline` checks every file against
+the collection's `FILES.json`. Setup runs that verification every time and
+installs them again when anything differs. Bootstrap installs the same
+artifacts the same way
+(see [How bootstrap works](docs/explanation/bootstrap.md)).
 
 The policy tests need that OPA and the agent environment tests that uv.
 Outside CI these tests are skipped without them; in CI a skipped uv test fails
@@ -248,4 +243,7 @@ cite the project: [CITATION.cff](CITATION.cff).
 
 Code: Apache License 2.0 (`LICENSE`). Documentation: Creative Commons
 Attribution 4.0 International (`LICENSE-docs`). Copyright notice:
-[NOTICE](NOTICE).
+[NOTICE](NOTICE). The Ansible collections in `third_party/collections/` are
+other authors' work under licenses of their own, among them the GNU General
+Public License, version 3 or later
+([their NOTICE](third_party/collections/NOTICE)).

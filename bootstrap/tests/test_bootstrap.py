@@ -1114,28 +1114,29 @@ ARTIFACT_SCRIPT = INFRA / "tools" / "lockcheck" / "pinka_lockcheck" / "artifact.
 def collection_setup(
     tmp_path: Path, *, verified: bool = False, links: dict[str, str] | None = None
 ) -> tuple[str, Path, Path]:
-    """Two pinned collection artifacts, a fake download and a fake ansible-galaxy.
+    """A repository with two pinned collection artifacts, and a fake ansible-galaxy.
 
     The artifacts are checked by the real artifact.py (with this interpreter
     instead of the Ansible environment's).
     """
-    store = tmp_path / "store"
-    store.mkdir()
+    store = tmp_path / "repository" / "third_party" / "collections"
+    store.mkdir(parents=True)
     pins = []
     for name, version in (("ansible.posix", "2.2.2"), ("community.library_x", "1.1.5")):
         artifact = store / f"{name.replace('.', '-')}-{version}.tar.gz"
         files = {"COPYING": b"gpl", "tests/utils/shippable/remote.sh": b"#!/bin/sh\n"}
         artifact.write_bytes(collection_testlib.artifact(name, version, files, links=links))
         digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-        pins.append(f"{name} {version} https://galaxy.example.com/{artifact.name} {digest}")
+        pins.append(f"{name} {version} {digest}")
     calls = tmp_path / "galaxy-calls"
     installed = tmp_path / "installed"
     if verified:
         installed.write_text("yes")
     stubs = f"""
+INFRA_DIR={q(tmp_path / "repository")}
 collection_pins() {{ printf '%s\\n' {" ".join(q(p) for p in pins)}; }}
 check_collection_artifact() {{ {q(sys.executable)} -I {q(ARTIFACT_SCRIPT)} "$@" </dev/null; }}
-download() {{ cp {q(store)}/"${{1##*/}}" "$2"; }}
+download() {{ echo "no collection is downloaded" >&2; return 1; }}
 ansible_galaxy() {{
   printf '%s\\n' "$*" >>{q(calls)}
   case "$2" in
@@ -1159,12 +1160,12 @@ def test_install_collections_installs_the_pinned_artifacts_offline(tmp_path: Pat
     )
     install = lines[1].split()
     assert install[:6] == ["collection", "install", "--offline", "--no-deps", "--force", "-p"]
-    assert [Path(f).name for f in install[7:]] == [
-        "ansible-posix-2.2.2.tar.gz",
-        "community-library_x-1.1.5.tar.gz",
+    store = tmp_path / "repository" / "third_party" / "collections"
+    assert install[7:] == [
+        str(store / "ansible-posix-2.2.2.tar.gz"),
+        str(store / "community-library_x-1.1.5.tar.gz"),
     ]
     assert lines[2] == lines[0]  # verified again after the install
-    assert not any(Path(f).exists() for f in install[7:])  # the downloads are removed
 
 
 def test_an_artifact_with_an_internal_link_is_installed(tmp_path: Path) -> None:
@@ -1206,11 +1207,9 @@ def test_bootstrap_checks_artifacts_with_the_shared_script() -> None:
 
 def test_installed_collections_that_verify_are_kept(tmp_path: Path) -> None:
     stubs, calls, _ = collection_setup(tmp_path, verified=True)
-    res = bash(
-        stubs + "download() { exit 9; }\n" + f"install_collections {q(tmp_path / 'c')} && echo kept"
-    )
+    res = bash(stubs + f"install_collections {q(tmp_path / 'c')} && echo kept")
     assert res.stdout.strip().endswith("kept")
-    assert len(calls.read_text().splitlines()) == 1  # one verify, no download, no install
+    assert len(calls.read_text().splitlines()) == 1  # one verify, no install
 
 
 def test_no_ansible_command_writes_bytecode_into_the_collections() -> None:
@@ -1226,15 +1225,14 @@ def test_no_ansible_command_writes_bytecode_into_the_collections() -> None:
 @pytest.mark.parametrize(
     ("pin", "message"),
     [
-        ("{name} 1.0.0 https://galaxy.example.com/{file} " + "0" * 64, "checksum mismatch"),
-        ("{name} 1.0.0 TODO(verify) TODO(verify)", "cannot download collection"),
-        ("{name} 1.0.0 https://galaxy.example.com/{file} TODO(verify)", "no verified sha256"),
+        ("ansible.posix 2.2.2 " + "0" * 64, "checksum mismatch"),
+        ("ansible.posix 1.0.0 " + "0" * 64, "ansible.posix 1.0.0 is missing"),
+        ("ansible.posix 2.2.2 TODO(verify)", "no verified sha256"),
     ],
 )
 def test_an_unverified_artifact_installs_nothing(tmp_path: Path, pin: str, message: str) -> None:
     stubs, calls, installed = collection_setup(tmp_path)
-    bad = pin.format(name="ansible.posix", file="ansible-posix-2.2.2.tar.gz")
-    stubs += f"collection_pins() {{ printf '%s\\n' {q(bad)}; }}\n"
+    stubs += f"collection_pins() {{ printf '%s\\n' {q(pin)}; }}\n"
     res = bash(stubs + f"install_collections {q(tmp_path / 'c')} || echo refused $?")
     assert res.stdout.strip().endswith("refused 50"), res.stdout + res.stderr
     assert message in res.stderr
@@ -1352,22 +1350,17 @@ def test_any_other_download_error_stops_at_once(
     assert f"cannot download {DOWNLOAD_URL}: {why} (attempt 1 of 3; not retried)" in output
 
 
-def test_a_checksum_mismatch_of_a_collection_is_not_retried(tmp_path: Path) -> None:
-    # The download succeeds with other content: install_collections stops at
-    # its checksum with the expected and the actual value, after one attempt.
-    stubs, _calls, installed = collection_setup(tmp_path)
-    # The real download, with a scripted curl.
-    stubs = "".join(
-        line for line in stubs.splitlines(keepends=True) if not line.startswith("download()")
-    )
-    stubs += download_stubs(tmp_path, "curl", ["ok"])
+def test_a_changed_artifact_installs_nothing(tmp_path: Path) -> None:
+    stubs, calls, installed = collection_setup(tmp_path)
+    store = tmp_path / "repository" / "third_party" / "collections"
+    (store / "ansible-posix-2.2.2.tar.gz").write_bytes(b"content\n")
     res = bash(stubs + f"install_collections {q(tmp_path / 'c')} || echo refused $?")
     assert res.stdout.strip().endswith("refused 50"), res.stdout + res.stderr
-    assert int((tmp_path / "count").read_text()) == 1
     actual = hashlib.sha256(b"content\n").hexdigest()
     assert "checksum mismatch for ansible-posix-2.2.2.tar.gz: expected " in res.stderr
     assert f", got {actual}" in res.stderr
     assert not installed.exists()
+    assert not any(" install " in f" {line} " for line in calls.read_text().splitlines())
 
 
 def test_the_download_tool_answers_curl_or_wget() -> None:
@@ -1381,7 +1374,7 @@ def test_the_pins_are_generated_from_the_lock() -> None:
     section = lock["ansible_collections"]
     artifacts = section["artifacts"]
     assert res.stdout.splitlines() == [
-        f"{name} {version} {artifacts[name]['url']} {artifacts[name]['sha256']}"
+        f"{name} {version} {artifacts[name]['sha256']}"
         for name, version in sorted(section["collections"].items())
     ]
     assert "community.library_inventory_filtering_v1" in res.stdout
@@ -1519,14 +1512,13 @@ def release_package(tmp_path: Path, repo: Path, tag: str | None = "v1.0.0") -> P
         check=True,
     ).stdout
     subprocess.run(["tar", "-x", "-C", str(root)], input=archive, check=True)
-    (root / "release" / "collections").mkdir(parents=True)
+    (root / "release").mkdir()
     record: dict[str, object] = {
         "format": 1,
         "tag": tag,
         "version": "1.0.0",
         "commit": git(repo, "rev-parse", "HEAD"),
         "infra_tree": git(repo, "rev-parse", "HEAD^{tree}"),
-        "collections": [],
     }
     (root / "release" / "RELEASE.json").write_text(json.dumps(record, indent=2) + "\n")
     return root
@@ -1566,7 +1558,7 @@ def test_a_changed_package_is_dirty_but_operator_files_are_not(tmp_path: Path, r
     host_vars = root / "ansible" / "inventory" / "host_vars"
     host_vars.mkdir(parents=True)
     (host_vars / "lab1.yml").write_text("machine: lab1\n")  # ignored, as in a checkout
-    (root / "release" / "collections" / "x.tar.gz").write_bytes(b"x")  # release/ is left out
+    (root / "release" / "x").write_bytes(b"x")  # release/ is left out
     assert package_state_of(root)["dirty"] == "false"
     (root / "new-file").write_text("not ignored\n")
     assert package_state_of(root)["dirty"] == "true"
@@ -1640,31 +1632,6 @@ def test_without_a_checkout_or_a_package_bootstrap_stops(tmp_path: Path) -> None
     res = stage_git_in(plain, "")
     assert res.returncode == 77  # EXIT_OPERATOR
     assert "a git checkout of the pokus-infrastructure repository or from an unpacked" in res.stderr
-
-
-def test_from_a_package_the_bundled_artifacts_install_offline(tmp_path: Path) -> None:
-    stubs, calls, installed = collection_setup(tmp_path)
-    root = tmp_path / "package"
-    bundled = root / "release" / "collections"
-    bundled.mkdir(parents=True)
-    for artifact in (tmp_path / "store").iterdir():
-        shutil.copy(artifact, bundled / artifact.name)
-    no_download = 'download() { echo "no download from a package" >&2; return 1; }'
-    script = f"INFRA_DIR={q(root)}; GIT_SOURCE=package\n{stubs}\n{no_download}\n"
-    res = bash(script + f"install_collections {q(tmp_path / 'c')} && echo ok")
-    assert res.stdout.strip().endswith("ok"), res.stderr
-    install = calls.read_text().splitlines()[1].split()
-    assert [Path(f).parent for f in install[7:]] == [bundled, bundled]
-    assert installed.exists()
-    # A bundled artifact that differs from its pin installs nothing.
-    installed.unlink()
-    (bundled / "ansible-posix-2.2.2.tar.gz").write_bytes(b"changed")
-    res = bash(script + f"install_collections {q(tmp_path / 'c')} || echo refused $?")
-    assert res.stdout.strip().endswith("refused 50"), res.stdout + res.stderr
-    assert not installed.exists()
-    (bundled / "ansible-posix-2.2.2.tar.gz").unlink()
-    res = bash(script + f"install_collections {q(tmp_path / 'c')} || echo refused $?")
-    assert "the release package has no artifact of collection ansible.posix 2.2.2" in res.stderr
 
 
 # --- orchestration with stubbed stages ----------------------------------------------------

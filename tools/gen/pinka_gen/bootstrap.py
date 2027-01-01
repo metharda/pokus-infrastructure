@@ -154,11 +154,11 @@ def pins_sh(root: Path) -> str:
         "",
     ]
     lines += [f"readonly {name}={shlex.quote(str(value))}" for name, value in values.items()]
-    # Every collection bootstrap installs: "<name> <version> <url> <sha256>".
+    # Every collection bootstrap installs: "<name> <version> <sha256>".
     section = lock["ansible_collections"]
     artifacts = section["artifacts"]
     pins = [
-        " ".join([name, str(version), artifacts[name]["url"], artifacts[name]["sha256"]])
+        " ".join([name, str(version), artifacts[name]["sha256"]])
         for name, version in sorted(section["collections"].items())
     ]
     lines.append("readonly -a PINKA_COLLECTIONS=(")

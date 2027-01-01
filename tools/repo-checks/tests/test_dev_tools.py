@@ -81,9 +81,8 @@ def test_setup_verifies_the_collections_against_the_lock() -> None:
     verify = makefile[makefile.index("COLLECTIONS_VERIFY =") :].split("\n\n", 1)[0]
     assert "collection verify --offline" in verify
     assert "-r ansible/requirements.yml" in verify
-    # Installed again from Galaxy or, when it is unreachable, from the pinned
-    # and checksum-verified release tarballs; then verified the same way.
-    install = recipe.index("$(LOCKCHECK) collections --requirements ansible/requirements.yml")
+    # Installed again from the repository's pinned artifacts; then verified the same way.
+    install = recipe.index("$(LOCKCHECK) collections --dest $(DEV_COLLECTIONS)")
     assert recipe.index("$(COLLECTIONS_VERIFY)", install) > install
     env = makefile[makefile.index("ANSIBLE_ENV :=") :].split("\n#", 1)[0]
     assert "PYTHONDONTWRITEBYTECODE=1" in env  # no bytecode inside the collections

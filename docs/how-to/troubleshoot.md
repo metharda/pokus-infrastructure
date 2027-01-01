@@ -235,16 +235,12 @@ collections failed. The lines above the exit line name the step.
   expected and the actual sha256, and bootstrap did not try again: the
   download is not the file that `versions.lock.yml` pins. Check for a proxy
   that rewrites downloads, and report it if the problem stays.
-- An Ansible collection cannot be downloaded: the line names the collection
-  and its URL from `ansible_collections.artifacts` of `versions.lock.yml`;
-  check that the host reaches `galaxy.ansible.com`, or install from the
-  release package of this version, which carries the artifacts
-  ([How to install from a release package](install-from-a-release-package.md)).
-  A pin that is still `TODO(verify)` is never downloaded: this release has
-  not pinned that artifact yet, so report it.
-- The release package has no artifact of a collection: the package is
-  incomplete or was unpacked partly. Download it again, check its sha256
-  and unpack it into an empty directory.
+- The artifact of an Ansible collection is missing, or its checksum does not
+  match: bootstrap installs the collections from `third_party/collections/`
+  of the repository. The checkout or the release package is incomplete or was
+  changed: `git status` in the checkout shows it, and `git checkout --
+  third_party/collections` puts the files back; download a package again,
+  check its sha256 and unpack it into an empty directory.
 - Git could not hash the files of a release package: bootstrap needs `git`
   to compute the package's tree hash; the line before names git's error.
 - The artifact of a collection is refused (the line before names the

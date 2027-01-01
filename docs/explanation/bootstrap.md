@@ -92,24 +92,20 @@ flowchart TD
    `ansible/group_vars/all/versions.yml` must carry the sha256 of
    `versions.lock.yml` (77 if it is out of date). Every collection,
    dependencies included, is pinned in `ansible_collections.artifacts` of the
-   lock with the URL and sha256 of its artifact. When
+   lock with the URL and sha256 of its artifact, and the repository holds the
+   artifacts themselves in `third_party/collections/`, so bootstrap does not
+   need Ansible Galaxy. When
    `ansible-galaxy collection verify --offline` finds the installed
-   collections intact, nothing is downloaded; otherwise each artifact is
-   downloaded (from a release package: read from `release/collections/`,
-   with no download at all; a transport error is tried again, up to three
-   attempts 5 and 15 seconds apart, each logged, and any other failed
-   download stops at once), its sha256 checked (a mismatch is never
-   retried), and the artifact itself
-   checked with
+   collections intact, nothing is done; otherwise each artifact's sha256 is
+   checked, and the artifact itself with
    `tools/lockcheck/pinka_lockcheck/artifact.py`, the rule
    `make lock-collections` and `make setup` apply too (`MANIFEST.json` and
    `FILES.json`; a symbolic link only when its target is relative and stays
    inside the collection; no hard links, devices or FIFOs). Then all are
    installed with `ansible-galaxy collection install --offline --no-deps`,
    and the result is verified again: every file against the collection's
-   `FILES.json`. An artifact that cannot be downloaded or is missing from
-   the package, whose sha256 differs
-   or is not verified yet, or that the check refuses, ends bootstrap with 50
+   `FILES.json`. An artifact that is missing, whose sha256 differs or is not
+   verified yet, or that the check refuses, ends bootstrap with 50
    before anything is installed.
 9. **The play.** `ansible-playbook` runs `site.yml` with `-e machine=<name>`
    and the host profile and bootstrap options as variables, followed by

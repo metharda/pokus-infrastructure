@@ -14,13 +14,17 @@ the rule ``make setup`` and bootstrap apply too (``FILES.json`` and
 only relative symbolic links that stay inside the collection). Every
 dependency an artifact declares must be locked at a version that satisfies
 it. It prints the pins in the lock's format, with each artifact's
-size and license files, and installs or changes nothing; the output is
-reviewed before it is committed, and an upgrade lands only after the full
-gate and CI pass with the new versions.
+size and license files, and writes the artifacts with their ``NOTICE`` to
+``third_party/collections/`` (:func:`pinka_lockcheck.bundle.write_collections`;
+not with ``--with``, whose collections are not locked yet), from where
+everything installs them. When Galaxy serves other bytes for a version the
+lock pins already, this run prints no pins and writes nothing. The output is
+reviewed before it is committed, and an upgrade lands only after the full gate
+and CI pass with the new versions.
 
 With ``--check`` (``make lock-collections-check``, the ``lock-collections``
 CI job) it also compares the pins with the lock's ``artifacts`` (URL, sha256,
-size) and fails on any difference, so a pin that no longer matches Galaxy,
+size), writes no file and fails on any difference, so a pin that no longer matches Galaxy,
 or a check that refuses an artifact the lock pins, fails CI.
 """
 
@@ -32,14 +36,13 @@ import hashlib
 import json
 import re
 import sys
-import tarfile
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pinka_lockcheck import artifact, checks, net, retry
+from pinka_lockcheck import artifact, bundle, checks, net, retry
 
 GALAXY = "https://galaxy.ansible.com"
 NAME_RE = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+\Z")
@@ -70,6 +73,7 @@ class Pin:
         licenses: ``collection_info.license`` of its ``MANIFEST.json``.
         license_files: Its license files.
         dependencies: ``collection_info.dependencies`` of its ``MANIFEST.json``.
+        data: The artifact.
     """
 
     name: str
@@ -80,6 +84,7 @@ class Pin:
     licenses: list[str] = field(default_factory=list)
     license_files: list[str] = field(default_factory=list)
     dependencies: dict[str, str] = field(default_factory=dict)
+    data: bytes = field(default=b"", repr=False)
 
 
 def _version(text: str) -> tuple[int, int, int]:
@@ -221,6 +226,8 @@ def pin(
         info = artifact.check(name, version, data)
     except artifact.ArtifactError as exc:
         raise PinError(str(exc)) from exc
+    except bundle.UNREADABLE as exc:
+        raise PinError(f"{name} {version}: Galaxy's artifact cannot be read: {exc}") from exc
     return Pin(
         name=name,
         version=version,
@@ -230,6 +237,7 @@ def pin(
         licenses=[str(x) for x in info.get("license") or []],
         license_files=list(info["license_files"]),
         dependencies={str(k): str(v) for k, v in (info.get("dependencies") or {}).items()},
+        data=data,
     )
 
 
@@ -288,7 +296,7 @@ def differences(lock: Mapping[str, Any], pins: Sequence[Pin]) -> list[str]:
     Returns:
         One line per difference; empty when the lock matches.
     """
-    locked = lock["ansible_collections"].get("artifacts") or {}
+    locked = checks.mapping(lock["ansible_collections"].get("artifacts"))
     found = []
     for name in sorted(set(locked) - {p.name for p in pins}):
         found.append(f"{name}: the lock has an artifact of a collection that is not locked")
@@ -297,6 +305,7 @@ def differences(lock: Mapping[str, Any], pins: Sequence[Pin]) -> list[str]:
         if entry is None:
             found.append(f"{p.name} {p.version}: the lock has no artifact")
             continue
+        entry = checks.mapping(entry)
         for key, made in (("url", p.url), ("sha256", p.sha256), ("size", p.size)):
             if entry.get(key) != made:
                 found.append(
@@ -304,6 +313,41 @@ def differences(lock: Mapping[str, Any], pins: Sequence[Pin]) -> list[str]:
                     f"{entry.get(key)!r} in the lock"
                 )
     return found
+
+
+def replaced(lock: Mapping[str, Any], pins: Sequence[Pin]) -> list[str]:
+    """The pinned versions whose artifact Galaxy now serves with another sha256.
+
+    A published version never changes, so this is a fault or an attack, and
+    the repository's copy is the one that was checked. The version a pin is
+    for is the one in the file name its URL ends with, whatever address
+    Galaxy gives now.
+
+    Args:
+        lock: ``versions.lock.yml``.
+        pins: The pins just made.
+
+    Returns:
+        One line per artifact.
+    """
+    locked = checks.mapping(lock["ansible_collections"].get("artifacts"))
+    found = []
+    for p in pins:
+        entry = checks.mapping(locked.get(p.name))
+        url, sha256 = entry.get("url"), entry.get("sha256")
+        if (
+            checks._verified(url, sha256)
+            and str(url).endswith(f"/{_bundled(p).file}")
+            and sha256 != p.sha256
+        ):
+            found.append(
+                f"{p.name} {p.version}: sha256 is {p.sha256} on Galaxy, {sha256} in the lock"
+            )
+    return found
+
+
+def _bundled(p: Pin) -> bundle.Bundled:
+    return bundle.Bundled(p.name, p.version, p.url, p.sha256, p.size, p.data)
 
 
 def pin_all(
@@ -331,7 +375,10 @@ def pin_all(
         PinError: If any collection cannot be pinned or a dependency is open.
     """
     get = fetch or net.download
-    wanted = {str(k): str(v) for k, v in lock["ansible_collections"]["collections"].items()}
+    section = checks.mapping(lock.get("ansible_collections"))
+    wanted = {str(k): str(v) for k, v in checks.mapping(section.get("collections")).items()}
+    if not wanted:
+        raise PinError("the lock names no collections (ansible_collections.collections)")
     for name, version in extra.items():
         if name in wanted:
             raise PinError(f"{name} is locked already; change its version in the lock")
@@ -369,7 +416,15 @@ def _extra(values: Sequence[str]) -> dict[str, str]:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Print the pins; 1 when a collection cannot be pinned."""
+    """Print the pins and write the artifacts.
+
+    Returns:
+        1, with nothing printed but the reason and no file written, when a
+        collection cannot be pinned or (without ``--check``) Galaxy serves
+        other bytes for a version the lock pins. With ``--check`` it prints
+        Galaxy's pins and never writes a file, and returns 1 when one of them
+        differs from the lock.
+    """
     parser = argparse.ArgumentParser(prog="lock-collections", description=__doc__.splitlines()[0])
     parser.add_argument("--lock", type=Path, default=Path("versions.lock.yml"))
     parser.add_argument("--server", default=GALAXY, help="the Galaxy server (https)")
@@ -387,11 +442,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         lock = checks.load(args.lock)
         pins = pin_all(lock, _extra(args.extra), server=args.server)
-    except (PinError, net.FetchError, tarfile.TarError, ValueError) as exc:
+    except (PinError, net.FetchError, *bundle.UNREADABLE) as exc:
         sys.stderr.write(f"lock-collections: {exc}\n")
+        return 1
+    if not args.check and (changed := replaced(lock, pins)):
+        for line in changed:
+            sys.stderr.write(f"lock-collections: {line}; no file was written\n")
         return 1
     sys.stdout.write(render(pins, args.server, dt.datetime.now(dt.UTC)))
     if not args.check:
+        if not args.extra:
+            bundle.write_collections(args.lock.parent, [_bundled(p) for p in pins])
+            sys.stdout.write(f"# the artifacts and their NOTICE are in {bundle.COLLECTIONS_DIR}/\n")
         return 0
     found = differences(lock, pins)
     for line in found:

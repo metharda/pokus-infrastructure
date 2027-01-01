@@ -4,18 +4,16 @@ type: how-to
 audience: [operator]
 applies_to: {infra: ">=0.1"}
 last_verified: {date: null, rc: null, by: null}
-description: Install or update a lab from the release package of a vX.Y.Z tag, which carries the pinned Ansible collections, so bootstrap needs neither a Git clone nor Ansible Galaxy.
+description: Install or update a lab from the release package of a vX.Y.Z tag, so bootstrap needs no Git clone.
 ---
 
 # How to install from a release package
 
 Every release tag `vX.Y.Z` has a release package: a tarball of the
-repository's tree at that tag, plus `release/` with the pinned Ansible
-collection artifacts, their `NOTICE` and `RELEASE.json` (the tag, the commit
-and the repository's tree hash). Bootstrap runs from the unpacked package without
-`.git` and installs the collections from it, offline. Use it when the host
-cannot reach Ansible Galaxy, or when you want to install exactly a released
-version.
+repository's tree at that tag, plus `release/RELEASE.json` (the tag, the
+commit and the repository's tree hash). Bootstrap runs from the unpacked
+package without `.git`. Use it when you want to install exactly a released
+version without a clone.
 
 !!! note "Prerequisites"
     - The package `pokus-infrastructure-<version>.tar.gz` and its checksum
@@ -91,7 +89,8 @@ version.
     `infra_dirty` is `false`, and `repo_commit` and `infra_tree` equal
     `commit` and `infra_tree` in `release/RELEASE.json` of the package.
 
-2. Read the licenses of the bundled collections in `release/NOTICE`: the
+2. Read the licenses of the bundled Ansible collections in
+   `third_party/collections/NOTICE`: the
    license texts each artifact carries, the SPDX identifiers its files
    name, the licenses its metadata declares, the number of its files and
    every file that names no license.

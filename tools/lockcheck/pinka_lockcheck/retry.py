@@ -1,9 +1,9 @@
 """Another attempt for a transport error or a malformed answer, and only for those.
 
-Every path that downloads Ansible collections (``make setup``, ``make
-lock-collections``, ``make lock-check``'s collection artifacts, ``make
-release-package``; bootstrap from a checkout applies the same rule in
-``bootstrap/lib/tooling.sh``) runs each request through :class:`Policy`:
+Every path that downloads Ansible collections (``make lock-collections`` and
+``make lock-check``'s collection artifacts) runs each request through
+:class:`Policy`; bootstrap's downloads follow the same rule
+(``bootstrap/lib/tooling.sh``):
 
 * a transport error (:class:`pinka_lockcheck.net.FetchError` with
   ``transient``: no connection, a timeout, a connection that broke off, HTTP

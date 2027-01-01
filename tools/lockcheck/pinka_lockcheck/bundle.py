@@ -1,33 +1,28 @@
-"""The release package: the repository's tree at a tag with its pinned collections.
+"""The pinned Ansible collections in the repository, and the release package.
 
-A CI job on each
-``vX.Y.Z`` tag builds a tarball of the repository's tree at the tag
-(``git archive``) and adds ``release/``:
+``third_party/collections/`` holds Galaxy's artifact of every collection that
+``ansible_collections.artifacts`` of ``versions.lock.yml`` pins, the same
+bytes, so that nothing that installs them needs Galaxy; and ``NOTICE``, their
+licenses, built from the files in each artifact (license texts,
+``SPDX-License-Identifier`` lines, ``REUSE.toml`` annotations), not from the
+licenses a collection declares; a declared license that no file carries is
+listed as such. ``make lock-collections`` writes them along with the pins
+(:func:`write_collections`); :func:`collection_problems` compares them with
+the lock (``make lock-check``, the tests and the release package).
 
-* ``release/collections/``: the five Galaxy artifacts pinned in
-  ``ansible_collections.artifacts`` of ``versions.lock.yml``, the same bytes
-  (each downloaded, its sha256 and size compared with the lock, and checked
-  with :mod:`pinka_lockcheck.artifact`);
-* ``release/NOTICE``: their licenses, built from the files in each artifact
-  (license texts, ``SPDX-License-Identifier`` lines, ``REUSE.toml``
-  annotations), not from the licenses a collection declares; a declared
-  license that no file carries is listed as such;
-* ``release/RELEASE.json``: the tag, the commit, the tree hash and the
-  collections.
-
+A release package is a tarball of the repository's tree at a ``vX.Y.Z`` tag
+(``git archive``), which a CI job builds on each tag, with
+``release/RELEASE.json`` added: the tag, the commit and the tree hash.
 Bootstrap runs from the unpacked package without ``.git``: it computes the
 tree hash of the unpacked files with git (a temporary index, the tree's own
-``.gitignore`` and ``.gitattributes``, ``release/`` left out), treats a
-difference from ``RELEASE.json`` as a dirty tree, and installs the
-collections offline from ``release/collections/``. :func:`check_tree`
-checks the same things here (``make release-package-check``, ``make
-lock-check`` inside an unpacked package, ``make test-distros``). The
-tarballs are never committed to git.
+``.gitignore`` and ``.gitattributes``, ``release/`` left out) and treats a
+difference from ``RELEASE.json`` as a dirty tree. :func:`check_tree` checks
+the same things here (``make release-package-check``, ``make lock-check``
+inside an unpacked package, ``make test-distros``).
 """
 
 from __future__ import annotations
 
-import functools
 import gzip
 import hashlib
 import io
@@ -39,16 +34,19 @@ import subprocess
 import tarfile
 import tempfile
 import tomllib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+import zlib
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pinka_lockcheck import artifact, checks, net, retry
+import yaml
+
+from pinka_lockcheck import artifact, checks
 
 RELEASE_DIR = "release"
-COLLECTIONS_DIR = f"{RELEASE_DIR}/collections"
-NOTICE = f"{RELEASE_DIR}/NOTICE"
+COLLECTIONS_DIR = "third_party/collections"
+NOTICE = f"{COLLECTIONS_DIR}/NOTICE"
 RELEASE_JSON = f"{RELEASE_DIR}/RELEASE.json"
 PACKAGE_NAME = "pokus-infrastructure"
 FORMAT = 1
@@ -62,16 +60,18 @@ SPDX_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]*\Z")
 # Characters that end the identifier part of a comment line (closing markers).
 SPDX_END_RE = re.compile(r"\s*(?:\*/|-->|#\}|%\}|\"\"\"|''').*\Z")
 
-Fetch = Callable[[str], bytes]
+
+# What reading a damaged archive, JSON, YAML or text file raises.
+UNREADABLE = (tarfile.TarError, zlib.error, EOFError, OSError, ValueError, yaml.YAMLError)
 
 
 class PackageError(RuntimeError):
-    """A release package cannot be built; the message says why."""
+    """A pinned collection or a release package is refused; the message says why."""
 
 
 @dataclass(frozen=True)
 class Bundled:
-    """One pinned collection artifact in a package.
+    """One pinned collection artifact.
 
     Attributes:
         name: ``namespace.name``.
@@ -229,7 +229,7 @@ def _glob(path: str, pattern: str) -> bool:
 
 
 def notice(bundled: Sequence[Bundled]) -> str:
-    """``release/NOTICE``: the licenses of the bundled artifacts.
+    """``third_party/collections/NOTICE``: the licenses of the artifacts.
 
     Args:
         bundled: The artifacts, in the lock's order.
@@ -238,22 +238,23 @@ def notice(bundled: Sequence[Bundled]) -> str:
         The file's text.
     """
     lines = [
-        "NOTICE: the Ansible collections of this release package",
+        "NOTICE: the Ansible collections in this directory",
         "",
-        "release/collections/ holds the Ansible Galaxy artifacts pinned in",
-        "versions.lock.yml (ansible_collections.artifacts), unchanged: the same",
-        "bytes and the same sha256 as on Galaxy. Each artifact keeps its own",
-        "license texts inside it. This list is built from the files of each",
-        "artifact (its license texts, the SPDX-License-Identifier lines of its",
-        "files and its REUSE.toml annotations), not from the licenses the",
-        "collection declares in its metadata.",
+        "These are the Ansible Galaxy artifacts pinned in versions.lock.yml",
+        "(ansible_collections.artifacts), unchanged: the same bytes and the same",
+        "sha256 as on Galaxy. make lock-collections writes them and this file; do",
+        "not edit either. Each artifact keeps its own license texts inside it.",
+        "",
+        "This list is built from the files of each artifact (its license texts,",
+        "the SPDX-License-Identifier lines of its files and its REUSE.toml",
+        "annotations), not from the licenses it declares in its metadata.",
     ]
     for b in bundled:
         facts = survey(b.name, b.version, b.data)
         lines += [
             "",
             f"{b.name} {b.version}",
-            f"  file: {COLLECTIONS_DIR}/{b.file}",
+            f"  file: {b.file}",
             f"  sha256: {b.sha256}",
             f"  source: {b.url}",
             "  license texts in the artifact:",
@@ -277,53 +278,31 @@ def notice(bundled: Sequence[Bundled]) -> str:
 # --- the collections of the lock --------------------------------------------------------------
 
 
-def pinned(doc: Mapping[str, Any]) -> list[tuple[str, str, str, str, int]]:
-    """The lock's pins: ``(name, version, url, sha256, size)`` in the lock's order.
-
-    Raises:
-        PackageError: If a locked collection has no verified pin.
-    """
-    section = doc["ansible_collections"]
-    artifacts = section.get("artifacts") or {}
-    found = []
-    for name, version in section["collections"].items():
-        entry = artifacts.get(name) or {}
-        url, sha256, size = entry.get("url"), entry.get("sha256"), entry.get("size")
-        if not checks._verified(url, sha256) or not isinstance(size, int):
-            raise PackageError(f"{name} {version} has no verified artifact pin in the lock")
-        found.append((str(name), str(version), str(url), str(sha256), size))
-    return found
+# ``(name, version, url, sha256, size)``.
+PinRow = tuple[str, str, str, str, int]
 
 
-def collect(
-    doc: Mapping[str, Any], fetch: Fetch = net.download, policy: retry.Policy = retry.DEFAULT
-) -> list[Bundled]:
-    """Download every pinned artifact and keep it only if it matches its pin.
-
-    A download is tried again after a transport error
-    (:mod:`pinka_lockcheck.retry`); an artifact that differs from its pin is
-    not.
-
-    Args:
-        doc: Lock document.
-        fetch: ``url -> content``.
-        policy: How often to try a download.
+def pinned(doc: Mapping[str, Any]) -> tuple[list[PinRow], list[str]]:
+    """The lock's pins, in the lock's order.
 
     Returns:
-        The artifacts, in the lock's order.
-
-    Raises:
-        PackageError: If a pin is unverified, a download fails, or an artifact
-            differs from its pin or fails its check.
+        The verified pins, and one line per locked collection without one.
     """
-    bundled = []
-    for name, version, url, sha256, size in pinned(doc):
-        try:
-            data = policy.run(functools.partial(fetch, url), f"download {url}")
-        except net.FetchError as exc:
-            raise PackageError(f"{name} {version}: download failed: {exc}") from exc
-        bundled.append(verify(name, version, url, sha256, size, data))
-    return bundled
+    section = checks.mapping(doc.get("ansible_collections"))
+    collections = checks.mapping(section.get("collections"))
+    artifacts = checks.mapping(section.get("artifacts"))
+    if not collections:
+        return [], ["the lock names no collections (ansible_collections.collections)"]
+    found: list[PinRow] = []
+    problems: list[str] = []
+    for name, version in collections.items():
+        entry = checks.mapping(artifacts.get(name))
+        url, sha256, size = entry.get("url"), entry.get("sha256"), entry.get("size")
+        if checks._verified(url, sha256) and isinstance(size, int):
+            found.append((str(name), str(version), str(url), str(sha256), size))
+        else:
+            problems.append(f"{name} {version} has no verified artifact pin in the lock")
+    return found, problems
 
 
 def verify(  # noqa: PLR0917 - the fields of one pin, and the artifact
@@ -341,9 +320,99 @@ def verify(  # noqa: PLR0917 - the fields of one pin, and the artifact
         raise PackageError(f"{name} {version}: size is {len(data)}, pinned {size}")
     try:
         artifact.check(name, version, data)
-    except (artifact.ArtifactError, tarfile.TarError) as exc:
+    except (artifact.ArtifactError, *UNREADABLE) as exc:
         raise PackageError(f"{name} {version}: the artifact is refused: {exc}") from exc
     return Bundled(name, version, url, sha256, size, data)
+
+
+def _read(  # noqa: PLR0917 - the fields of one pin
+    root: Path, name: str, version: str, url: str, sha256: str, size: int
+) -> Bundled:
+    """A pin's artifact in a tree's ``third_party/collections/``, checked.
+
+    Raises:
+        PackageError: If it is missing, differs from its pin or fails its check.
+    """
+    file = Bundled(name, version, url, sha256, size, b"").file
+    try:
+        data = (root / COLLECTIONS_DIR / file).read_bytes()
+    except OSError as exc:
+        raise PackageError(f"{name} {version}: {COLLECTIONS_DIR}/{file}: {exc}") from exc
+    return verify(name, version, url, sha256, size, data)
+
+
+def read_collections(root: Path, doc: Mapping[str, Any]) -> list[Bundled]:
+    """The artifacts in a tree's ``third_party/collections/``, each checked against its pin.
+
+    Args:
+        root: The tree.
+        doc: Lock document.
+
+    Returns:
+        The artifacts, in the lock's order.
+
+    Raises:
+        PackageError: If a pin is unverified, or an artifact is missing, differs
+            from its pin or fails its check.
+    """
+    pins, problems = pinned(doc)
+    if problems:
+        raise PackageError("; ".join(problems))
+    return [_read(root, *pin) for pin in pins]
+
+
+def collection_problems(root: Path, doc: Mapping[str, Any]) -> list[str]:
+    """Every difference between a tree's ``third_party/collections/`` and the lock.
+
+    Args:
+        root: The tree.
+        doc: Lock document.
+
+    Returns:
+        One line per problem: a locked collection without a verified pin, an
+        artifact that is missing, differs from its pin or fails its check, a
+        file that is none of them, or a ``NOTICE`` that is not the one built
+        from the artifacts (compared only when they are right).
+    """
+    pins, problems = pinned(doc)
+    bundled: list[Bundled] = []
+    for pin in pins:
+        try:
+            bundled.append(_read(root, *pin))
+        except PackageError as exc:
+            problems.append(str(exc))
+    unpinned = bool(problems)
+    wanted = {Bundled(*pin, b"").file for pin in pins} | {Path(NOTICE).name}
+    directory = root / COLLECTIONS_DIR
+    there = {p.name for p in directory.iterdir()} if directory.is_dir() else set()
+    if extra := sorted(there - wanted):
+        problems.append(f"{COLLECTIONS_DIR}: not pinned in the lock: {', '.join(extra)}")
+    if unpinned or len(bundled) < len(pins):
+        return problems
+    try:
+        text = (root / NOTICE).read_text(encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        return [*problems, f"{NOTICE}: {exc}"]
+    if text != notice(bundled):
+        problems.append(f"{NOTICE} is not the notice built from the artifacts")
+    return problems
+
+
+def write_collections(root: Path, bundled: Sequence[Bundled]) -> None:
+    """Write the artifacts and their ``NOTICE``, and delete the artifacts they replace.
+
+    Args:
+        root: The tree.
+        bundled: Every pinned artifact, checked, in the lock's order.
+    """
+    text = notice(bundled)
+    directory = root / COLLECTIONS_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    for b in bundled:
+        (directory / b.file).write_bytes(b.data)
+    (root / NOTICE).write_text(text, encoding="utf-8")
+    for old in set(directory.glob("*.tar.gz")) - {directory / b.file for b in bundled}:
+        old.unlink()
 
 
 # --- git ----------------------------------------------------------------------------------------
@@ -433,10 +502,6 @@ class Source:
         """The repository's tree at the commit, for ``git archive``."""
         return f"{self.commit}:"
 
-    def path(self, name: str) -> str:
-        """A file of the repository's tree at the commit, for ``git show``."""
-        return f"{self.commit}:{name}"
-
     @property
     def version(self) -> str:
         """The package's version: the tag's ``X.Y.Z``, or ``0.0.0+<commit>``."""
@@ -479,7 +544,7 @@ def source(infra: Path, *, tag: str | None = None, ref: str = "HEAD") -> Source:
 # --- the package ----------------------------------------------------------------------------------
 
 
-def release_json(src: Source, bundled: Sequence[Bundled], notice_text: str) -> str:
+def release_json(src: Source) -> str:
     """``release/RELEASE.json``: one key per line, so bootstrap reads it with sed."""
     record = {
         "format": FORMAT,
@@ -487,18 +552,6 @@ def release_json(src: Source, bundled: Sequence[Bundled], notice_text: str) -> s
         "version": src.version,
         "commit": src.commit,
         "infra_tree": src.tree,
-        "notice_sha256": hashlib.sha256(notice_text.encode()).hexdigest(),
-        "collections": [
-            {
-                "name": b.name,
-                "version": b.version,
-                "file": f"{COLLECTIONS_DIR}/{b.file}",
-                "url": b.url,
-                "sha256": b.sha256,
-                "size": b.size,
-            }
-            for b in bundled
-        ],
     }
     return json.dumps(record, indent=2) + "\n"
 
@@ -516,46 +569,39 @@ def _normalized(info: tarfile.TarInfo, name: str, mtime: int) -> tarfile.TarInfo
     return info
 
 
-def build(
-    infra: Path,
-    out: Path,
-    *,
-    tag: str | None = None,
-    ref: str = "HEAD",
-    fetch: Fetch = net.download,
-    policy: retry.Policy = retry.DEFAULT,
-) -> Path:
+def build(infra: Path, out: Path, *, tag: str | None = None, ref: str = "HEAD") -> Path:
     """Build the release package of a tag (or of a commit, for tests).
 
-    The repository's tree comes from ``git archive`` (tracked files only); the
-    lock read is the one at that commit, so the package is consistent with
-    itself. The tarball is reproducible: sorted members, the commit time as
-    every mtime, owner root, no gzip timestamp.
+    The repository's tree comes from ``git archive`` (tracked files only). Its
+    collections must match its own lock (:func:`collection_problems`). The
+    tarball is reproducible: sorted members, the commit time as every mtime,
+    owner root, no gzip timestamp.
 
     Args:
         infra: The root of a git checkout.
         out: Output directory; the package and its ``.sha256`` go there.
         tag: The release tag, or None.
         ref: The commit when no tag is given.
-        fetch: ``url -> content`` (Galaxy).
-        policy: How often to try a download (:func:`collect`).
 
     Returns:
         The package.
 
     Raises:
-        PackageError: If anything cannot be resolved, downloaded or checked.
+        PackageError: If anything cannot be resolved or does not check out.
     """
     src = source(infra, tag=tag, ref=ref)
     root_dir = _repo_root(infra)
     archive = _git(["archive", "--format=tar", src.tree_ish], cwd=root_dir)
-    doc = checks.load_text(_git(["show", src.path("versions.lock.yml")], cwd=root_dir).decode())
-    bundled = collect(doc, fetch, policy)
-    notice_text = notice(bundled)
-    record = release_json(src, bundled, notice_text)
+    with tempfile.TemporaryDirectory() as tmp, tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        try:
+            tar.extractall(tmp, filter="data")
+            problems = collection_problems(Path(tmp), checks.load(Path(tmp, "versions.lock.yml")))
+        except UNREADABLE as exc:
+            raise PackageError(f"the tree at {src.commit}: {exc}") from exc
+    if problems:
+        raise PackageError("; ".join(problems))
+    record = release_json(src)
     prefix = f"{PACKAGE_NAME}-{src.version}"
-    extra: dict[str, bytes] = {NOTICE: notice_text.encode(), RELEASE_JSON: record.encode()}
-    extra.update({f"{COLLECTIONS_DIR}/{b.file}": b.data for b in bundled})
     out.mkdir(parents=True, exist_ok=True)
     package = out / f"{prefix}.tar.gz"
     members: list[tuple[tarfile.TarInfo, bytes | None]] = []
@@ -567,14 +613,12 @@ def build(
             extracted = tar.extractfile(info) if info.isfile() else None
             content = extracted.read() if extracted is not None else None
             members.append((_normalized(info, name, src.time), content))
-    for directory in (RELEASE_DIR, COLLECTIONS_DIR):
-        info = tarfile.TarInfo(f"{prefix}/{directory}")
-        info.type = tarfile.DIRTYPE
-        members.append((_normalized(info, info.name, src.time), None))
-    for path, content in extra.items():
-        info = tarfile.TarInfo(f"{prefix}/{path}")
-        info.size = len(content)
-        members.append((_normalized(info, info.name, src.time), content))
+    info = tarfile.TarInfo(f"{prefix}/{RELEASE_DIR}")
+    info.type = tarfile.DIRTYPE
+    members.append((_normalized(info, info.name, src.time), None))
+    info = tarfile.TarInfo(f"{prefix}/{RELEASE_JSON}")
+    info.size = len(record.encode())
+    members.append((_normalized(info, info.name, src.time), record.encode()))
     members.sort(key=lambda m: m[0].name)
     raw = io.BytesIO()
     with (
@@ -605,19 +649,16 @@ def unpack(package: Path, dest: Path) -> Path:
                     f"{package.name}: expected one top directory, found {sorted(roots)}"
                 )
             tar.extractall(dest, filter="data")
-    except (tarfile.TarError, OSError) as exc:
+    except UNREADABLE as exc:
         raise PackageError(f"{package.name}: {exc}") from exc
     return dest / roots.pop()
 
 
-def check_tree(root: Path) -> list[str]:  # noqa: PLR0912, PLR0915 - one check per part of the package
+def check_tree(root: Path) -> list[str]:
     """Every problem of an unpacked package (empty: it checks out).
 
-    Checks ``RELEASE.json`` against the tree (its tree hash), against the
-    package's own lock (every collection pinned there, nothing else, the
-    same sha256 and size), every bundled artifact (its sha256 and
-    :func:`artifact.check`), and ``NOTICE`` against the one built again
-    from the artifacts.
+    Checks ``RELEASE.json`` against the tree (its tree hash), and the tree's
+    collections against its own lock (:func:`collection_problems`).
 
     Args:
         root: The unpacked package.
@@ -630,6 +671,8 @@ def check_tree(root: Path) -> list[str]:  # noqa: PLR0912, PLR0915 - one check p
         record = json.loads((root / RELEASE_JSON).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return [f"{RELEASE_JSON}: {exc}"]
+    if not isinstance(record, dict):
+        return [f"{RELEASE_JSON}: not a JSON object"]
     if record.get("format") != FORMAT:
         problems.append(f"{RELEASE_JSON}: format {record.get('format')!r}, expected {FORMAT}")
     tag = record.get("tag")
@@ -650,52 +693,9 @@ def check_tree(root: Path) -> list[str]:  # noqa: PLR0912, PLR0915 - one check p
             )
     try:
         doc = checks.load(root / "versions.lock.yml")
-        pins = pinned(doc)
-    except (OSError, ValueError, PackageError) as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         return [*problems, f"versions.lock.yml: {exc}"]
-    listed = {str(c.get("name")): c for c in record.get("collections") or []}
-    present = (
-        sorted(p.name for p in (root / COLLECTIONS_DIR).glob("*"))
-        if (root / COLLECTIONS_DIR).is_dir()
-        else []
-    )
-    bundled: list[Bundled] = []
-    for name, version, url, sha256, size in pins:
-        entry = Bundled(name, version, url, sha256, size, b"")
-        want = {
-            "name": name,
-            "version": version,
-            "file": f"{COLLECTIONS_DIR}/{entry.file}",
-            "url": url,
-            "sha256": sha256,
-            "size": size,
-        }
-        if listed.get(name) != want:
-            problems.append(
-                f"{RELEASE_JSON}: {name} is {listed.get(name)!r}, the lock pins {want!r}"
-            )
-        path = root / COLLECTIONS_DIR / entry.file
-        try:
-            bundled.append(verify(name, version, url, sha256, size, path.read_bytes()))
-        except (OSError, PackageError) as exc:
-            problems.append(f"{COLLECTIONS_DIR}/{entry.file}: {exc}")
-    extra = sorted(set(present) - {Bundled(*p, b"").file for p in pins})
-    if extra:
-        problems.append(f"{COLLECTIONS_DIR}: not pinned in the lock: {', '.join(extra)}")
-    if unlisted := sorted(set(listed) - {p[0] for p in pins}):
-        problems.append(f"{RELEASE_JSON}: collections not locked: {', '.join(unlisted)}")
-    if len(bundled) == len(pins):
-        expected = notice(bundled)
-        try:
-            text = (root / NOTICE).read_text(encoding="utf-8")
-        except OSError as exc:
-            problems.append(f"{NOTICE}: {exc}")
-        else:
-            if text != expected:
-                problems.append(f"{NOTICE} is not the notice built from the bundled artifacts")
-            if hashlib.sha256(text.encode()).hexdigest() != record.get("notice_sha256"):
-                problems.append(f"{RELEASE_JSON}: notice_sha256 does not match {NOTICE}")
-    return problems
+    return problems + collection_problems(root, doc)
 
 
 def check_package(package: Path) -> list[str]:
@@ -706,54 +706,6 @@ def check_package(package: Path) -> list[str]:
         except PackageError as exc:
             return [str(exc)]
         return check_tree(root)
-
-
-def artifacts_of(location: str, fetch: Fetch = net.download) -> dict[str, bytes]:
-    """The bundled artifacts of a package (a tarball, its URL, or an unpacked tree).
-
-    Only members under ``release/collections/`` are read, into memory;
-    nothing is extracted. The caller checks each against the lock.
-
-    Args:
-        location: A ``.tar.gz`` file, an ``https://`` URL of one, or a directory.
-        fetch: ``url -> content``.
-
-    Returns:
-        Content by file name.
-
-    Raises:
-        PackageError: If the package cannot be read.
-    """
-    if location.startswith("https://"):
-        try:
-            data = fetch(location)
-        except net.FetchError as exc:
-            raise PackageError(f"download failed: {exc}") from exc
-        return _artifacts_in(io.BytesIO(data), location)
-    package = Path(location)
-    if package.is_dir():
-        directory = package / COLLECTIONS_DIR
-        return {p.name: p.read_bytes() for p in sorted(directory.glob("*.tar.gz")) if p.is_file()}
-    try:
-        with package.open("rb") as handle:
-            return _artifacts_in(handle, package.name)
-    except OSError as exc:
-        raise PackageError(f"{package}: {exc}") from exc
-
-
-def _artifacts_in(handle: Any, label: str) -> dict[str, bytes]:  # noqa: ANN401 - a binary file
-    found: dict[str, bytes] = {}
-    try:
-        with tarfile.open(fileobj=handle, mode="r:gz") as tar:
-            for info in tar:
-                parts = info.name.split("/")
-                if len(parts) == 4 and "/".join(parts[1:3]) == COLLECTIONS_DIR and info.isfile():  # noqa: PLR2004 - root/release/collections/file
-                    extracted = tar.extractfile(info)
-                    if extracted is not None:
-                        found[parts[3]] = extracted.read()
-    except (tarfile.TarError, OSError) as exc:
-        raise PackageError(f"{label}: {exc}") from exc
-    return found
 
 
 def describe(problems: Iterable[str]) -> str:

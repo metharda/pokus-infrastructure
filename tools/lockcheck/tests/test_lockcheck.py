@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import pinka_image_files as image_files
 import pytest
 from retry_testlib import quick
 
-from pinka_lockcheck import artifact, baseimage, checks, cli, devsetup, net, openpgp
+from pinka_lockcheck import artifact, baseimage, bundle, checks, cli, devsetup, net, openpgp
 
 INFRA = Path(__file__).resolve().parents[3]
 KEYS = Path(__file__).resolve().parent / "test-keys"
@@ -496,20 +497,13 @@ def test_the_pinned_uv_is_installed_like_bootstrap_does() -> None:
     assert entry["format"] == "tar.gz"
 
 
-# --- the collections of make setup: Galaxy, or a release package ---------------------------
+# --- the collections of make setup ------------------------------------------------------------
 
 
 GALAXY_BIN = Path(sys.executable).parent / "ansible-galaxy"
 DEMO = "pinkatest.demo"
 DEMO_URL = "https://galaxy.example.com/download/pinkatest-demo-1.0.0.tar.gz"
 DEMO_FILE = "pinkatest-demo-1.0.0.tar.gz"
-
-
-def closed_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port: int = probe.getsockname()[1]
-    return port  # closed again: nothing listens there
 
 
 def galaxy_env(tmp_path: Path) -> dict[str, str]:
@@ -522,7 +516,7 @@ def galaxy_env(tmp_path: Path) -> dict[str, str]:
 
 @pytest.fixture
 def demo(tmp_path: Path) -> dict[str, Any]:
-    """A collection built by ansible-galaxy, its lock pin and its requirements."""
+    """A repository with a collection built by ansible-galaxy, and its lock pin."""
     env = galaxy_env(tmp_path)
     source = tmp_path / "source"
     subprocess.run(  # noqa: S603 - the venv's ansible-galaxy
@@ -568,7 +562,18 @@ def demo(tmp_path: Path) -> dict[str, Any]:
             },
         }
     }
-    return {"doc": doc, "content": content, "requirements": requirements, "env": env}
+    root = tmp_path / "repository"
+    stored = root / bundle.COLLECTIONS_DIR / DEMO_FILE
+    stored.parent.mkdir(parents=True)
+    stored.write_bytes(content)
+    return {
+        "doc": doc,
+        "content": content,
+        "requirements": requirements,
+        "env": env,
+        "root": root,
+        "stored": stored,
+    }
 
 
 def recorder(calls: list[list[str]]) -> devsetup.Runner:
@@ -590,39 +595,20 @@ def run_galaxy(env: dict[str, str]) -> Any:
     return run
 
 
-def package_tree(tmp_path: Path, content: bytes) -> Path:
-    """An unpacked release package holding only the demo artifact."""
-    root = tmp_path / "package"
-    (root / "release" / "collections").mkdir(parents=True)
-    (root / "release" / "collections" / DEMO_FILE).write_bytes(content)
-    return root
-
-
-def test_galaxy_unreachable_installs_from_a_release_package(
-    tmp_path: Path, demo: dict[str, Any]
+def test_setup_installs_the_repositorys_artifact_offline(
+    tmp_path: Path, demo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Galaxy does not answer (nothing listens on its port): setup takes the
-    # artifact from the release package, compares it with the lock's pin,
-    # checks it, installs it, and ansible-galaxy verifies it.
+    # Nothing is asked for over the network; ansible-galaxy installs the
+    # artifact and then verifies it.
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("a request")
+
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setattr(net, "download", refused)
     dest = tmp_path / "collections"
-    log: list[str] = []
-    installed = devsetup.install_collections(
-        demo["doc"],
-        demo["requirements"],
-        dest,
-        tmp_path / "downloads",
-        galaxy="ansible-galaxy",
-        package=str(package_tree(tmp_path, demo["content"])),
-        server=f"https://127.0.0.1:{closed_port()}",
-        run=run_galaxy(demo["env"]),
-        policy=quick(log),
+    devsetup.install_collections(
+        demo["doc"], demo["root"], dest, galaxy="ansible-galaxy", run=run_galaxy(demo["env"])
     )
-    assert installed == devsetup.Installed("package", [])
-    # Asked three times before the package is taken, every attempt logged.
-    asked = [line for line in log if " answering: attempt " in line]
-    assert [line.split(": attempt ")[1][:6] for line in asked] == ["1 of 3"] * 2 + [
-        "2 of 3"
-    ] * 2 + ["3 of 3"] * 2
     assert (dest / "ansible_collections" / "pinkatest" / "demo" / "FILES.json").is_file()
     verify = subprocess.run(  # noqa: S603 - the venv's ansible-galaxy
         [
@@ -644,256 +630,81 @@ def test_galaxy_unreachable_installs_from_a_release_package(
     assert verify.returncode == 0, verify.stdout + verify.stderr
 
 
-@pytest.mark.parametrize("case", ["tampered", "unpinned", "missing", "no package"])
-def test_without_galaxy_only_a_package_matching_the_pins_installs(
-    tmp_path: Path, demo: dict[str, Any], case: str
-) -> None:
-    doc = copy.deepcopy(demo["doc"])
-    content = demo["content"]
-    message = {
-        "tampered": (
-            r"differs from the lock's pin \(not retried\): expected sha256 \w+ and size \d+,"
-            r" actual sha256 \w+ and size \d+"
-        ),
-        "unpinned": "has no verified pin in versions.lock.yml",
-        "missing": f"no artifact of {DEMO} 1.0.0",
-        "no package": "Galaxy is unreachable .* and no release package was given",
-    }[case]
-    if case == "tampered":
-        content = content + b"x"
-    elif case == "unpinned":
-        doc["ansible_collections"]["artifacts"][DEMO]["sha256"] = "TODO(verify)"
-    package = package_tree(tmp_path, content)
-    if case == "missing":
-        (package / "release" / "collections" / DEMO_FILE).unlink()
+def test_exactly_the_checked_artifacts_are_installed(tmp_path: Path, demo: dict[str, Any]) -> None:
     calls: list[list[str]] = []
     dest = tmp_path / "collections"
+    devsetup.install_collections(
+        demo["doc"], demo["root"], dest, galaxy="ansible-galaxy", run=recorder(calls)
+    )
+    install = ["collection", "install", "--force", "--offline", "--no-deps"]
+    assert calls == [["ansible-galaxy", *install, "-p", str(dest), str(demo["stored"])]]
+
+
+@pytest.mark.parametrize(
+    "case", ["tampered", "size", "unpinned", "missing", "absolute link", "escaping link"]
+)
+def test_an_artifact_that_does_not_match_its_pin_or_is_refused_installs_nothing(
+    tmp_path: Path, demo: dict[str, Any], case: str
+) -> None:
+    entry = demo["doc"]["ansible_collections"]["artifacts"][DEMO]
+    message = {
+        "tampered": "sha256 is [0-9a-f]{64}, pinned [0-9a-f]{64}",
+        "size": "size is",
+        "unpinned": "has no verified artifact pin",
+        "missing": "No such file",
+    }.get(case, "the artifact is refused")
+    if case == "tampered":
+        demo["stored"].write_bytes(demo["content"] + b"x")
+    elif case == "size":
+        entry["size"] += 1
+    elif case == "unpinned":
+        entry["sha256"] = "TODO(verify)"
+    elif case == "missing":
+        demo["stored"].unlink()
+    else:
+        linkname = "/etc/passwd" if case == "absolute link" else "../../outside.sh"
+        bad = collection_testlib.artifact(
+            DEMO, "1.0.0", {"README.md": b"demo"}, links={"tests/link.sh": linkname}
+        )
+        # Pinned as it is, so only the artifact check can refuse it.
+        entry.update(sha256=hashlib.sha256(bad).hexdigest(), size=len(bad))
+        demo["stored"].write_bytes(bad)
+    calls: list[list[str]] = []
     with pytest.raises(checks.FetchRefusedError, match=message):
         devsetup.install_collections(
-            doc,
-            demo["requirements"],
-            dest,
-            tmp_path / "downloads",
+            demo["doc"],
+            demo["root"],
+            tmp_path / "collections",
             galaxy="ansible-galaxy",
-            package=None if case == "no package" else str(package),
-            reachable=lambda url: False,
             run=recorder(calls),
-            policy=quick(),
         )
-    assert calls == []  # nothing was installed
-    assert not dest.exists()
-
-
-SERVER = "https://galaxy.example.com"
-VERSION_URL = f"{SERVER}/api/v3/collections/pinkatest/demo/versions/1.0.0/"
-
-
-def galaxy(
-    content: bytes,
-    fetched: list[str],
-    *,
-    claimed: str | None = None,
-    first: dict[str, list[bytes | Exception]] | None = None,
-) -> Any:
-    """Galaxy's API with the demo collection, as ``make setup`` asks it.
-
-    Args:
-        content: The demo artifact.
-        fetched: Receives every URL asked for.
-        claimed: The sha256 Galaxy publishes (the content's by default).
-        first: Answers given before the real one, per URL: content returned
-            or an error raised.
-    """
-    queued = {url: list(answers) for url, answers in (first or {}).items()}
-
-    def fetch(url: str) -> bytes:
-        fetched.append(url)
-        if queued.get(url):
-            answer = queued[url].pop(0)
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
-        if url == f"{SERVER}/api/":
-            return json.dumps({"available_versions": {"v3": "v3/"}}).encode()
-        if url == VERSION_URL:
-            sha256 = claimed or hashlib.sha256(content).hexdigest()
-            body = {"download_url": f"/download/{DEMO_FILE}", "artifact": {"sha256": sha256}}
-            return json.dumps(body).encode()
-        if url == DEMO_URL:
-            return content
-        raise net.FetchError(f"{url}: HTTP 404")
-
-    return fetch
-
-
-def from_galaxy(
-    tmp_path: Path, demo: dict[str, Any], fetch: Any, calls: list[list[str]], **kwargs: Any
-) -> devsetup.Installed:
-    """make setup's install while Galaxy (the fake one) answers."""
-    return devsetup.install_collections(
-        kwargs.pop("doc", demo["doc"]),
-        demo["requirements"],
-        tmp_path / "collections",
-        tmp_path / "downloads",
-        galaxy="ansible-galaxy",
-        server=SERVER,
-        reachable=lambda url: url == f"{SERVER}/api/",
-        fetch=fetch,
-        run=recorder(calls),
-        **kwargs,
-    )
+    assert calls == []
 
 
 def test_the_demo_artifact_carries_an_internal_link(demo: dict[str, Any]) -> None:
-    # What the tests below check: ansible-galaxy kept the link as a link.
+    # What the tests above check: ansible-galaxy kept the link as a link.
     with tarfile.open(fileobj=io.BytesIO(demo["content"]), mode="r:gz") as tar:
         link = tar.getmember("tests/utils/shippable/aix.sh")
     assert link.issym() and link.linkname == "remote.sh"
     assert artifact.check(DEMO, "1.0.0", demo["content"])["name"] == "demo"
 
 
-def test_galaxy_reachable_downloads_checks_and_installs_offline(
-    tmp_path: Path, demo: dict[str, Any]
-) -> None:
-    # The artifact comes from Galaxy's API, asked the way ansible-galaxy does
-    # (pinka_lockcheck.lockcollections); ansible-galaxy only installs it offline.
-    calls: list[list[str]] = []
-    fetched: list[str] = []
-    source = from_galaxy(
-        tmp_path,
-        demo,
-        galaxy(demo["content"], fetched),
-        calls,
-        package=str(tmp_path / "unused"),  # never read while Galaxy answers
-        policy=quick(),
-    )
-    assert source == devsetup.Installed("galaxy", [])
-    assert fetched == [f"{SERVER}/api/", VERSION_URL, DEMO_URL]
-    install = ["collection", "install", "--force", "--offline", "--no-deps"]
-    tarball = str(tmp_path / "downloads" / "galaxy" / DEMO_FILE)
-    assert calls == [["ansible-galaxy", *install, "-p", str(tmp_path / "collections"), tarball]]
+def test_the_collections_in_the_repository_are_those_of_the_lock(lock: dict[str, Any]) -> None:
+    assert bundle.collection_problems(INFRA, lock) == []
 
 
-@pytest.mark.parametrize(
-    "first",
-    [
-        [net.FetchError("HTTP 503", transient=True)],
-        [b"{}", b"not json"],  # malformed: no download_url, then not JSON
-        [net.FetchError("connection reset", transient=True), b"[]"],
-    ],
-    ids=["503", "malformed", "reset-then-list"],
-)
-def test_a_transport_error_or_a_malformed_answer_is_asked_again(
-    tmp_path: Path, demo: dict[str, Any], first: list[bytes | Exception]
-) -> None:
-    calls: list[list[str]] = []
-    fetched: list[str] = []
-    log: list[str] = []
-    waits: list[float] = []
-    fetch = galaxy(demo["content"], fetched, first={VERSION_URL: first})
-    source = from_galaxy(tmp_path, demo, fetch, calls, policy=quick(log, waits))
-    assert source == devsetup.Installed("galaxy", [])
-    assert fetched.count(VERSION_URL) == len(first) + 1
-    assert waits == [5.0, 15.0][: len(first)]  # increasing delays
-    failed = [
-        line for line in log if line.startswith(f"Galaxy: GET {VERSION_URL}") and "failed" in line
-    ]
-    assert len(failed) == len(first)
-    assert f"Galaxy: GET {VERSION_URL}: attempt {len(first) + 1} of 3" in log
-    assert len(calls) == 1  # installed once, after the answer came
-
-
-def test_three_failed_attempts_install_nothing(tmp_path: Path, demo: dict[str, Any]) -> None:
-    calls: list[list[str]] = []
-    fetched: list[str] = []
-    log: list[str] = []
-    error = net.FetchError(f"{DEMO_URL}: HTTP 502", transient=True)
-    fetch = galaxy(demo["content"], fetched, first={DEMO_URL: [error] * 3})
-    with pytest.raises(checks.FetchRefusedError, match=r"Galaxy: .*HTTP 502"):
-        from_galaxy(tmp_path, demo, fetch, calls, policy=quick(log))
-    assert fetched.count(DEMO_URL) == 3
-    assert log[-1] == f"Galaxy: download {DEMO_URL}: attempt 3 of 3 failed: {error}; none left"
-    assert calls == []  # nothing was installed
-
-
-@pytest.mark.parametrize("status", ["HTTP 404", "certificate refused"])
-def test_any_other_error_stops_at_once(tmp_path: Path, demo: dict[str, Any], status: str) -> None:
-    calls: list[list[str]] = []
-    fetched: list[str] = []
-    fetch = galaxy(demo["content"], fetched, first={DEMO_URL: [net.FetchError(status)]})
-    with pytest.raises(checks.FetchRefusedError, match=status):
-        from_galaxy(tmp_path, demo, fetch, calls, policy=quick())
-    assert fetched.count(DEMO_URL) == 1
-    assert calls == []
-
-
-def test_a_sha256_that_differs_from_galaxys_is_not_retried(
-    tmp_path: Path, demo: dict[str, Any]
-) -> None:
-    calls: list[list[str]] = []
-    fetched: list[str] = []
-    actual = hashlib.sha256(demo["content"]).hexdigest()
-    fetch = galaxy(demo["content"], fetched, claimed="0" * 64)
-    message = f"not retried\\): expected {'0' * 64}, actual {actual}"
-    with pytest.raises(checks.FetchRefusedError, match=message):
-        from_galaxy(tmp_path, demo, fetch, calls, policy=quick())
-    assert fetched.count(DEMO_URL) == 1
-    assert calls == []
-
-
-@pytest.mark.parametrize("how", ["absolute", "escaping"])
-def test_a_refused_artifact_from_galaxy_installs_nothing(
-    tmp_path: Path, demo: dict[str, Any], how: str
-) -> None:
-    linkname = "/etc/passwd" if how == "absolute" else "../../outside.sh"
-    bad = collection_testlib.artifact(
-        DEMO, "1.0.0", {"README.md": b"demo"}, links={"tests/link.sh": linkname}
-    )
-    # Pinned as it is, so only the artifact check can refuse it.
-    doc = copy.deepcopy(demo["doc"])
-    doc["ansible_collections"]["artifacts"][DEMO].update(
-        sha256=hashlib.sha256(bad).hexdigest(), size=len(bad)
-    )
-    calls: list[list[str]] = []
-    with pytest.raises(checks.FetchRefusedError, match="the artifact is refused"):
-        from_galaxy(tmp_path, demo, galaxy(bad, []), calls, doc=doc, policy=quick())
-    assert calls == []  # nothing was installed
-
-
-def test_the_collection_artifacts_are_checked_by_lock_check(lock: dict[str, Any]) -> None:
-    # make lock-check downloads every locked collection's artifact like the
-    # binaries. Galaxy's artifact and its sha256 are the only pins: no
-    # GitHub-archive fallback is left.
-    wheres = [where for where, _, _ in checks._binary_assets(lock)]
+def test_lock_check_compares_galaxys_artifact_of_every_collection(lock: dict[str, Any]) -> None:
     section = lock["ansible_collections"]
-    assert [w for w in wheres if w.startswith("ansible_collections.")] == [
+    served = {a["url"]: a["sha256"] for a in section["artifacts"].values()}
+    assert len(served) == len(section["collections"])
+    assert checks.galaxy_findings(lock, served.__getitem__, quick()) == []
+    found = checks.galaxy_findings(lock, lambda _url: "0" * 64, quick())
+    assert [f.where for f in found] == [
         f"ansible_collections.artifacts.{name}" for name in section["artifacts"]
     ]
+    assert {f.severity for f in found} == {checks.ERROR}
+    # Galaxy's artifact and its sha256 are the only pins.
     assert set(section) == {"verified_on", "source", "collections", "artifacts"}
-
-
-@pytest.mark.parametrize("pinned", [True, False])
-def test_from_galaxy_the_artifact_must_match_its_pin(
-    tmp_path: Path, demo: dict[str, Any], pinned: bool
-) -> None:
-    # A pinned collection's Galaxy artifact must have the pinned sha256 and
-    # size; one not pinned yet (a maintainer pinning an upgrade) installs
-    # after its check and is named.
-    doc = copy.deepcopy(demo["doc"])
-    entry = doc["ansible_collections"]["artifacts"][DEMO]
-    if pinned:
-        entry["sha256"] = "0" * 64
-    else:
-        entry.update(url="TODO(verify)", sha256="TODO(verify)")
-    calls: list[list[str]] = []
-    fetch = galaxy(demo["content"], [])
-    if pinned:
-        with pytest.raises(checks.FetchRefusedError, match="differs from the lock's pin"):
-            from_galaxy(tmp_path, demo, fetch, calls, doc=doc, policy=quick())
-        assert calls == []  # nothing was installed
-    else:
-        installed = from_galaxy(tmp_path, demo, fetch, calls, doc=doc, policy=quick())
-        assert installed == devsetup.Installed("galaxy", [f"{DEMO} 1.0.0"])
 
 
 def test_every_locked_collection_has_exactly_one_artifact(lock: dict[str, Any]) -> None:
@@ -1076,6 +887,51 @@ def test_the_check_without_markers_passes_the_committed_lock_offline(
     assert "unverified value" not in out.out
     assert line in out.err
     assert summary.read_text() == f"### lock-check warnings\n\n{line}\n\n- none\n\n"
+
+
+def test_the_check_fails_on_every_difference_of_the_repositorys_collections(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("versions.lock.yml", "ansible/component-sources.yml"):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        shutil.copy(INFRA / name, tmp_path / name)
+    shutil.copytree(INFRA / bundle.COLLECTIONS_DIR, tmp_path / bundle.COLLECTIONS_DIR)
+    args = ["check", "--offline", "--skip-markers", "--lock", str(tmp_path / "versions.lock.yml")]
+    assert cli.main(args) == 0
+    missing, changed, *_ = sorted((tmp_path / bundle.COLLECTIONS_DIR).glob("*.tar.gz"))
+    missing.unlink()
+    changed.write_bytes(changed.read_bytes() + b"x")
+    (tmp_path / bundle.COLLECTIONS_DIR / "extra.tar.gz").write_bytes(b"x")
+    capsys.readouterr()
+    assert cli.main(args) == 1
+    out = capsys.readouterr().out
+    assert out.count(f"error: {bundle.COLLECTIONS_DIR}: ") == 3
+    for text in (f"{bundle.COLLECTIONS_DIR}/{missing.name}", "sha256 is", "extra.tar.gz"):
+        assert text in out
+    # A lock without the section is reported by its schema, not by a traceback.
+    (tmp_path / "versions.lock.yml").write_text("schema_version: 1\n")
+    capsys.readouterr()
+    assert cli.main(args) == 1
+    assert "'ansible_collections' is a required property" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", [None, [1], "x", {"ansible.posix": "x"}])
+@pytest.mark.parametrize("key", ["", "collections", "artifacts"])
+def test_a_malformed_collections_section_is_reported_by_the_schema(
+    key: str, value: object, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = checks.load(INFRA / "versions.lock.yml")
+    if key:
+        doc["ansible_collections"][key] = value
+    else:
+        doc["ansible_collections"] = value
+    lock = tmp_path / "versions.lock.yml"
+    lock.write_text(json.dumps(doc))
+    assert cli.main(["check", "--offline", "--skip-markers", "--lock", str(lock)]) == 1
+    of_the_schema = {str(f) for f in checks.schema_findings(doc)}
+    assert of_the_schema and of_the_schema <= set(capsys.readouterr().out.splitlines())
+    found = checks.galaxy_findings(doc, lambda _url: "0" * 64)
+    assert len(found) == (5 if key == "collections" else 0)
 
 
 def test_the_job_summary_lists_the_warnings_and_errors_still_fail(

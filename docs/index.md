@@ -36,4 +36,6 @@ component provisions.
 ## Licenses
 
 Code is licensed under Apache-2.0 (`LICENSE`); documentation is licensed under
-CC-BY-4.0 (`LICENSE-docs`).
+CC-BY-4.0 (`LICENSE-docs`). The Ansible collections in
+`third_party/collections/` keep licenses of their own, listed in the `NOTICE`
+there.

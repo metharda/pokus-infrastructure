@@ -118,23 +118,20 @@ $(VENV)/.synced: pyproject.toml uv.lock $(filter $(UV_PINNED),$(UV))
 
 # Every setup verifies the pinned collections and installs them again when
 # anything differs: a missing or changed file, an extra file, a version that is
-# not the locked one. They are downloaded from Galaxy (ansible-galaxy
-# collection download); when Galaxy is unreachable, they come from a release
-# package's bundled artifacts, given as COLLECTIONS_PACKAGE=<file, https URL or
-# unpacked tree>. Each artifact's sha256 and size must equal its pin in
+# not the locked one. They come from third_party/collections/, nothing is
+# downloaded. Each artifact's sha256 and size must equal its pin in
 # versions.lock.yml (ansible_collections.artifacts), and every artifact passes
 # the check make lock-collections and bootstrap apply
-# (pinka_lockcheck/artifact.py) before an offline install; a failed download,
-# pin or check stops setup. The same verification runs afterwards. No
-# formatter or linter may touch them (tools/repo-checks/tests/test_dev_tools.py).
+# (pinka_lockcheck/artifact.py) before an offline install; a failed pin or
+# check stops setup. The same verification runs afterwards. No formatter or
+# linter may touch the installed ones (tools/repo-checks/tests/test_dev_tools.py).
 .PHONY: dev-collections
 dev-collections: $(VENV)/.synced
 	@mkdir -p $(BUILD)
 	@if ! $(COLLECTIONS_VERIFY) >$(BUILD)/collections-verify.log 2>&1; then \
 	  echo "dev-collections: the installed collections differ from the lock (see $(BUILD)/collections-verify.log); installing them again"; \
-	  $(ANSIBLE_ENV) $(LOCKCHECK) collections --requirements ansible/requirements.yml \
-	    --dest $(DEV_COLLECTIONS) --downloads $(BUILD)/collections \
-	    --galaxy $(BIN)/ansible-galaxy $(if $(COLLECTIONS_PACKAGE),--package $(COLLECTIONS_PACKAGE)) || exit 1; \
+	  $(ANSIBLE_ENV) $(LOCKCHECK) collections --dest $(DEV_COLLECTIONS) \
+	    --galaxy $(BIN)/ansible-galaxy || exit 1; \
 	  $(COLLECTIONS_VERIFY) >$(BUILD)/collections-verify.log 2>&1 || \
 	  { cat $(BUILD)/collections-verify.log; exit 1; }; \
 	fi
@@ -372,15 +369,15 @@ verify-todos: setup ## List every unverified marker in the repository; fails whi
 	$(LOCKCHECK) todos
 
 .PHONY: lock-collections
-lock-collections: $(VENV)/.synced ## Maintainers only: print Galaxy's checked artifact pins of the locked collections (reads public URLs, changes nothing)
+lock-collections: $(VENV)/.synced ## Maintainers only: print Galaxy's checked artifact pins of the locked collections and write the artifacts to third_party/collections/ (reads public URLs)
 	@$(LOCKCHECK).lockcollections --lock versions.lock.yml $(LOCK_COLLECTIONS_ARGS)
 
 .PHONY: release-package
-release-package: $(VENV)/.synced ## Build the release package of TAG=vX.Y.Z (or of REF, for tests) with its pinned collections into RELEASE_OUT (build/release; network: Galaxy)
+release-package: $(VENV)/.synced ## Build the release package of TAG=vX.Y.Z (or of REF, for tests) into RELEASE_OUT (build/release)
 	@$(LOCKCHECK) package build $(if $(TAG),--tag $(TAG),--ref $(or $(REF),HEAD)) --out $(RELEASE_OUT)
 
 .PHONY: release-package-check
-release-package-check: $(VENV)/.synced ## Check a release package (PACKAGE=file or unpacked tree): its tree hash, collections and NOTICE
+release-package-check: $(VENV)/.synced ## Check a release package (PACKAGE=file or unpacked tree): its tree hash and collections
 	@test -n "$(PACKAGE)" || { echo "release-package-check: set PACKAGE=<file or directory>"; exit 2; }
 	@$(LOCKCHECK) package check $(PACKAGE)
 

@@ -1,12 +1,10 @@
 # Managed by pinka (.github/workflows/release.yml).
 #
-# The release package of every vX.Y.Z tag:
-# the repository's tree at the tag (git archive) with release/ holding the
-# five pinned Galaxy artifacts (the same bytes, checked against the lock's
-# sha256 and size), their NOTICE and RELEASE.json. The package is checked
-# again after it is built and attached to the tag's GitHub release with its
-# .sha256; an asset that exists already is never replaced. The tarballs are
-# never committed.
+# The release package of every vX.Y.Z tag: the repository's tree at the tag
+# (git archive), which holds the pinned Ansible collections, with
+# release/RELEASE.json. The package is checked again after it is built and
+# attached to the tag's GitHub release with its .sha256; an asset that exists
+# already is never replaced. The packages are never committed.
 name: infra-release
 
 on:
@@ -45,5 +43,5 @@ jobs:
           package="build/release/${PACKAGE_NAME}-${TAG#v}.tar.gz"
           gh release view "$TAG" >/dev/null 2>&1 \
             || gh release create "$TAG" --verify-tag --title "$TAG" \
-                 --notes "Release package of $TAG with its pinned Ansible collections (release/NOTICE)."
+                 --notes "Release package of $TAG with its pinned Ansible collections (third_party/collections/NOTICE)."
           gh release upload "$TAG" "$package" "$package.sha256"

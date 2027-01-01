@@ -15,8 +15,8 @@ import yaml
 from collection_testlib import artifact
 from retry_testlib import quick
 
+from pinka_lockcheck import bundle, net
 from pinka_lockcheck import lockcollections as lc
-from pinka_lockcheck import net
 
 SERVER = "https://galaxy.example.com"
 NOW = dt.datetime(2026, 10, 15, 12, 0, tzinfo=dt.UTC)
@@ -85,8 +85,8 @@ def run(fake: FakeGalaxy, extra: Mapping[str, str] | None = None) -> str:
 
 
 def test_an_artifact_with_an_internal_link_is_pinned() -> None:
-    # community.general links tests/utils/shippable/aix.sh to remote.sh; the
-    # owner's first run stopped there ("not a regular file or directory").
+    # community.general links tests/utils/shippable/aix.sh to remote.sh,
+    # which an earlier check refused ("not a regular file or directory").
     fake = galaxy()
     fake.add(
         "ansible.posix",
@@ -251,7 +251,7 @@ def test_with_refuses_a_locked_name_and_bad_syntax() -> None:
             lc._extra([bad])
 
 
-def test_main_prints_nothing_but_the_pins_and_changes_no_file(
+def test_main_with_an_extra_collection_prints_the_pins_and_changes_no_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     lock = tmp_path / "versions.lock.yml"
@@ -265,6 +265,93 @@ def test_main_prints_nothing_but_the_pins_and_changes_no_file(
     assert lock.read_bytes() == before
     assert lc.main(["--lock", str(lock), "--server", SERVER]) == 1
     assert "is not locked" in capsys.readouterr().err
+    assert [p.name for p in tmp_path.iterdir()] == ["versions.lock.yml"]
+
+
+def test_main_writes_the_artifacts_but_never_over_a_pinned_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = galaxy()
+    doc = lock_with_pins(fake)
+    path = tmp_path / "versions.lock.yml"
+    path.write_text(yaml.safe_dump(doc))
+    monkeypatch.setattr(net, "download", fake)
+    argv = ["--lock", str(path), "--server", SERVER]
+    assert lc.main(argv) == 0
+    assert bundle.collection_problems(tmp_path, doc) == []
+    capsys.readouterr()
+    # Galaxy serves other bytes for a version the lock pins: no pins to paste,
+    # whatever address it gives for them, and with another collection too.
+    files = {p.name: p.read_bytes() for p in (tmp_path / bundle.COLLECTIONS_DIR).iterdir()}
+    fake.add("ansible.posix", "2.2.2", artifact("ansible.posix", "2.2.2", {"COPYING": b"other"}))
+    doc["ansible_collections"]["artifacts"]["ansible.posix"]["url"] = (
+        "https://elsewhere.example.com/v3/ansible-posix-2.2.2.tar.gz"
+    )
+    moved = tmp_path / "moved.yml"
+    moved.write_text(yaml.safe_dump(doc))
+    del doc["ansible_collections"]["collections"][DEP]
+    fewer = tmp_path / "fewer.yml"
+    fewer.write_text(yaml.safe_dump(doc))
+    for args in (
+        argv,
+        ["--lock", str(moved), *argv[2:]],
+        ["--lock", str(fewer), *argv[2:], "--with", f"{DEP}==1.1.5"],
+    ):
+        assert lc.main(args) == 1
+        out = capsys.readouterr()
+        assert "ansible.posix 2.2.2: sha256 is" in out.err and "no file was written" in out.err
+        assert out.out == ""
+    assert files == {p.name: p.read_bytes() for p in (tmp_path / bundle.COLLECTIONS_DIR).iterdir()}
+
+
+def test_a_new_version_is_not_taken_for_a_changed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = galaxy()
+    doc = lock_with_pins(fake)
+    doc["ansible_collections"]["collections"]["ansible.posix"] = "2.2.3"
+    fake.add("ansible.posix", "2.2.3", artifact("ansible.posix", "2.2.3", {"COPYING": b"gpl"}))
+    (tmp_path / "versions.lock.yml").write_text(yaml.safe_dump(doc))
+    monkeypatch.setattr(net, "download", fake)
+    assert lc.main(["--lock", str(tmp_path / "versions.lock.yml"), "--server", SERVER]) == 0
+    assert (tmp_path / bundle.COLLECTIONS_DIR / "ansible-posix-2.2.3.tar.gz").exists()
+
+
+def test_a_damaged_artifact_is_refused_by_name() -> None:
+    fake = galaxy()
+    whole = artifact("ansible.posix", "2.2.2", {"COPYING": b"gpl"})
+    for data in (whole[: len(whole) // 2], b"no archive"):
+        fake.add("ansible.posix", "2.2.2", data)
+        with pytest.raises(lc.PinError, match=r"ansible\.posix 2\.2\.2: .* cannot be read"):
+            run(fake, {DEP: "1.1.5"})
+
+
+def test_a_lock_that_cannot_be_read_is_reported(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = tmp_path / "versions.lock.yml"
+    section = b"ansible_collections: "
+    for text in (b"a: [1", b"a: \xff", b"- 1", b"a: 1", section + b"null", section + b"[1]"):
+        lock.write_bytes(text)
+        assert lc.main(["--lock", str(lock)]) == 1
+        assert capsys.readouterr().err.startswith("lock-collections: ")
+
+
+@pytest.mark.parametrize(("transient", "attempts"), [(True, 3), (False, 1)])
+def test_only_a_transport_error_of_a_download_is_tried_again(
+    transient: bool, attempts: int
+) -> None:
+    fake, tried = galaxy(), []
+
+    def fetch(url: str) -> bytes:
+        if "/download/" in url:
+            tried.append(url)
+            raise net.FetchError(f"{url}: refused", transient=transient)
+        return fake(url)
+
+    with pytest.raises((lc.PinError, net.FetchError), match="refused"):
+        lc.run(LOCK, {DEP: "1.1.5"}, server=SERVER, fetch=fetch, now=lambda: NOW, policy=quick())
+    assert len(tried) == attempts
 
 
 def lock_with_pins(fake: FakeGalaxy) -> dict[str, Any]:
@@ -358,8 +445,7 @@ def test_the_lock_s_artifacts_are_galaxy_s_files_of_the_locked_versions() -> Non
 
 
 def test_ci_compares_the_pins_on_every_change_and_weekly() -> None:
-    # The weekly run is
-    # kept; a difference the weekly run finds blocks like any CI failure.
+    # A difference the weekly run finds fails it like one in any other run.
     workflow = yaml.safe_load(
         (INFRA / ".github" / "workflows" / "lock-collections.yml").read_text()
     )

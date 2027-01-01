@@ -1,12 +1,11 @@
 # Managed by pinka (.github/workflows/lock-collections.yml).
 #
-# The pins of the Ansible collections against Galaxy:
-# on every
-# change of versions.lock.yml or tools/lockcheck/, and weekly, Galaxy's
-# artifact of every locked collection is downloaded and checked as
-# make lock-collections checks it, and any difference from the lock's
-# artifacts (URL, sha256, size) fails the job. A failure, of the weekly run
-# too, blocks the next step like any CI failure.
+# The pins of the Ansible collections against Galaxy: on every change of
+# versions.lock.yml or tools/lockcheck/, and weekly, Galaxy's artifact of
+# every locked collection is downloaded and checked as make lock-collections
+# checks it, and any difference from the lock's artifacts (URL, sha256, size)
+# fails the job. So does Galaxy not answering, which the log says; nothing
+# is installed from there, so only a difference needs action.
 name: infra-lock-collections
 
 on:

@@ -2182,7 +2182,7 @@ def test_cli_refuses_without_a_release_package(
     from pinka_lockcheck import bundle  # noqa: PLC0415 - the package builder
 
     def refused(*_args: object, **_kwargs: object) -> Path:
-        raise bundle.PackageError("ansible.posix 2.2.2: download failed: HTTP 503")
+        raise bundle.PackageError("ansible.posix 2.2.2: size is 1, pinned 2")
 
     monkeypatch.setenv(cli.AUTHKEY_ENV, AUTHKEY)
     monkeypatch.setattr(cli, "lab_running", lambda run: False)

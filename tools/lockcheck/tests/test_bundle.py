@@ -15,7 +15,7 @@ import pytest
 import yaml
 from collection_testlib import artifact
 
-from pinka_lockcheck import bundle, cli, net
+from pinka_lockcheck import bundle, cli
 
 GALAXY = "https://galaxy.example.com/download"
 ENV = {
@@ -79,16 +79,16 @@ def lock(artifacts: Mapping[str, tuple[str, bytes]] = ARTIFACTS) -> dict[str, ob
     }
 
 
-class Galaxy:
-    def __init__(self, artifacts: Mapping[str, tuple[str, bytes]] = ARTIFACTS) -> None:
-        self.files = {
-            f"{GALAXY}/{n.replace('.', '-')}-{v}.tar.gz": d for n, (v, d) in artifacts.items()
-        }
-
-    def __call__(self, url: str) -> bytes:
-        if url not in self.files:
-            raise net.FetchError(f"{url}: HTTP 404")
-        return self.files[url]
+def with_collections(root: Path, artifacts: Mapping[str, tuple[str, bytes]] = ARTIFACTS) -> None:
+    """Write the artifacts and their NOTICE as make lock-collections does."""
+    pins = lock(artifacts)["ansible_collections"]["artifacts"]  # type: ignore[index]
+    bundle.write_collections(
+        root,
+        [
+            bundle.Bundled(name, version, pins[name]["url"], pins[name]["sha256"], len(data), data)
+            for name, (version, data) in artifacts.items()
+        ],
+    )
 
 
 def git(repo: Path, *args: str) -> str:
@@ -102,7 +102,7 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
-def repository(tmp_path: Path, doc: Mapping[str, object] | None = None) -> Path:
+def repository(tmp_path: Path) -> Path:
     """A repository tagged v1.2.3, with an untracked file in its checkout."""
     repo = tmp_path / "repo"
     (repo / "bootstrap").mkdir(parents=True)
@@ -110,7 +110,8 @@ def repository(tmp_path: Path, doc: Mapping[str, object] | None = None) -> Path:
     (repo / "bootstrap" / "bootstrap.sh").chmod(0o755)
     (repo / "README.md").write_text("infra\n")
     (repo / ".gitignore").write_text("/ansible/inventory/host_vars/*\n/release/\n")
-    (repo / "versions.lock.yml").write_text(yaml.safe_dump(dict(doc or lock())))
+    (repo / "versions.lock.yml").write_text(yaml.safe_dump(lock()))
+    with_collections(repo)
     (repo / "docs").mkdir()
     (repo / "docs" / "link.md").symlink_to("../README.md")
     git(repo, "init", "-q", "-b", "main")
@@ -121,9 +122,9 @@ def repository(tmp_path: Path, doc: Mapping[str, object] | None = None) -> Path:
     return repo
 
 
-def built(tmp_path: Path, **kwargs: object) -> Path:
+def built(tmp_path: Path) -> Path:
     infra = repository(tmp_path)
-    return bundle.build(infra, tmp_path / "out", tag="v1.2.3", fetch=Galaxy(), **kwargs)  # type: ignore[arg-type]
+    return bundle.build(infra, tmp_path / "out", tag="v1.2.3")
 
 
 def test_the_package_holds_the_tree_at_the_tag_and_the_pinned_artifacts(tmp_path: Path) -> None:
@@ -138,23 +139,20 @@ def test_the_package_holds_the_tree_at_the_tag_and_the_pinned_artifacts(tmp_path
         assert f"{root}/untracked.txt" not in names  # tracked files only
         assert tar.getmember(f"{root}/bootstrap/bootstrap.sh").mode == 0o755
         assert tar.getmember(f"{root}/docs/link.md").issym()
-        posix = tar.extractfile(f"{root}/release/collections/ansible-posix-2.2.2.tar.gz")
+        posix = tar.extractfile(f"{root}/{bundle.COLLECTIONS_DIR}/ansible-posix-2.2.2.tar.gz")
         assert posix is not None and posix.read() == POSIX  # the same bytes
         record = json.load(tar.extractfile(f"{root}/release/RELEASE.json"))  # type: ignore[arg-type]
     repo = tmp_path / "repo"
     assert record["tag"] == "v1.2.3"
     assert record["commit"] == git(repo, "rev-parse", "v1.2.3^{commit}")
     assert record["infra_tree"] == git(repo, "rev-parse", "v1.2.3^{tree}")
-    assert [c["name"] for c in record["collections"]] == ["ansible.posix", "community.crypto"]
     # RELEASE.json has one key per line: bootstrap reads it with sed.
     assert '  "commit": "' in json.dumps(record, indent=2)
 
 
 def test_the_package_is_reproducible(tmp_path: Path) -> None:
     first = built(tmp_path).read_bytes()
-    second = bundle.build(
-        tmp_path / "repo", tmp_path / "again", tag="v1.2.3", fetch=Galaxy()
-    ).read_bytes()
+    second = bundle.build(tmp_path / "repo", tmp_path / "again", tag="v1.2.3").read_bytes()
     assert first == second
 
 
@@ -164,7 +162,7 @@ def test_a_built_package_checks_out(tmp_path: Path) -> None:
 
 def test_a_test_build_of_a_commit_has_no_tag(tmp_path: Path) -> None:
     infra = repository(tmp_path)
-    package = bundle.build(infra, tmp_path / "out", ref="HEAD", fetch=Galaxy())
+    package = bundle.build(infra, tmp_path / "out", ref="HEAD")
     commit = git(tmp_path / "repo", "rev-parse", "HEAD")
     assert package.name == f"{bundle.PACKAGE_NAME}-0.0.0+{commit[:12]}.tar.gz"
     assert bundle.check_package(package) == []
@@ -222,16 +220,14 @@ def test_operator_files_do_not_change_the_tree_but_edits_do(tmp_path: Path) -> N
     assert any("the tree is" in p for p in bundle.check_tree(root))
 
 
-@pytest.mark.parametrize("change", ["artifact", "extra", "notice", "record", "missing"])
+@pytest.mark.parametrize("change", ["artifact", "extra", "notice", "missing"])
 def test_a_changed_package_is_refused(tmp_path: Path, change: str) -> None:
     root = unpacked(built(tmp_path), tmp_path)
     collections = root / bundle.COLLECTIONS_DIR
-    record = root / bundle.RELEASE_JSON
     expected = {
         "artifact": "sha256 is",
         "extra": "not pinned in the lock: x.tar.gz",
-        "notice": "is not the notice built from the bundled artifacts",
-        "record": "the lock pins",
+        "notice": "is not the notice built from the artifacts",
         "missing": "No such file",
     }[change]
     if change == "artifact":
@@ -240,10 +236,6 @@ def test_a_changed_package_is_refused(tmp_path: Path, change: str) -> None:
         (collections / "x.tar.gz").write_bytes(b"x")
     elif change == "notice":
         (root / bundle.NOTICE).write_text("no licenses\n")
-    elif change == "record":
-        data = json.loads(record.read_text())
-        data["collections"][0]["sha256"] = "0" * 64
-        record.write_text(json.dumps(data, indent=2) + "\n")
     else:
         (collections / "community-crypto-3.4.0.tar.gz").unlink()
     problems = bundle.check_tree(root)
@@ -272,30 +264,96 @@ def test_a_package_with_two_roots_or_an_escaping_member_is_refused(tmp_path: Pat
         ("unverified", "has no verified artifact pin"),
         ("mismatch", "sha256 is"),
         ("refused", "the artifact is refused"),
-        ("unreachable", "download failed"),
+        ("damaged", "the artifact is refused"),
+        ("missing", "No such file"),
+        ("notice", "is not the notice built from the artifacts"),
+        ("no lock", r"versions\.lock\.yml"),
+        ("broken lock", "the tree at"),
+        ("no section", "names no collections"),
     ],
 )
 def test_the_build_refuses_what_does_not_match_the_lock(
     tmp_path: Path, setup: str, message: str
 ) -> None:
+    infra = repository(tmp_path)
     doc = lock()
-    galaxy = Galaxy()
     pins = doc["ansible_collections"]["artifacts"]  # type: ignore[index]
-    url = pins["ansible.posix"]["url"]
+    stored = infra / bundle.COLLECTIONS_DIR / "ansible-posix-2.2.2.tar.gz"
     if setup == "unverified":
         pins["ansible.posix"]["sha256"] = "TODO(verify)"
     elif setup == "mismatch":
-        galaxy.files[url] = CRYPTO
+        stored.write_bytes(CRYPTO)
     elif setup == "refused":
         evil = artifact("ansible.posix", "2.2.2", {"COPYING": b"g"}, links={"x": "/etc/passwd"})
-        galaxy.files[url] = evil
+        stored.write_bytes(evil)
         pins["ansible.posix"].update(sha256=hashlib.sha256(evil).hexdigest(), size=len(evil))
-    else:
-        del galaxy.files[url]
-    infra = repository(tmp_path, doc)
+    elif setup == "damaged":
+        cut = stored.read_bytes()[: stored.stat().st_size // 2]
+        stored.write_bytes(cut)
+        pins["ansible.posix"].update(sha256=hashlib.sha256(cut).hexdigest(), size=len(cut))
+    elif setup == "missing":
+        stored.unlink()
+    elif setup == "notice":
+        (infra / bundle.NOTICE).write_text("no licenses\n")
+    (infra / "versions.lock.yml").write_text(yaml.safe_dump(doc))
+    if setup == "no lock":
+        (infra / "versions.lock.yml").unlink()
+    elif setup == "broken lock":
+        (infra / "versions.lock.yml").write_text("a: [1")
+    elif setup == "no section":
+        (infra / "versions.lock.yml").write_text("schema_version: 1\n")
+    git(infra, "commit", "-q", "-a", "-m", "change")
     with pytest.raises(bundle.PackageError, match=message):
-        bundle.build(infra, tmp_path / "out", tag="v1.2.3", fetch=galaxy)
-    assert not (tmp_path / "out" / f"{bundle.PACKAGE_NAME}-1.2.3.tar.gz").exists()
+        bundle.build(infra, tmp_path / "out", ref="HEAD")
+    assert not (tmp_path / "out").exists()
+
+
+def test_every_problem_of_the_collections_is_listed(tmp_path: Path) -> None:
+    with_collections(tmp_path)
+    doc = lock()
+    pins = doc["ansible_collections"]["artifacts"]  # type: ignore[index]
+    pins["ansible.posix"]["sha256"] = "TODO(verify)"
+    for path in (tmp_path / bundle.COLLECTIONS_DIR).glob("community-*.tar.gz"):
+        path.write_bytes(b"x")
+    (tmp_path / bundle.NOTICE).write_bytes(b"\xff")
+    found = bundle.collection_problems(tmp_path, doc)
+    assert "ansible.posix 2.2.2 has no verified artifact pin in the lock" in found
+    assert sum("sha256 is" in line for line in found) == len(pins) - 1 > 0
+    good = tmp_path / "good"
+    good.mkdir()
+    with_collections(good)
+    (good / bundle.NOTICE).write_bytes(b"\xff")
+    (only,) = bundle.collection_problems(good, lock())
+    assert only.startswith(f"{bundle.NOTICE}: ")
+
+
+def test_a_package_that_cannot_be_read_is_reported(tmp_path: Path) -> None:
+    package = built(tmp_path)
+    cut = tmp_path / "cut.tar.gz"
+    cut.write_bytes(package.read_bytes()[:-200])
+    (problem,) = bundle.check_package(cut)
+    assert problem.startswith("cut.tar.gz: ")
+    root = unpacked(package, tmp_path)
+    (root / "versions.lock.yml").write_text("a: [1")
+    assert any(p.startswith("versions.lock.yml: ") for p in bundle.check_tree(root))
+    for text in ("[1]", "{"):
+        (root / bundle.RELEASE_JSON).write_text(text)
+        (problem,) = bundle.check_tree(root)
+        assert problem.startswith(f"{bundle.RELEASE_JSON}: ")
+
+
+def test_new_pins_replace_the_artifacts_of_the_old_ones(tmp_path: Path) -> None:
+    with_collections(tmp_path)
+    newer = artifact("ansible.posix", "2.3.0", {"COPYING": b"GNU GENERAL PUBLIC LICENSE\n"})
+    changed = {**ARTIFACTS, "ansible.posix": ("2.3.0", newer)}
+    assert bundle.collection_problems(tmp_path, lock(changed))  # the old files, the new lock
+    with_collections(tmp_path, changed)
+    assert bundle.collection_problems(tmp_path, lock(changed)) == []
+    assert sorted(p.name for p in (tmp_path / bundle.COLLECTIONS_DIR).iterdir()) == [
+        "NOTICE",
+        "ansible-posix-2.3.0.tar.gz",
+        "community-crypto-3.4.0.tar.gz",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -305,26 +363,15 @@ def test_the_build_refuses_what_does_not_match_the_lock(
 def test_the_build_needs_an_existing_release_tag(tmp_path: Path, tag: str, message: str) -> None:
     infra = repository(tmp_path)
     with pytest.raises(bundle.PackageError, match=message):
-        bundle.build(infra, tmp_path / "out", tag=tag, fetch=Galaxy())
+        bundle.build(infra, tmp_path / "out", tag=tag)
 
 
 def test_the_build_refuses_a_directory_below_the_checkouts_root(tmp_path: Path) -> None:
     # The package is the whole repository's tree; a subdirectory is no release.
     repo = repository(tmp_path)
     with pytest.raises(bundle.PackageError, match="is not the root of its git checkout"):
-        bundle.build(repo / "docs", tmp_path / "out", tag="v1.2.3", fetch=Galaxy())
+        bundle.build(repo / "docs", tmp_path / "out", tag="v1.2.3")
     assert not (tmp_path / "out").exists()
-
-
-def test_the_artifacts_of_a_package_from_its_file_url_or_tree(tmp_path: Path) -> None:
-    package = built(tmp_path)
-    want = {"ansible-posix-2.2.2.tar.gz": POSIX, "community-crypto-3.4.0.tar.gz": CRYPTO}
-    assert bundle.artifacts_of(str(package)) == want
-    url = f"https://example.com/{bundle.PACKAGE_NAME}-1.2.3.tar.gz"
-    assert bundle.artifacts_of(url, fetch={url: package.read_bytes()}.__getitem__) == want
-    assert bundle.artifacts_of(str(unpacked(package, tmp_path))) == want
-    with pytest.raises(bundle.PackageError):
-        bundle.artifacts_of(str(tmp_path / "missing.tar.gz"))
 
 
 @pytest.mark.parametrize(
@@ -352,8 +399,6 @@ def test_the_package_commands(
     infra = repository(tmp_path)
     monkeypatch.chdir(infra)
     out = tmp_path / "out"
-    # The default fetch was bound at import; build through the module again.
-    monkeypatch.setattr(bundle, "build", _build_with(Galaxy(), bundle.build))
     assert cli.main(["package", "build", "--tag", "v1.2.3", "--out", str(out)]) == 0
     package = out / f"{bundle.PACKAGE_NAME}-1.2.3.tar.gz"
     assert cli.main(["package", "check", str(package)]) == 0
@@ -367,14 +412,6 @@ def test_the_package_commands(
     assert cli.main(["check", "--offline", "--lock", str(root / "versions.lock.yml")]) == 1
     assert "error: release: the tree is" in capsys.readouterr().out
     assert cli.main(["package", "build", "--tag", "v1", "--out", str(out)]) == 1
-
-
-def _build_with(fetch: bundle.Fetch, original: object) -> object:
-    def build(*args: object, **kwargs: object) -> Path:
-        kwargs.setdefault("fetch", fetch)
-        return original(*args, **kwargs)  # type: ignore[operator, no-any-return]
-
-    return build
 
 
 INFRA = Path(__file__).resolve().parents[3]
@@ -394,7 +431,7 @@ def test_ci_builds_checks_and_attaches_the_package_of_each_release_tag() -> None
     assert all(s.get("with", {}).get("persist-credentials") is False for s in job["steps"][:1])
 
 
-def test_ci_builds_the_package_twice_from_galaxy_and_uploads_nothing() -> None:
+def test_ci_builds_the_package_twice_and_uploads_nothing() -> None:
     # On pushes that touch the release
     # tooling, the lock or tools/lockcheck/, and weekly; and on demand
     # (GitHub Actions minutes).
@@ -403,7 +440,8 @@ def test_ci_builds_the_package_twice_from_galaxy_and_uploads_nothing() -> None:
     # A fork's pull request runs it too; a branch here runs it once, on its
     # push (one run per commit, tools/repo-checks/tests/test_triggers.py).
     assert set(triggers) == {"push", "pull_request", "schedule", "workflow_dispatch"}
-    assert {"versions.lock.yml", "tools/lockcheck/**", "Makefile"} <= set(triggers["push"]["paths"])
+    inputs = {"versions.lock.yml", "third_party/collections/**", "tools/lockcheck/**", "Makefile"}
+    assert inputs <= set(triggers["push"]["paths"])
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["release-package"]
     assert "permissions" not in job and "continue-on-error" not in job
@@ -417,22 +455,25 @@ def test_ci_builds_the_package_twice_from_galaxy_and_uploads_nothing() -> None:
     assert runs[2] == "make release-package REF=HEAD RELEASE_OUT=build/release-a"
     assert runs[3] == "make release-package REF=HEAD RELEASE_OUT=build/release-b"
     assert runs[4].startswith("make release-package-check PACKAGE=")
-    assert "cmp " in runs[5] and "release/NOTICE" in runs[6]
+    assert "cmp " in runs[5]
     uses = [step.get("uses", "") for step in job["steps"]]
     assert not any("upload" in u for u in uses) and not any("upload" in r for r in runs)
 
 
-def test_no_tarball_and_no_release_directory_is_committed() -> None:
-    # The bundled artifacts live only in release packages.
+def test_the_only_committed_tarballs_are_the_pinned_collections() -> None:
     tracked = subprocess.run(  # noqa: S603 - git with fixed arguments
         ["git", "-C", str(INFRA), "ls-files", "*.tar.gz", "*.tgz", "release"],  # noqa: S607
         capture_output=True,
         text=True,
         check=True,
     ).stdout.split()
-    assert tracked == []
+    doc = yaml.safe_load((INFRA / "versions.lock.yml").read_text())
+    pins, unpinned = bundle.pinned(doc)
+    assert unpinned == []
+    pinned = [bundle.Bundled(*pin, b"").file for pin in pins]
+    assert tracked == sorted(f"{bundle.COLLECTIONS_DIR}/{file}" for file in pinned)
     ignored = subprocess.run(  # noqa: S603 - git with fixed arguments
-        ["git", "-C", str(INFRA), "check-ignore", "-q", "release/collections/x.tar.gz"],  # noqa: S607
+        ["git", "-C", str(INFRA), "check-ignore", "-q", "release/RELEASE.json"],  # noqa: S607
         check=False,
     )
     assert ignored.returncode == 0

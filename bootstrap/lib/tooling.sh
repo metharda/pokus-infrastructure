@@ -203,7 +203,7 @@ setup_venv() {
   fi
 }
 
-# collection_pins: print "<name> <version> <url> <sha256>" of every pinned
+# collection_pins: print "<name> <version> <sha256>" of every pinned
 # collection (ansible_collections of versions.lock.yml, through pins.sh).
 collection_pins() {
   local pin
@@ -230,15 +230,13 @@ check_collection_artifact() {
 # install_collections DEST: the pinned Ansible collections in DEST, exactly
 # the artifacts of versions.lock.yml. Nothing happens when the installed ones
 # already verify (ansible-galaxy collection verify --offline: every file
-# against its FILES.json). Otherwise every artifact is taken from the release
-# package's release/collections/ when bootstrap runs from one (GIT_SOURCE
-# package), or downloaded from Galaxy, checked against its pinned sha256 and
+# against its FILES.json). Otherwise every artifact is taken from the
+# repository's third_party/collections/, checked against its pinned sha256 and
 # with check_collection_artifact before anything is installed, then installed
 # without contacting Galaxy and without resolving dependencies (transitive
 # dependencies are pinned too), and verified again.
 install_collections() {
-  local dest=$1 work pin name version url sha256 file rc=0 bundled=''
-  [[ ${GIT_SOURCE:-checkout} == package ]] && bundled=$INFRA_DIR/release/collections
+  local dest=$1 pin name version sha256 file
   local -a pins=() names=() files=()
   mapfile -t pins < <(collection_pins)
   if ((${#pins[@]} == 0)); then
@@ -246,7 +244,7 @@ install_collections() {
     return 0
   fi
   for pin in "${pins[@]}"; do
-    read -r name version url sha256 <<<"$pin"
+    read -r name version sha256 <<<"$pin"
     names+=("$name:$version")
   done
   install -d -m 0755 "$dest" || return "$EXIT_TOOLING"
@@ -254,45 +252,28 @@ install_collections() {
     log_info "the pinned Ansible collections are installed and verify"
     return 0
   fi
-  work=$(mktemp -d) || return "$EXIT_TOOLING"
   for pin in "${pins[@]}"; do
-    read -r name version url sha256 <<<"$pin"
-    if [[ -n $bundled ]]; then
-      file="$bundled/${name/./-}-$version.tar.gz"
-      if [[ ! -f $file ]]; then
-        log_error "the release package has no artifact of collection $name $version ($file)"
-        rc=$EXIT_TOOLING
-        break
-      fi
-    else
-      file="$work/${name/./-}-$version.tar.gz"
-      if ! download "$url" "$file"; then
-        log_error "cannot download collection $name $version from '$url' (ansible_collections.artifacts in versions.lock.yml)"
-        rc=$EXIT_TOOLING
-        break
-      fi
+    read -r name version sha256 <<<"$pin"
+    file="$INFRA_DIR/third_party/collections/${name/./-}-$version.tar.gz"
+    if [[ ! -f $file ]]; then
+      log_error "the artifact of collection $name $version is missing ($file)"
+      return "$EXIT_TOOLING"
     fi
-    if ! verify_sha256 "$file" "$sha256"; then
-      rc=$EXIT_TOOLING
-      break
-    fi
+    verify_sha256 "$file" "$sha256" || return "$EXIT_TOOLING"
     if ! check_collection_artifact "$name" "$version" "$file"; then
       log_error "the artifact of collection $name $version is refused (reason above); nothing is installed"
-      rc=$EXIT_TOOLING
-      break
+      return "$EXIT_TOOLING"
     fi
     files+=("$file")
   done
-  if ((rc == 0)) && ! ansible_galaxy collection install --offline --no-deps --force -p "$dest" "${files[@]}" </dev/null; then
+  if ! ansible_galaxy collection install --offline --no-deps --force -p "$dest" "${files[@]}" </dev/null; then
     log_error "ansible-galaxy could not install the pinned collections"
-    rc=$EXIT_TOOLING
+    return "$EXIT_TOOLING"
   fi
-  rm -rf -- "$work"
-  if ((rc == 0)) && ! ansible_galaxy collection verify --offline -p "$dest" "${names[@]}" </dev/null; then
+  if ! ansible_galaxy collection verify --offline -p "$dest" "${names[@]}" </dev/null; then
     log_error "the installed collections do not match their FILES.json"
-    rc=$EXIT_TOOLING
+    return "$EXIT_TOOLING"
   fi
-  return "$rc"
 }
 
 # lock_digest FILE: print the sha256 of FILE.

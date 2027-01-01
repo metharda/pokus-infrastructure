@@ -11,10 +11,11 @@ description: As a maintainer, pin or upgrade the Ansible collections with make l
 
 `make lock-collections` asks Ansible Galaxy for the artifact of every
 collection in `ansible_collections.collections` of `versions.lock.yml`,
-downloads it, checks it and prints its pin in the lock's format. Only a
-maintainer runs it, when pinning or upgrading collections; users and
-bootstrap never do. It reads public URLs and prints; it installs nothing and
-changes no file.
+downloads it, checks it, prints its pin in the lock's format, and writes it to
+`third_party/collections/` with a `NOTICE` of the licenses of all. `make
+setup`, bootstrap and the release package take the collections from there, so
+none of them needs Galaxy. Only a maintainer runs it, when pinning or
+upgrading collections; users and bootstrap never do. It installs nothing.
 
 For each collection it checks that:
 
@@ -38,7 +39,6 @@ transport error (no connection, a timeout, a connection that broke off, HTTP
 API promises), up to three attempts 5 and 15 seconds apart; every attempt is
 logged on standard error. Any other failure stops at once, and so does a
 sha256 that differs from Galaxy's, with the expected and the actual value.
-`make setup` asks Galaxy the same way, with the same rule.
 
 It prints each artifact's URL, sha256, size, declared licenses and license
 files. A license file is any file in a `LICENSES` directory, or a text file
@@ -55,8 +55,11 @@ CI repeats the run: the `lock-collections` job runs
 `tools/lockcheck/`, and weekly. It pins every locked collection again from
 Galaxy with the same checks and fails when an artifact's URL, sha256 or size
 differs from the lock, when Galaxy's artifact no longer passes the checks,
-or when Galaxy cannot be reached. A failure there, of the weekly run too,
-blocks further work until it is resolved.
+or when Galaxy cannot be reached. Resolve a difference, of the weekly run
+too, before anything else changes the pins; an outage of Galaxy alone changes
+nothing for the lab. `make lock-check` compares the files in
+`third_party/collections/` with the lock, and Galaxy's artifacts too: another
+sha256 is an error, and Galaxy not answering a warning.
 
 !!! note "Prerequisites"
     - A development checkout of the repository; the target sets up its own
@@ -84,17 +87,23 @@ blocks further work until it is resolved.
     dependency is locked already;
     otherwise the run stops and names each dependency that is not, with the
     version range that needs it. Name its version with `--with`, once per
-    dependency, taken from the same community package release.
+    dependency, taken from the same community package release. Such a run
+    writes no files: add the dependency to `collections` and run again
+    without it.
 
 3. Review the output: the versions, that every URL is on Galaxy, the sizes,
    and the licenses and license files of every artifact. A run that fails
-   prints the reason and no pins.
+   prints the reason and no pins. It fails too when Galaxy serves other bytes
+   for a version that the lock pins already, and writes no file then: a
+   published version never changes, so keep the repository's copy and find
+   out what happened on Galaxy.
 
 4. Replace the `verified_on`, `collections` and `artifacts` entries under
    `ansible_collections` in `versions.lock.yml` with the output (each
    artifact's `url`, `sha256` and `size`; the license comments are for the
    review), set `source` to the run (date and Galaxy), and run
-   `make generate`.
+   `make generate`. Commit the files in `third_party/collections/` with the
+   lock: a test fails while they differ.
 
 5. Land the change only after `make lint test docs` and CI pass with the new
    versions, the `lock-collections` job included.
@@ -117,4 +126,5 @@ make lock-collections-check
 line, and `make lock-collections-check` ends with
 `# check: the lock's 5 artifact pins match Galaxy` (the number of locked
 collections); `make setup` and bootstrap then install the collections from
-the new artifacts and verify them.
+the new artifacts and verify them. While Galaxy does not answer, `make
+lock-check` prints a warning for each artifact.

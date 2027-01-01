@@ -7,8 +7,10 @@
   included, and no artifact pins a collection that is not locked.
 * ``container_findings``: every image digest resolves in its registry; a tag
   that has moved to another digest is a warning (only the digest is used).
-* ``binary_findings``: every binary asset and every collection's artifact
-  downloads and has the pinned sha256.
+* ``binary_findings``: every binary asset downloads and has the pinned sha256.
+* ``galaxy_findings``: every collection's artifact on Galaxy has the pinned
+  sha256; Galaxy not answering is a warning, because nothing installs from
+  there.
 * ``key_findings``: every repository key URL serves a key whose primary
   fingerprint is the pinned one.
 * ``base_image_findings``: the root file system of every base image of the
@@ -103,18 +105,9 @@ def load(path: Path) -> dict[str, Any]:
     Raises:
         ValueError: If it is not a mapping.
     """
-    return load_text(path.read_text(encoding="utf-8"), str(path))
-
-
-def load_text(text: str, label: str = "versions.lock.yml") -> dict[str, Any]:
-    """:func:`load` of the lock's text (from ``git show``, for a release package).
-
-    Raises:
-        ValueError: If it is not a mapping.
-    """
-    data = _jsonable(yaml.safe_load(text))
+    data = _jsonable(yaml.safe_load(path.read_text(encoding="utf-8")))
     if not isinstance(data, dict):
-        raise ValueError(f"{label}: not a mapping")
+        raise ValueError(f"{path}: not a mapping")
     return data
 
 
@@ -280,9 +273,9 @@ def collection_findings(doc: Mapping[str, Any]) -> list[Finding]:
         One error per collection without an artifact and per artifact without
         a locked collection.
     """
-    section = doc.get("ansible_collections") or {}
-    locked = set(section.get("collections") or {})
-    pinned = set(section.get("artifacts") or {})
+    section = mapping(doc.get("ansible_collections"))
+    locked = set(mapping(section.get("collections")))
+    pinned = set(mapping(section.get("artifacts")))
     return [
         Finding(
             ERROR, f"ansible_collections.artifacts.{name}", "a locked collection has no artifact"
@@ -294,6 +287,11 @@ def collection_findings(doc: Mapping[str, Any]) -> list[Finding]:
         )
         for name in sorted(pinned - locked)
     ]
+
+
+def mapping(value: Any) -> Mapping[str, Any]:  # noqa: ANN401 - YAML values
+    """A section of the lock, empty when it is no mapping (the schema reports that)."""
+    return value if isinstance(value, Mapping) else {}
 
 
 def _verified(*values: Any) -> bool:  # noqa: ANN401 - YAML values
@@ -385,26 +383,57 @@ def _binary_assets(doc: Mapping[str, Any]) -> Iterator[tuple[str, str, str]]:
     for name, entry in doc["binaries"].items():
         for arch, asset in entry["assets"].items():
             yield f"binaries.{name}.assets.{arch}", asset["url"], asset["sha256"]
-    # Galaxy's artifact of every collection, which bootstrap installs.
-    for name, asset in doc["ansible_collections"].get("artifacts", {}).items():
-        yield f"ansible_collections.artifacts.{name}", asset["url"], asset["sha256"]
 
 
-def binary_findings(
+def galaxy_findings(
     doc: Mapping[str, Any],
     hasher: Hasher = net.sha256_of_url,
     policy: retry.Policy = retry.DEFAULT,
 ) -> list[Finding]:
-    """Download every binary asset and compare its sha256.
+    """Download every collection's artifact from Galaxy and compare its sha256.
 
-    A collection's artifact is downloaded again after a transport error, like
-    in every path that downloads collections (:mod:`pinka_lockcheck.retry`);
-    a sha256 that differs from the pin is never retried.
+    Nothing installs these downloads: the repository has its own copy of each
+    artifact (``bundle.collection_problems`` checks it). So Galaxy not
+    answering, after another attempt for each transport error
+    (:mod:`pinka_lockcheck.retry`), is a warning. Another sha256 is an error,
+    never retried, and so is any other failed download.
 
     Args:
         doc: Lock document.
         hasher: ``url -> sha256``.
-        policy: How often to try a collection's artifact.
+        policy: How often to try an artifact.
+
+    Returns:
+        One finding per artifact that Galaxy does not serve as pinned.
+    """
+    findings: list[Finding] = []
+    for name, entry in mapping(mapping(doc.get("ansible_collections")).get("artifacts")).items():
+        asset = mapping(entry)
+        where, url = f"ansible_collections.artifacts.{name}", asset.get("url")
+        if not isinstance(url, str) or not _verified(url, asset.get("sha256")):
+            continue
+        try:
+            actual = policy.run(functools.partial(hasher, url), f"download {url}")
+        except net.FetchError as exc:
+            if exc.transient:
+                text = f"Galaxy does not answer, so its artifact was not compared: {exc}"
+                findings.append(Finding(WARNING, where, text))
+            else:
+                findings.append(Finding(ERROR, where, f"download failed: {exc}"))
+            continue
+        if actual != asset["sha256"]:
+            findings.append(
+                Finding(ERROR, where, f"sha256 is {actual} on Galaxy, pinned {asset['sha256']}")
+            )
+    return findings
+
+
+def binary_findings(doc: Mapping[str, Any], hasher: Hasher = net.sha256_of_url) -> list[Finding]:
+    """Download every binary asset and compare its sha256.
+
+    Args:
+        doc: Lock document.
+        hasher: ``url -> sha256``.
 
     Returns:
         One error per unreachable or mismatching asset.
@@ -414,10 +443,7 @@ def binary_findings(
         if not _verified(url, sha256):
             continue
         try:
-            if where.startswith("ansible_collections."):
-                actual = policy.run(functools.partial(hasher, url), f"download {url}")
-            else:
-                actual = hasher(url)
+            actual = hasher(url)
         except net.FetchError as exc:
             findings.append(Finding(ERROR, where, f"download failed: {exc}"))
             continue

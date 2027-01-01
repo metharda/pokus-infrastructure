@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from retry_testlib import quick
 
-from pinka_lockcheck import bundle, checks, net, retry
+from pinka_lockcheck import checks, net, retry
 
 URL = "https://example.com/artifact.tar.gz"
 
@@ -138,29 +138,36 @@ def collection_lock(sha256: str) -> dict[str, Any]:
 def test_lock_check_downloads_a_collection_again_after_a_transport_error() -> None:
     digest = hashlib.sha256(b"artifact").hexdigest()
     hasher, calls = failing(net.FetchError("HTTP 502", transient=True), result=digest)
-    findings = checks.binary_findings(collection_lock(digest), lambda url: hasher(), quick())
+    findings = checks.galaxy_findings(collection_lock(digest), lambda url: hasher(), quick())
     assert findings == []
     assert len(calls) == 2
 
 
-def test_lock_check_does_not_retry_a_sha256_mismatch() -> None:
-    hasher, calls = failing(result="1" * 64)
-    findings = checks.binary_findings(collection_lock("0" * 64), lambda url: hasher(), quick())
-    assert [f.message for f in findings] == [f"sha256 is {'1' * 64}, pinned {'0' * 64}"]
+def test_lock_check_warns_when_galaxy_does_not_answer() -> None:
+    # Nothing installs the download: the repository has its own copy.
+    error = net.FetchError("HTTP 502", transient=True)
+    hasher, calls = failing(error, error, error)
+    findings = checks.galaxy_findings(collection_lock("0" * 64), lambda url: hasher(), quick())
+    assert [(f.severity, f.message) for f in findings] == [
+        (checks.WARNING, "Galaxy does not answer, so its artifact was not compared: HTTP 502")
+    ]
+    assert len(calls) == 3
+
+
+def test_lock_check_fails_when_galaxy_refuses_an_artifact() -> None:
+    # A 404 or a refused certificate is an answer, not an outage.
+    hasher, calls = failing(net.FetchError("HTTP 404"))
+    findings = checks.galaxy_findings(collection_lock("0" * 64), lambda url: hasher(), quick())
+    assert [(f.severity, f.message) for f in findings] == [
+        (checks.ERROR, "download failed: HTTP 404")
+    ]
     assert len(calls) == 1
 
 
-def test_the_release_package_downloads_a_collection_again_after_a_transport_error() -> None:
-    lock = {
-        "ansible_collections": {
-            "collections": {"ansible.posix": "2.2.2"},
-            "artifacts": {"ansible.posix": {"url": URL, "sha256": "0" * 64, "size": 5}},
-        }
-    }
-    fetch, calls = failing(net.FetchError("HTTP 503", transient=True), result="other")
-    # The second attempt answers with content that differs from the pin:
-    # refused with both values, and not tried a third time.
-    actual = hashlib.sha256(b"other").hexdigest()
-    with pytest.raises(bundle.PackageError, match=f"sha256 is {actual}, pinned {'0' * 64}"):
-        bundle.collect(lock, lambda url: fetch().encode(), quick())
-    assert len(calls) == 2
+def test_lock_check_does_not_retry_a_sha256_mismatch() -> None:
+    hasher, calls = failing(result="1" * 64)
+    findings = checks.galaxy_findings(collection_lock("0" * 64), lambda url: hasher(), quick())
+    assert [(f.severity, f.message) for f in findings] == [
+        (checks.ERROR, f"sha256 is {'1' * 64} on Galaxy, pinned {'0' * 64}")
+    ]
+    assert len(calls) == 1

@@ -1,13 +1,10 @@
 # Managed by pinka (.github/workflows/release-package.yml).
 #
-# The release package from the real Galaxy artifacts:
-# on every push that changes the release tooling,
-# the lock or tools/lockcheck/, and weekly, the package of the pushed commit
-# is built twice with make release-package (its pinned collections downloaded
-# from Galaxy and checked against the lock), checked with
-# make release-package-check, and the two builds are compared byte for
-# byte; its NOTICE is printed. Nothing is uploaded. A failure, of the weekly
-# run too, blocks the next step like any CI failure.
+# The release package: on every push that changes the release tooling, the
+# lock, the collections or tools/lockcheck/, and weekly, the package of the
+# pushed commit is built twice with make release-package, checked with
+# make release-package-check, and the two builds are compared byte for byte.
+# Nothing is uploaded.
 name: infra-release-package
 
 on:
@@ -15,6 +12,7 @@ on:
     branches: ["**"]
     paths:
       - "versions.lock.yml"
+      - "third_party/collections/**"
       - "tools/lockcheck/**"
       - "Makefile"
       - ".github/workflows/release.yml"
@@ -22,12 +20,13 @@ on:
   pull_request:  # a fork's only (the job's condition): one run per commit
     paths:
       - "versions.lock.yml"
+      - "third_party/collections/**"
       - "tools/lockcheck/**"
       - "Makefile"
       - ".github/workflows/release.yml"
       - ".github/workflows/release-package.yml"
   schedule:
-    - cron: "53 4 * * 1"  # weekly: the package from Galaxy's artifacts
+    - cron: "53 4 * * 1"  # weekly
   workflow_dispatch:
 
 permissions:
@@ -63,5 +62,3 @@ jobs:
             cmp "$file" "build/release-b/${file##*/}"
           done
           cat build/release-a/*.sha256
-      - name: Print the package's NOTICE
-        run: tar -xzOf build/release-a/*.tar.gz --wildcards '*/release/NOTICE'

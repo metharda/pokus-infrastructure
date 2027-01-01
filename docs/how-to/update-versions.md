@@ -86,7 +86,9 @@ repository and its security alerts:
 ## Verify the change
 
 1. Run the lock check. It validates the lock against its schema, fails on
-   any remaining `TODO(verify)`, and re-verifies every pin over the network:
+   any remaining `TODO(verify)`, compares the Ansible collections in
+   `third_party/collections/` with their pins, and re-verifies every pin over
+   the network:
    each image digest exists in its registry with the recorded sizes, each
    binary has the pinned sha256, each repository key has the pinned
    fingerprint, and each package version of an apt release is still in the
@@ -137,7 +139,8 @@ repository and its security alerts:
     ```
 
     A warning that a tag "now points to" another digest is expected over time:
-    the pin keeps using its digest until you change it. A package version that
+    the pin keeps using its digest until you change it. So is a warning that
+    Galaxy does not answer: nothing is installed from there. A package version that
     has left its index is an error: apt, dnf and zypper install only what an
     index lists, and some repositories list only their newest builds (Zabbly
     keeps two per release) or the newest version of a pocket (Ubuntu's

@@ -814,17 +814,15 @@ nvidia_driver_kernels:
 
 ansible_collections:
   # Galaxy's artifact of each version and its sha256 are the only pins.
-  # Bootstrap installs exactly these artifacts (from Galaxy, or from
-  # release/collections/ when it runs from a release package; each checked
-  # against its sha256) with --offline --no-deps, transitive dependencies
-  # included, then checks them with ansible-galaxy collection verify
-  # --offline; make setup installs the same artifacts (from Galaxy, or from a
-  # release package when Galaxy is unreachable). The set is the one bundled in the
-  # community package ansible 14.4.0, which is built on ansible-core 2.21.4.
-  # The artifacts' URLs, sha256 and sizes come from make lock-collections,
-  # which a maintainer runs where Galaxy is reachable
-  # (docs/how-to/pin-ansible-collections.md); the lock-collections CI job
-  # compares them with Galaxy on every change of this file or of
+  # Bootstrap and make setup install exactly these artifacts, from the copies
+  # in third_party/collections/ (each checked against its sha256), with
+  # --offline --no-deps, transitive dependencies included, then check them
+  # with ansible-galaxy collection verify --offline. The set is the one
+  # bundled in the community package ansible 14.4.0, which is built on
+  # ansible-core 2.21.4. The artifacts' URLs, sha256 and sizes and the copies
+  # come from make lock-collections, which a maintainer runs where Galaxy is
+  # reachable (docs/how-to/pin-ansible-collections.md); the lock-collections
+  # CI job compares them with Galaxy on every change of this file or of
   # tools/lockcheck/, and weekly.
   verified_on: 2026-10-15
   source: >-
