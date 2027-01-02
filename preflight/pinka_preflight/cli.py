@@ -24,7 +24,11 @@ from typing import Any
 
 from pinka_preflight import __version__, controlchars, render, schema_check
 from pinka_preflight.detect.access import detect_access
-from pinka_preflight.detect.components import component_conflicts, detect_components
+from pinka_preflight.detect.components import (
+    component_conflicts,
+    detect_components,
+    dns_dhcp_taken,
+)
 from pinka_preflight.detect.conflicts import (
     Conflict,
     detect_conflicts,
@@ -351,6 +355,7 @@ def run_preflight(
     if str(choices.get("node_role") or "full") in LAB_ROLES:
         foreign = foreign_pool(fs, runner, str(data["disk"]["pool_file"]))
         conflicts.conflicts += foreign + foreign_projects(fs, runner)
+        conflicts.conflicts += dns_dhcp_taken(fs, runner)
     components = detect_components(
         fs,
         runner,

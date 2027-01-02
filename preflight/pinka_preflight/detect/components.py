@@ -28,6 +28,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from pinka_preflight.detect.conflicts import MANAGED_MARKER, Conflict
+from pinka_preflight.detect.lab import _cgroup_units, _process_name, _socket_owners
+from pinka_preflight.detect.sockets import udp_devices
+from pinka_preflight.detect.units import runs
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import Runner
 
@@ -43,6 +46,17 @@ PINKA = "pinka"
 VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 UDP_TABLES = ("/proc/net/udp", "/proc/net/udp6")
 DNS_DHCP_PORTS = (53, 67)
+INODE_FIELD = 9  # of a line of UDP_TABLES
+# The unit a distribution's own LXD package brings; Ubuntu's lxd-installer,
+# whose lxd and lxc only install the snap, has none of this name.
+LXD_PACKAGE_UNITS = ("/usr/lib/systemd/system/lxd.service", "/lib/systemd/system/lxd.service")
+LXD_DAEMONS = ("snap.lxd.daemon.service", "lxd.service")
+# The state directories of the snap and of a distribution's own package. LXD
+# keeps a directory for each managed bridge below networks/.
+LXD_SNAP_STATE = "/var/snap/lxd/common/lxd"
+LXD_PACKAGE_STATE = "/var/lib/lxd"
+# These give each bridge a dnsmasq that is bound to it.
+BRIDGE_SERVICES = ("incus.service", "libvirtd.service", "virtnetworkd.service", *LXD_DAEMONS)
 
 
 @dataclass
@@ -159,6 +173,7 @@ def _version_tuple(version: str | None) -> tuple[int, int]:
 
 
 def _active(runner: Runner, unit: str) -> bool:
+    """Whether a unit is up, not only starting: one that fails is starting again and again."""
     return runner.run(["systemctl", "is-active", unit]).stdout.strip() == "active"
 
 
@@ -245,7 +260,7 @@ def detect_tailscale(
         return comp
     comp.installed = True
     comp.version = _version(runner.run(["tailscale", "version"]).stdout)
-    comp.running = _active(runner, "tailscaled.service")
+    comp.running = runs(runner, "tailscaled.service")
     status = _json(runner, ["tailscale", "status", "--json"]) or {}
     me = status.get("Self") or {}
     logged_in = status.get("BackendState") == "Running"
@@ -270,34 +285,59 @@ def detect_tailscale(
 def detect_lxd(fs: FileSystem, runner: Runner) -> Component:
     """LXD: version, its managed networks with their IPv4 subnets, its storage sources.
 
+    The commands ``lxd`` and ``lxc`` alone are no sign of LXD: Ubuntu's package
+    lxd-installer has stand-ins that install the snap when they are run. So
+    they are run only where LXD itself is there, and ``lxc`` only while its
+    daemon runs, because it would start an idle one. Without an answer about
+    the storage the component has no ``storage_sources``; without one about the
+    networks they are the bridges that LXD's state directory names (readable by
+    root), without a subnet. A component without a version is the bridge
+    ``lxdbr0`` alone.
+
     TODO(verify): the JSON of ``lxc network list --format json`` and ``lxc
     storage list --format json`` of the LXD releases in use (snap 5.21 and 6).
     """
     comp = Component()
     snap = runner.run(["snap", "list", "lxd"])
-    if not (snap.ok or runner.which("lxd") or fs.exists("/sys/class/net/lxdbr0")):
+    package = any(fs.exists(unit) for unit in LXD_PACKAGE_UNITS)
+    if not (snap.ok or package or fs.exists("/sys/class/net/lxdbr0")):
         return comp
     comp.installed = True
     if snap.ok:
         lines = snap.stdout.splitlines()
         comp.version = lines[1].split()[1] if len(lines) > 1 and len(lines[1].split()) > 1 else None
-    else:
+    elif package:
         comp.version = _version(runner.run(["lxd", "--version"]).stdout)
-    networks = _json(runner, ["lxc", "network", "list", "--format", "json"])
-    comp.running = networks is not None
+    comp.running = any(runs(runner, unit) for unit in LXD_DAEMONS)
+    if comp.version is None and (snap.ok or package or comp.running):
+        comp.version = "(unknown version)"  # none at all: only the bridge is there
+    comp.origin = PRE_EXISTING
+    networks = (
+        _json(runner, ["lxc", "network", "list", "--format", "json"]) if comp.running else None
+    )
+    if networks is None:
+        states = [LXD_SNAP_STATE] * snap.ok + [LXD_PACKAGE_STATE] * package
+        names = {name for state in states for name in fs.listdir(f"{state}/networks")}
+        if fs.exists("/sys/class/net/lxdbr0"):
+            names.add("lxdbr0")
+        comp.details = {"networks": [{"name": n, "ipv4": None} for n in sorted(names)]}
+        return comp
     found = []
-    for net in networks or []:
+    for net in networks:
         if not net.get("managed"):
             continue
         config = net.get("config") or {}
         found.append({"name": str(net.get("name", "")), "ipv4": config.get("ipv4.address")})
+    comp.details = {"networks": found}
+    pools = _json(runner, ["lxc", "storage", "list", "--format", "json"])
+    if pools is None:
+        return comp
     sources = []
-    for pool in _json(runner, ["lxc", "storage", "list", "--format", "json"]) or []:
+    for pool in pools:
         source = (pool.get("config") or {}).get("source")
         if source:
             sources.append(str(source))
     comp.details = {"networks": found, "storage_sources": sources}
-    comp.origin = PRE_EXISTING
     return comp
 
 
@@ -309,7 +349,7 @@ def detect_podman(fs: FileSystem, runner: Runner) -> Component:
         return comp
     comp.installed = True
     comp.version = _version(runner.run(["podman", "--version"]).stdout)
-    comp.running = _active(runner, "podman.socket") or _active(runner, "podman.service")
+    comp.running = runs(runner, "podman.socket") or runs(runner, "podman.service")
     comp.details = {"docker_compat": compat}
     comp.origin = PRE_EXISTING
     return comp
@@ -322,7 +362,7 @@ def detect_incus(fs: FileSystem, runner: Runner, record: Mapping[str, Any] | Non
         return comp
     comp.installed = True
     comp.version = _version(runner.run(["incus", "--version"]).stdout)
-    comp.running = _active(runner, "incus.service")
+    comp.running = runs(runner, "incus.service")
     origin = _recorded(record, "incus")
     if origin is None:
         origin = PINKA if fs.exists(MANAGED_INCUS) else PRE_EXISTING
@@ -374,19 +414,46 @@ def detect_components(
     )
 
 
-def _udp_wildcards(fs: FileSystem) -> list[int]:
-    """DNS and DHCP ports bound to every address (``/proc/net/udp*``)."""
-    found: list[int] = []
+def _udp_wildcards(fs: FileSystem, runner: Runner) -> list[int]:
+    """DNS and DHCP ports that a server holds on every address of every interface.
+
+    ``/proc/net/udp*`` shows a socket bound to one interface like these, though
+    it leaves the port free on every other one: ``ss`` tells the two apart.
+    The dnsmasq of a bridge (``BRIDGE_SERVICES``) never counts, so that a lab
+    is not stopped by its own bridges where ``ss`` is missing or cannot tell (a
+    kernel without ``udp_diag``). The LXD snap's needs ``ss``: the snap moves
+    its processes to the root cgroup.
+
+    Args:
+        fs: Filesystem view.
+        runner: Command runner (``ss``).
+    """
+    found: dict[str, int] = {}
     for table in UDP_TABLES:
         for line in (fs.read_text(table) or "").splitlines()[1:]:
             fields = line.split()
-            if len(fields) < 2 or ":" not in fields[1]:  # noqa: PLR2004
+            if len(fields) <= INODE_FIELD or ":" not in fields[1]:
                 continue
             address, port_hex = fields[1].rsplit(":", 1)
-            port = int(port_hex, 16)
-            if port in DNS_DHCP_PORTS and set(address) == {"0"} and port not in found:
-                found.append(port)
-    return found
+            if int(port_hex, 16) in DNS_DHCP_PORTS and set(address) == {"0"}:
+                found[fields[INODE_FIELD]] = int(port_hex, 16)
+    if not found:
+        return []
+    devices, owners = udp_devices(runner), _socket_owners(fs, found)
+    return sorted(
+        {
+            port
+            for inode, port in found.items()
+            if inode not in devices
+            and not any(_bridge_dnsmasq(fs, pid) for pid in owners.get(inode, []))
+        }
+    )
+
+
+def _bridge_dnsmasq(fs: FileSystem, pid: str) -> bool:
+    return _process_name(fs, pid) == "dnsmasq" and not set(BRIDGE_SERVICES).isdisjoint(
+        _cgroup_units(fs, pid)
+    )
 
 
 def _overlaps(value: str | None, networks: Iterable[ipaddress.IPv4Network]) -> list[str]:
@@ -397,6 +464,34 @@ def _overlaps(value: str | None, networks: Iterable[ipaddress.IPv4Network]) -> l
     if not isinstance(own, ipaddress.IPv4Network):
         return []
     return [str(n) for n in networks if own.overlaps(n)]
+
+
+def dns_dhcp_taken(fs: FileSystem, runner: Runner) -> list[Conflict]:
+    """A DNS or DHCP server in the way of the dnsmasq of Incus's bridges.
+
+    Args:
+        fs: Filesystem view.
+        runner: Command runner (``ss``).
+
+    Returns:
+        A ``dns_dhcp_taken`` conflict (needs action), or nothing.
+    """
+    found = [
+        f"{'DNS' if port == DNS_DHCP_PORTS[0] else 'DHCP'} server on UDP port {port}"
+        for port in _udp_wildcards(fs, runner)
+    ]
+    if not found:
+        return []
+    return [
+        Conflict(
+            "dns_dhcp_taken",
+            "needs_action",
+            f"A {' and a '.join(found)} of every address is in the way: Incus runs a dnsmasq on "
+            "each of its bridges",
+            "Bind it to its own addresses or interface only ('sudo ss -ulpn' names it), then "
+            "re-run bootstrap.",
+        )
+    ]
 
 
 def lxd_clashes(
@@ -437,22 +532,64 @@ def lxd_clashes(
             clashes.append(
                 f"LXD's network {name} ({net.get('ipv4')}) overlaps pinka's {', '.join(overlap)}"
             )
-    for port in _udp_wildcards(fs):
-        service = "DNS" if port == DNS_DHCP_PORTS[0] else "DHCP"
-        clashes.append(
-            f"a {service} server listens on UDP port {port} of every address, which the dnsmasq "
-            "of Incus's bridges needs"
-        )
     if pool_device:
         for source in lxd.details.get("storage_sources", []):
             if source == pool_device or fs.readlink(pool_device) == source:
                 clashes.append(f"the pool device {pool_device} is LXD's storage ({source})")
-    if not docker_preexisting and lxd.details.get("networks"):
+    # A bridge without an LXD (no version) may be left over: lxd_unread names it.
+    if not docker_preexisting and lxd.version and lxd.details.get("networks"):
         clashes.append(
             "Docker Engine, which pinka would install, sets the FORWARD policy to DROP and "
             "would stop forwarding on LXD's bridges"
         )
     return clashes
+
+
+def _lxd_unread(lxd: Component) -> Conflict:
+    """The warning for an LXD that could not be asked: why, and what to do."""
+    if not lxd.version:
+        return Conflict(
+            "lxd_unread",
+            "warning",
+            "The bridge lxdbr0 is there, but preflight found no LXD it belongs to",
+            "If something still uses it, such as an Incus that took over LXD's networks, leave "
+            "it: pinka's firewall keeps DHCP and DNS open on it, but a Docker Engine that pinka "
+            "installs stops forwarding on it. If nothing does, 'sudo ip link delete lxdbr0' "
+            "removes it.",
+        )
+    why = (
+        "LXD did not answer"
+        if lxd.running
+        else "it is not running, and preflight does not start it"
+    )
+    bridges = ", ".join(str(n["name"]) for n in lxd.details.get("networks", []))
+    return Conflict(
+        "lxd_unread",
+        "warning",
+        "LXD is installed, but preflight could not read all of its subnets and storage pools: "
+        + why
+        + (f". Its bridges: {bridges}" if bridges else ""),
+        "To have them compared with what pinka uses, wake LXD with 'sudo lxc list' (one that was "
+        "stopped first needs 'sudo snap start lxd', or 'sudo systemctl start lxd' for a "
+        "distribution's own package), then run preflight again as root.",
+    )
+
+
+def _lxd_conflicts(lxd: Component, clashes: list[str]) -> list[Conflict]:
+    """What is wrong with Incus next to this LXD, and what could not be told."""
+    found = [] if "storage_sources" in lxd.details else [_lxd_unread(lxd)]
+    if clashes:
+        found.append(
+            Conflict(
+                "lxd_incus_clash",
+                "needs_action",
+                "Incus cannot be installed next to LXD on this host: " + "; ".join(clashes),
+                "Change the LXD or host setting named above (for an overlapping subnet or "
+                "the pool device, docker_address_pools or incus_pool_device in host_vars "
+                "will do), then re-run bootstrap. pinka never changes LXD.",
+            )
+        )
+    return found
 
 
 def component_conflicts(
@@ -559,22 +696,13 @@ def component_conflicts(
                 )
             )
     if lxd.installed:
-        notes.append(f"{_named('LXD', lxd.version)} is installed: pinka leaves it as it is")
+        if lxd.version:
+            notes.append(f"{_named('LXD', lxd.version)} is installed: pinka leaves it as it is")
         clashes = lxd_clashes(
             fs,
             lxd,
             docker_preexisting=docker.installed and docker.origin == PRE_EXISTING,
             **lxd_clash_args,
         )
-        if clashes:
-            conflicts.append(
-                Conflict(
-                    "lxd_incus_clash",
-                    "needs_action",
-                    "Incus cannot be installed next to LXD on this host: " + "; ".join(clashes),
-                    "Change the LXD or host setting named above (for an overlapping subnet or "
-                    "the pool device, docker_address_pools or incus_pool_device in host_vars "
-                    "will do), then re-run bootstrap. pinka never changes LXD.",
-                )
-            )
+        conflicts += _lxd_conflicts(lxd, clashes)
     return conflicts, notes

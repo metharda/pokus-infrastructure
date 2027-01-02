@@ -40,7 +40,9 @@ from producing results that look valid but are not.
 
 Every file read and every command run goes through two small interfaces, so
 the same code runs against a fake root in tests. Preflight never changes the
-host; on a real run as root it only stores its report.
+host; on a real run as root it only stores its report. It does not start an LXD
+or Incus that does not run, and says so when it therefore cannot tell
+something. A test holds the list of every command it may run.
 
 ## Classifying the environment
 

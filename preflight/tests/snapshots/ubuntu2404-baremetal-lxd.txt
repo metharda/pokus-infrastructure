@@ -21,7 +21,9 @@ Capabilities
 Features
   gpu_inference on, gpu_training on, vm_targets on, dcgm_metrics on
 Access
-  dedicated host, firewall manager none, install session: the console
+  shared host, firewall manager none, install session: the console
+  listener udp/53 on 10.150.12.1 (unknown process)
+  listener udp/67 on 0.0.0.0 of lxdbr0 (unknown process)
 Requirements
   plan defaults; memory 64.0 GiB: floor 8, required 8, recommended 37.2 GiB (each compared at 0.94 times the nominal value)
   inference on (gpu_inference on a full node, inference: auto); training gpu (gpu_training on this host, training: auto)
@@ -62,3 +64,4 @@ Notes
   - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.
   - Docker Engine 29.8.2 is installed already: pinka uses it as it is and never changes its configuration or restarts it
   - LXD 5.21.3 is installed: pinka leaves it as it is
+  - shared host (udp/53 on 10.150.12.1 (unknown process); udp/67 on 0.0.0.0 of lxdbr0 (unknown process)): the firewall keeps the pre-existing listeners reachable as found unless closed with consent

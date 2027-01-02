@@ -331,10 +331,12 @@ def test_what_screen_8_offers_to_close() -> None:
         {"proto": "tcp", "address": "0.0.0.0", "port": 9000, "process": "docker-proxy"},  # noqa: S104
         {"proto": "tcp", "address": "::", "port": 9000, "process": "docker-proxy"},
         {"proto": "tcp", "address": "192.0.2.10", "port": 631, "process": None},
+        {"proto": "udp", "address": "0.0.0.0", "port": 67, "interface": "lxdbr0"},  # noqa: S104
     ]
     shared = {"host": "shared", "session": {"via": "console"}, "listeners": listeners}
     assert model.closable_listeners(shared) == [
-        ("tcp/631", "tcp/631 on 192.0.2.10 (unknown process)")
+        ("tcp/631", "tcp/631 on 192.0.2.10 (unknown process)"),
+        ("udp/67", "udp/67 on every address of lxdbr0 (unknown process)"),
     ]
     assert model.published_ports(shared) == ["tcp/9000"]
     assert model.install_path(shared) is None

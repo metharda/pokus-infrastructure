@@ -8,6 +8,7 @@
       {
         "address": "0.0.0.0",
         "admitted": false,
+        "interface": null,
         "port": 22,
         "process": "sshd",
         "proto": "tcp",
@@ -16,6 +17,7 @@
       {
         "address": "::",
         "admitted": false,
+        "interface": null,
         "port": 22,
         "process": "sshd",
         "proto": "tcp",
@@ -24,6 +26,7 @@
       {
         "address": "0.0.0.0",
         "admitted": true,
+        "interface": null,
         "port": 68,
         "process": "dhcpcd",
         "proto": "udp",

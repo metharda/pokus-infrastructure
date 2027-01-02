@@ -11,6 +11,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from pinka_preflight.detect.access import place
 from pinka_preflight.requirements import disk_size_text, disk_texts
 from pinka_preflight.vram import at_least
 
@@ -316,9 +317,8 @@ def render(report: Mapping[str, Any], *, color: bool = False) -> str:  # noqa: P
         owner = item["process"] or "unknown process"
         owner += f", {item['unit']}" if item["unit"] else ""
         admitted = ", admitted by the strict policy" if item["admitted"] else ""
-        lines.append(
-            f"  listener {item['proto']}/{item['port']} on {item['address']} ({owner}){admitted}"
-        )
+        where = place(item["address"], item["interface"])
+        lines.append(f"  listener {item['proto']}/{item['port']} on {where} ({owner}){admitted}")
     lines.append(paint("Requirements", "bold"))
     lines.extend(
         requirements_lines(report["requirements"], gpu_usable=bool(report["gpu"]["usable"]))

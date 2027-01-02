@@ -175,6 +175,9 @@ printed the exact remediation, for example:
   (`incus project rename`). If pinka created it, do as for `foreign_pool`.
   The warning `incus_projects_unread` says that Incus did not answer the
   question; bootstrap asks again before it changes Incus.
+- `incus_not_running`: the same question, for an Incus that holds data but
+  does not run. Preflight does not start it: start Incus yourself
+  (`sudo systemctl start incus`).
 - `leftover_incus_data`: Incus is not installed, but `/var/lib/incus` holds
   the data of one that was. Installing Incus would open it again. If you need
   the data, install that Incus again and re-run with `--adopt-incus`; if not,
@@ -367,7 +370,7 @@ Bootstrap stopped and printed what to do. Common messages:
 | --answers needs --vault-password-file | Add `--vault-password-file <file>`; for a new lab, that password encrypts the new vault. |
 | the answers could not be applied | Read the reason above it: a wrong vault password, or a secret the answers call *provided* is missing from `PINKA_SECRET_<NAME>`. |
 | Stopped before the installation finished | You quit the installer TUI; run `sudo ./bootstrap/bootstrap.sh` again and choose *Resume*. |
-| The host changed since bootstrap validated it | The play's preflight gate found a different outcome, provider or feature set; check the listed changes, then add `--refresh-profile`. |
+| The host changed since bootstrap validated it | The play's preflight gate found a different outcome, provider or feature set. The message lists what changed and what preflight finds now, with what to do about it. Do that, or, if the changes are expected, add `--refresh-profile`. |
 | the planned MOK enrollment needs a one-time password | Run bootstrap on a terminal, where it asks for the password, or pass it on standard input with `--mok-password-stdin`. |
 | ... must be imported for enrollment and bootstrap has no one-time MOK password | Run `sudo mokutil --import <key>` with the key it names and choose a one-time password, reboot, enroll the key, then run bootstrap again. |
 | mokutil --import ... failed | The same as the previous line; the error of `mokutil` is above the message. |
@@ -392,7 +395,8 @@ existed before. This version does not. To get your access back:
 
 1. Log in on the machine's console with your account; a console login is not
    affected. A researcher can still log in over SSH, but `sudo` asks for a
-   password, which the accounts pinka creates do not have.
+   password, which the accounts pinka creates do not have until
+   [you set one](manage-researchers.md#sudo-password).
 2. Update the checkout. The next run makes the services that were reachable
    before pinka reachable again. If one is to stay closed, name it in
    `firewall_close_listeners` first (see

@@ -61,7 +61,8 @@ never deleted: a researcher who leaves is locked and their files are kept.
 
     `<name>` is the account name from step 1; `<machine>` is the name you pass
     to bootstrap with `--machine`. Set `admin: true` only for researchers who
-    need sudo.
+    need sudo, and give each of them a password afterwards (see
+    [Give an admin a password for sudo](#sudo-password)).
 
 3. Apply the accounts and create the researcher's directory:
 
@@ -90,6 +91,22 @@ never deleted: a researcher who leaves is locked and their files are kept.
    `user-<uid>`. A name that speaks of a scenario, a fault or a test could
    tell a target what is being measured. pinka neither hides the names nor
    checks them.
+
+## Give an admin a password for sudo {#sudo-password}
+
+A researcher with `admin: true` may use `sudo`, which asks for the account's
+own password. Bootstrap creates the accounts without one: they log in with
+their SSH keys. So the host's administrator sets it once, from an account
+that can use `sudo` already, such as the one the host was installed with:
+
+<!-- qa:skip reason="sets a password on the lab host" -->
+```bash
+sudo passwd <name>
+```
+
+`<name>` is the researcher's account. Agree on the password with them in
+person, or let them type it. Later runs of bootstrap leave it as it is, and it
+opens no login over SSH, which accepts keys only.
 
 ## Rotate a researcher's SSH key
 
@@ -163,7 +180,8 @@ id <name>
 sudo passwd -S <name>
 ```
 
-`<name>` is the account you changed. For a locked researcher, the second
-field of the `passwd -S` output is `L` (locked). For a new or rotated key,
+`<name>` is the account you changed. The second field of the `passwd -S`
+output is `P` (`PS` on some distributions) for an admin with a password, and
+`L` (`LK`) for an account without one and for a locked researcher. For a new or rotated key,
 the researcher should now be able to log in with `ssh <name>@<machine>` over
 the tailnet, where `<machine>` is the host's tailnet name.

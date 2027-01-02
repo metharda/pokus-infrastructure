@@ -56,6 +56,20 @@
       check_mode: false
       changed_when: false
 
+    - name: List what the fresh profile found
+      ansible.builtin.command:
+        argv:
+          - "{{ pinka_python }}"
+          - -m
+          - pinka_preflight.profile_tool
+          - reasons
+          - "{{ preflight_gate_tmp.path }}"
+      environment:
+        PYTHONPATH: "{{ pinka_dir }}/preflight"
+      register: preflight_gate_reasons
+      check_mode: false
+      changed_when: false
+
     - name: Read the fresh host profile
       ansible.builtin.slurp:
         src: "{{ preflight_gate_tmp.path }}"
@@ -117,7 +131,11 @@
     bootstrap_signal_code: 77
     bootstrap_signal_message: >-
       The host changed since bootstrap validated it ({{ preflight_gate_diff.stdout_lines | join('; ') }}).
-      Check the changes, then re-run bootstrap with --refresh-profile to accept them.
+      Preflight now finds: {{ preflight_gate_reasons.stdout_lines | join(' ') | default('nothing to report.', true) }}
+      {{ {'needs_action': 'Do what it asks for, then re-run bootstrap.',
+          'unsupported': 'To go on anyway, re-run bootstrap with --refresh-profile and --force-unsupported.'}
+         [(preflight_gate_fresh.content | b64decode | from_json).outcome]
+         | default('Check the changes, then re-run bootstrap with --refresh-profile to accept them.') }}
   when:
     - preflight_gate_diff.rc == 1
     - not (pinka_bootstrap.refresh_profile | default(false))
@@ -138,7 +156,8 @@
       - pinka_host_profile.tier != 'experimental' or host_profile.overrides.accept_experimental
     fail_msg: >-
       Preflight outcome {{ pinka_host_profile.outcome }} (tier {{ pinka_host_profile.tier }}) is not
-      covered by the recorded consent. Run bootstrap/bootstrap.sh, which asks for it.
+      covered by the recorded consent. {{ preflight_gate_reasons.stdout_lines | join(' ') }}
+      Run bootstrap/bootstrap.sh, which asks for the consent, or says what to do first.
     quiet: true
 
 # No silent fallback, and before anything changes: the GPU exporter that

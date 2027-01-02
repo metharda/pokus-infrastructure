@@ -176,6 +176,10 @@ The installation ends on the Doctor screen.
    Windows it is reachable below `\\wsl$\<distro>\`). Restart WSL with
    `wsl --shutdown` after you replaced `%UserProfile%\.wslconfig`.
 
+4. Give each researcher you made an admin a password for `sudo`, unless the
+   account existed before and has one (see
+   [Give an admin a password for sudo](../how-to/manage-researchers.md#sudo-password)).
+
 ## What you built
 
 A lab host inside WSL2: the research accounts and the shared research space,

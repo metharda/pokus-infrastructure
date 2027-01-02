@@ -161,7 +161,18 @@ second identical host, or to automate a reinstall.
       --vault-password-file /root/pinka-vault-pass ansible/group_vars/all/vault.yml
     ```
 
-3. Commit the written files on a branch of your lab's private configuration
+3. Give each researcher with `admin: true` a password, which `sudo` asks
+   them for; bootstrap creates the accounts without one:
+
+    <!-- qa:skip reason="sets a password on the lab host" -->
+    ```bash
+    sudo passwd <name>
+    ```
+
+    `<name>` is the researcher's account (see
+    [Give an admin a password for sudo](manage-researchers.md#sudo-password)).
+
+4. Commit the written files on a branch of your lab's private configuration
    repository, never the public project.
 
 ## Verify the result

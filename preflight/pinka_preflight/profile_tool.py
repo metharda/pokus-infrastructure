@@ -11,6 +11,8 @@ needs without a JSON parser:
   its notes.
 * ``diff STORED NEW``: compare outcome, provider and feature flags; exit 0 if
   equal, 1 if they differ (differences on stdout), 3 if a file is unreadable.
+* ``reasons PROFILE``: print what keeps the host from ``supported``, one line
+  each (``preflight_gate`` shows it when it stops).
 * ``override PROFILE NAME...``: set the named overrides to true (consent given
   interactively) and rewrite the file atomically.
 * ``store PROFILE``: validate against the schema and store the profile in
@@ -157,6 +159,35 @@ def differences(stored: dict[str, Any], new: dict[str, Any]) -> list[str]:
     return lines
 
 
+def reasons(profile: dict[str, Any]) -> list[str]:
+    """What keeps a profile's host from ``supported``, as preflight's summary says it.
+
+    Args:
+        profile: The profile.
+
+    Returns:
+        One line each, as a sentence: why the host is unsupported, every
+        action it needs (with its id), why it is degraded, every feature that
+        is off for a reason, and the experimental tier.
+    """
+    lines = [
+        *profile.get("unsupported_reasons", []),
+        *(f"{a['id']}: {a['action']}" for a in profile.get("needs_action", [])),
+        *profile.get("degraded_reasons", []),
+        *(
+            f"{d['feature']} is off: {d['impact']} {d.get('remediation', '')}"
+            for d in profile.get("disabled_features", [])
+        ),
+        *(
+            ["The host is on the experimental tier"]
+            if profile.get("tier") == "experimental"
+            else []
+        ),
+    ]
+    stripped = [line.strip() for line in lines]
+    return [line if line.endswith((".", "!", "?", ":")) else f"{line}." for line in stripped]
+
+
 def validated(profile: dict[str, Any]) -> dict[str, Any]:
     """Check a profile against the schema.
 
@@ -224,6 +255,8 @@ def build_parser() -> argparse.ArgumentParser:
     diff = sub.add_parser("diff", help="compare outcome, provider and features")
     diff.add_argument("stored")
     diff.add_argument("new")
+    why = sub.add_parser("reasons", help="print what keeps the host from supported")
+    why.add_argument("profile")
     override = sub.add_parser("override", help="set overrides to true in a profile file")
     override.add_argument("profile")
     override.add_argument("names", nargs="+", choices=OVERRIDE_NAMES, metavar="NAME")
@@ -254,6 +287,8 @@ def main(argv: Sequence[str]) -> int:
             if lines:
                 sys.stdout.write("\n".join(lines) + "\n")
                 return EXIT_DIFFERENT
+        elif args.command == "reasons":
+            sys.stdout.write("".join(f"{r}\n" for r in reasons(load_profile(args.profile))))
         elif args.command == "override":
             set_overrides(args.profile, args.names)
         else:

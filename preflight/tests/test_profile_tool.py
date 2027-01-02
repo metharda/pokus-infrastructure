@@ -87,6 +87,31 @@ class ProfileToolTest(unittest.TestCase):
             ["  - A derivative.", "  - Pending verification: this environment."],
         )
 
+    def test_reasons_name_what_was_found(self) -> None:
+        profile = {
+            "unsupported_reasons": ["blocking conflict: Docker Desktop is used. Turn it off."],
+            "needs_action": [{"id": "package_manager_busy", "action": "apt runs. Wait for it."}],
+            "degraded_reasons": ["12 GiB of memory, 16 recommended"],
+            "disabled_features": [
+                {"feature": "vm_targets", "impact": "No VM targets.", "remediation": "Load KVM."}
+            ],
+            "warnings": ["not a reason"],
+        }
+        self.assertEqual(
+            profile_tool.reasons(profile),
+            [
+                "blocking conflict: Docker Desktop is used. Turn it off.",
+                "package_manager_busy: apt runs. Wait for it.",
+                "12 GiB of memory, 16 recommended.",
+                "vm_targets is off: No VM targets. Load KVM.",
+            ],
+        )
+        self.assertEqual(
+            profile_tool.reasons({"tier": "experimental"}),
+            ["The host is on the experimental tier."],
+        )
+        self.assertEqual(profile_tool.reasons({}), [])
+
     def test_diff(self) -> None:
         stored = self.profile("ubuntu2404-wsl2-gpu-nokvm", "stored.json")
         new = self.profile("ubuntu2404-wsl2-gpu-nokvm", "new.json")

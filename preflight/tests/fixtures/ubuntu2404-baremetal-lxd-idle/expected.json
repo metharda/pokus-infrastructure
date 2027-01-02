@@ -1,0 +1,11 @@
+{
+  "components": {
+    "docker": "pre-existing",
+    "lxd": "pre-existing"
+  },
+  "conflicts": [
+    "lxd_unread"
+  ],
+  "needs_action": [],
+  "outcome": "supported"
+}

@@ -75,6 +75,11 @@
       "stderr": "",
       "stdout": "cgroup2fs\n"
     },
+    "systemctl is-active incus.service": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "active\n"
+    },
     "systemctl is-system-running": {
       "rc": 0,
       "stderr": "",

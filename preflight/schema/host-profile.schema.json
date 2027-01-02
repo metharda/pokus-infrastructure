@@ -1845,6 +1845,10 @@
               "admitted": {
                 "description": "pinka's strict input policy accepts this traffic anyway on every interface (the DHCP and DHCPv6 clients, Tailscale's WireGuard port).",
                 "type": "boolean"
+              },
+              "interface": {
+                "description": "The interface, or interfaces separated by commas, a UDP socket is bound to; null when it answers on every one, or when ss could not tell.",
+                "type": ["string", "null"]
               }
             }
           }

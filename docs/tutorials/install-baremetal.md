@@ -193,6 +193,10 @@ Bootstrap reboots by itself only when you start it with `--allow-reboot`
     sudo pinka doctor --smoke
     ```
 
+4. Give each researcher you made an admin a password for `sudo`, unless the
+   account existed before and has one (see
+   [Give an admin a password for sudo](../how-to/manage-researchers.md#sudo-password)).
+
 ## What you built
 
 A bare-metal lab host: the pinned NVIDIA driver (held, so automatic updates

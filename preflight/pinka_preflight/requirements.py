@@ -33,6 +33,7 @@ from typing import Any
 
 from pinka_preflight import controlchars, schema_check, vram
 from pinka_preflight.detect.hardware import DiskInfo, disk_info
+from pinka_preflight.detect.units import runs
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import EXIT_NOT_FOUND, Runner
 
@@ -963,7 +964,13 @@ def _image_items(
     warnings: list[str],
 ) -> list[tuple[str, str, float, bool, str, str]]:
     platform = PLATFORMS.get(machine)
-    docker = runner.which("docker") is not None
+    # Only while it runs: the question would start an idle Docker.
+    docker = runs(runner, "docker.service")
+    if not docker and runner.which("dockerd"):
+        warnings.append(
+            "disk: Docker is not running, and preflight does not start it, so images that are "
+            "pulled already count as space still needed"
+        )
     factor = float(data["image_unpack_factor"])
     found: list[tuple[str, str, float, bool, str, str]] = []
     for name, spec in data["images"].items():

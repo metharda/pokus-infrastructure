@@ -736,7 +736,7 @@ class DiskTest(ComputeCase):
         inspect = ["docker", "image", "inspect", "--format", "{{.Size}}"]
         self.extra = {
             shlex.join([*inspect, f"{vllm['image']}@{vllm['digest']}"]): str(20 * GIB),
-            "which": {"docker": "/usr/bin/docker"},
+            "systemctl is-active docker.service": "active\n",
         }
         items = {i.id: i for m in self.compute(GPU, model=MODEL).disks for i in m.items}
         for key in ("pool", "model:example-model", "golden:base", "golden-store:base"):
@@ -746,6 +746,15 @@ class DiskTest(ComputeCase):
             (items["image:vllm"].size_gib, items["image:vllm"].basis), (20.0, "measured")
         )
         self.assertTrue(items["image:vllm"].present)
+        # A Docker that does not run is not started to ask it.
+        self.extra["systemctl is-active docker.service"] = "inactive\n"
+        idle = self.compute(GPU, model=MODEL)
+        items = {i.id: i for m in idle.disks for i in m.items}
+        self.assertEqual(items["image:vllm"].basis, "estimated")
+        self.assertFalse(any("Docker is not running" in w for w in idle.warnings))
+        self.extra["which"] = {"dockerd": "/usr/bin/dockerd"}
+        warnings = self.compute(GPU, model=MODEL).warnings
+        self.assertTrue(any("Docker is not running" in w for w in warnings))
 
     def test_unknown_free_space_is_a_warning(self) -> None:
         req = reqs.compute(

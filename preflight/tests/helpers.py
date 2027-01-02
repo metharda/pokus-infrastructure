@@ -6,11 +6,11 @@ import json
 import os
 import tempfile
 import unittest
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from pinka_preflight.fs import FileSystem
-from pinka_preflight.runner import FixtureRunner
+from pinka_preflight.runner import CommandResult, FixtureRunner
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREFLIGHT_DIR = os.path.dirname(HERE)
@@ -35,6 +35,20 @@ def runner(commands: Mapping[str, Any] | None = None, **data: Any) -> FixtureRun
         else:
             table[line] = {"stdout": answer, "rc": 0}
     return FixtureRunner({"commands": table, **data})
+
+
+class Recorder(FixtureRunner):
+    """A fixture runner that keeps every command line it was asked to run."""
+
+    def __init__(self, commands: Mapping[str, Any] | None = None, **data: Any) -> None:
+        """Build it like :func:`runner`."""
+        super().__init__(runner(commands, **data)._data)
+        self.ran: list[tuple[str, ...]] = []
+
+    def run(self, argv: Sequence[str], timeout: float = 10.0) -> CommandResult:
+        """Record the command line, then answer it."""
+        self.ran.append(tuple(argv))
+        return super().run(argv, timeout)
 
 
 class TempRootCase(unittest.TestCase):

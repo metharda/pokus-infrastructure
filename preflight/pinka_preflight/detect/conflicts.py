@@ -15,6 +15,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from pinka_preflight.detect.units import runs
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import Runner
 
@@ -987,8 +988,9 @@ def foreign_projects(fs: FileSystem, runner: Runner) -> list[Conflict]:
 
     As with the pool, a target can read the names, so they say nothing of
     pinka, and only the install record or the note of an uninstall makes a
-    project pinka's (the incus role compares its description, too). Incus is asked
-    only when it holds data and the record does not name the projects. The data
+    project pinka's (the incus role compares its description, too). Incus is
+    asked only when it holds data and the record does not name the projects, and
+    only while it runs: the question would start an idle one. The data
     of an Incus that is not installed any more cannot be asked: installing
     Incus again would open it, so it stops preflight too, unless it is the data
     of pinka's own Incus: the record says that pinka installed Incus, or the note
@@ -1000,9 +1002,9 @@ def foreign_projects(fs: FileSystem, runner: Runner) -> list[Conflict]:
         runner: Command runner.
 
     Returns:
-        A ``foreign_project`` conflict (needs action) that names them, or
-        ``leftover_incus_data`` (needs action); a warning when Incus did not
-        answer; or nothing.
+        A ``foreign_project`` conflict (needs action) that names them,
+        ``leftover_incus_data`` or ``incus_not_running`` (needs action); a
+        warning when Incus did not answer; or nothing.
     """
     recorded = _recorded_incus(fs)
     if recorded is None or not fs.exists(f"{INCUS_DATA}/database"):
@@ -1025,24 +1027,42 @@ def foreign_projects(fs: FileSystem, runner: Runner) -> list[Conflict]:
                 f"record was lost, put {INSTALL_RECORD} back. Then re-run preflight.",
             )
         ]
+    listed = _listed_projects(runner)
+    if listed is None:
+        return [_projects_unread(runner, unnamed)]
+    return _foreign_projects([p for p in unnamed if p in listed])
+
+
+def _listed_projects(runner: Runner) -> set[str] | None:
+    """The names of a running Incus's projects; None when it does not run or answer."""
+    if not runs(runner, "incus.service"):
+        return None
     answer = runner.run(["incus", "query", "/1.0/projects"], timeout=60)
     try:
         listed = json.loads(answer.stdout) if answer.ok else None
     except ValueError:
-        listed = None
-    if not isinstance(listed, list):
-        return [
-            Conflict(
-                "incus_projects_unread",
-                "warning",
-                f"Incus did not say whether it has a project {' or '.join(unnamed)}, the names of "
-                "pinka's own projects",
-                "Run preflight as root with Incus running. Bootstrap checks again before it "
-                "changes Incus, and stops when such a project is not pinka's.",
-            )
-        ]
-    return _foreign_projects(
-        [p for p in unnamed if p in {str(u).rsplit("/", 1)[-1] for u in listed}]
+        return None
+    return {str(u).rsplit("/", 1)[-1] for u in listed} if isinstance(listed, list) else None
+
+
+def _projects_unread(runner: Runner, names: list[str]) -> Conflict:
+    """Incus did not say whether it has these projects: why, and what to do."""
+    if not runs(runner, "incus.service"):
+        return Conflict(
+            "incus_not_running",
+            "needs_action",
+            "Incus holds data but is not running, so preflight cannot tell whether it has a "
+            f"project {' or '.join(names)}, the names of pinka's own projects",
+            "Start it with 'sudo systemctl start incus' (preflight does not start it), then "
+            "re-run preflight.",
+        )
+    return Conflict(
+        "incus_projects_unread",
+        "warning",
+        f"Incus did not say whether it has a project {' or '.join(names)}, the names of "
+        "pinka's own projects",
+        "Run preflight as root with Incus running. Bootstrap checks again before it "
+        "changes Incus, and stops when such a project is not pinka's.",
     )
 
 

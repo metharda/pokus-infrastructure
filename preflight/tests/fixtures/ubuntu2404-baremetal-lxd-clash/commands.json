@@ -55,6 +55,11 @@
       "stderr": "",
       "stdout": "cgroup2fs\n"
     },
+    "systemctl is-active snap.lxd.daemon.service": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "active\n"
+    },
     "systemctl is-system-running": {
       "rc": 0,
       "stderr": "",

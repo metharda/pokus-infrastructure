@@ -270,6 +270,7 @@ Report written by pinka-preflight to /etc/pinka/host-profile.json. generated_at 
 | `access.listeners[].process` | string or null | yes | The process name, or null when preflight cannot see it (it does not run as root); sshd for a socket that activates the SSH server. |
 | `access.listeners[].unit` | string or null | yes | The process's systemd unit, or the socket unit of a socket systemd holds. |
 | `access.listeners[].admitted` | boolean | yes | pinka's strict input policy accepts this traffic anyway on every interface (the DHCP and DHCPv6 clients, Tailscale's WireGuard port). |
+| `access.listeners[].interface` | string or null | no | The interface, or interfaces separated by commas, a UDP socket is bound to; null when it answers on every one, or when ss could not tell. |
 | `access.accounts` | array | yes | The login accounts that are not pinka's: a UID in the login range of /etc/login.defs and a login shell. |
 | `access.reasons` | array | yes | What makes the host shared; empty on a dedicated host. |
 | `conflicts` | array | yes | — |

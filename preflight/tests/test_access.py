@@ -86,6 +86,25 @@ class ListenerTest(AccessCase):
         host, reasons = access.classify(found, [], [])
         self.assertEqual((host, reasons), ("shared", ["tcp/9100 on 0.0.0.0 (unknown process)"]))
 
+    def test_a_udp_socket_of_one_interface_names_it(self) -> None:
+        sockets = [("00000000", 67, "11"), ("00000000", 67, "12"), ("00000000", 5353, "13")]
+        self.put("/proc/net/udp", HEADER + "".join(row(*s, state="07") for s in sockets))
+        line = "UNCONN 0 0 0.0.0.0%{}:67 0.0.0.0:* ino:{} sk:1 cgroup:/system.slice/x.service <->\n"
+        every = "UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* uid:1 ino:13 sk:3 <->\n"
+        bridges = line.format("lxdbr0", 11) + line.format("incusbr-1001", 12) + every
+        found = access.detect_listeners(self.fs(), runner({"ss -H -uane": bridges}))
+        self.assertEqual(
+            [(i.port, i.address, i.interface) for i in found],
+            [(67, "0.0.0.0", "incusbr-1001, lxdbr0"), (5353, "0.0.0.0", None)],  # noqa: S104
+        )
+        _, reasons = access.classify(found, [], [])
+        self.assertIn("udp/67 on 0.0.0.0 of incusbr-1001, lxdbr0 (unknown process)", reasons)
+        self.assertIn("udp/5353 on 0.0.0.0 (unknown process)", reasons)
+        # One of them on every interface, in either order, and no ss at all.
+        for ss in (line.format("lxdbr0", 11), line.format("lxdbr0", 12), ""):
+            found = access.detect_listeners(self.fs(), runner({"ss -H -uane": ss} if ss else {}))
+            self.assertEqual([i.interface for i in found], [None, None])
+
     def test_socket_activation_names_the_socket_unit_and_the_service(self) -> None:
         self.put("/proc/net/tcp", HEADER + row("00000000", 22, "5") + row("00000000", 631, "6"))
         self.mkdir("/proc/1/fd")

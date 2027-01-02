@@ -44,6 +44,7 @@ from pinka_preflight.detect.lab import (
     _socket_owners,
     lab_process,
 )
+from pinka_preflight.detect.sockets import udp_devices
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import Runner
 
@@ -70,6 +71,11 @@ MAX_PARENTS = 64
 SSH_CONNECTION_FIELDS = 4
 
 
+def place(address: str, interface: str | None) -> str:
+    """Where a listener listens, for a reader (``0.0.0.0 of lxdbr0``)."""
+    return address + (f" of {interface}" if interface else "")
+
+
 @dataclass
 class Listener:
     """One listening socket outside the lab.
@@ -81,6 +87,9 @@ class Listener:
         process: The process name, or None when preflight cannot see it.
         unit: Its systemd unit (the socket unit for socket activation).
         admitted: pinka's strict input policy accepts its traffic anyway.
+        interface: The interface, or interfaces, a UDP socket is bound to
+            (several sockets of one address and port are one listener), or
+            None when it answers on every one.
     """
 
     proto: str
@@ -89,11 +98,17 @@ class Listener:
     process: str | None
     unit: str | None
     admitted: bool = False
+    interface: str | None = None
 
     @property
     def sshd(self) -> bool:
         """Whether it is the SSH server."""
         return self.process in SSHD_PROCESSES or self.unit in SSHD_UNITS
+
+    @property
+    def place(self) -> str:
+        """Where it listens, for a reader."""
+        return place(self.address, self.interface)
 
 
 @dataclass
@@ -131,6 +146,7 @@ class Access:
                     "process": item.process,
                     "unit": item.unit,
                     "admitted": item.admitted,
+                    "interface": item.interface,
                 }
                 for item in self.listeners
             ],
@@ -236,7 +252,7 @@ def detect_listeners(
 
     Args:
         fs: Filesystem view.
-        runner: Command runner (``systemctl list-sockets``).
+        runner: Command runner (``systemctl list-sockets``, ``ss``).
         docker_pools: The lab's own Docker address pools (see ``lab_process``).
         record: The install record, if any.
         admitted_udp: UDP ports pinka's strict policy accepts on every
@@ -259,6 +275,7 @@ def detect_listeners(
     systemd_sockets = (
         socket_units(runner) if any("1" in owners.get(s[3], []) for s in sockets) else {}
     )
+    devices = udp_devices(runner) if any(s[0] == "udp" for s in sockets) else {}
     ours = pinka_units(record)
     admitted = set(DHCP_CLIENT_PORTS) | set(admitted_udp)
     found: dict[tuple[str, str, int], Listener] = {}
@@ -279,10 +296,14 @@ def detect_listeners(
         if unit in ours:
             continue
         key = (proto, address, port)
+        interface = devices.get(inode) if proto == "udp" else None
         if key not in found:
             found[key] = Listener(
-                proto, address, port, process, unit, proto == "udp" and port in admitted
+                proto, address, port, process, unit, proto == "udp" and port in admitted, interface
             )
+        elif found[key].interface is not None:
+            names = {*str(found[key].interface).split(", "), interface or ""}
+            found[key].interface = None if interface is None else ", ".join(sorted(names))
     return sorted(found.values(), key=lambda item: (item.proto, item.port, item.address))
 
 
@@ -396,7 +417,7 @@ def classify(
     """
     allowed = set(researchers)
     reasons = [
-        f"{item.proto}/{item.port} on {item.address} ({item.process or 'unknown process'})"
+        f"{item.proto}/{item.port} on {item.place} ({item.process or 'unknown process'})"
         for item in listeners
         if not item.sshd and not item.admitted
     ]

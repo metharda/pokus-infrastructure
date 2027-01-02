@@ -28,6 +28,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from pinka_preflight.detect.conflicts import MANAGED_MARKER, Conflict
+from pinka_preflight.detect.units import runs
 from pinka_preflight.fs import FileSystem
 from pinka_preflight.runner import Runner
 
@@ -275,7 +276,8 @@ def _host_findings(runner: Runner, ip: ipaddress.IPv4Address, own: str) -> list[
         dst, dev = str(route.get("dst", "")), str(route.get("dev", ""))
         if dst != "default" and dev != own and any(ip in n for n in _networks([dst])):
             found.append(f"route {dst} via {dev or 'a gateway'}")
-    if runner.which("incus"):
+    # Only while it runs: the question would start an idle Incus.
+    if runs(runner, "incus.service"):
         for net in _json(runner, ["incus", "network", "list", "--format", "json"]) or []:
             config = net.get("config") or {}
             for network in _networks([config.get("ipv4.address", "")]):
@@ -296,7 +298,8 @@ def vm_address_conflicts(
         defaults: Lab defaults (dummy interface, Docker pools, tailnet range).
 
     Returns:
-        At most one ``needs_action`` conflict, listing every finding.
+        At most one ``needs_action`` conflict, listing every finding, and a
+        warning when an Incus that does not run may have networks.
     """
     try:
         ip = ipaddress.IPv4Address(address)
@@ -315,9 +318,26 @@ def vm_address_conflicts(
     tailnet = ipaddress.ip_network(str(defaults["tailnet"]))
     if ip in tailnet:
         found.append(f"the tailnet range {tailnet}")
+    unread = (
+        [
+            Conflict(
+                "incus_networks_unread",
+                "warning",
+                "Incus is not running, and preflight does not start it, so its networks were not "
+                f"compared with vm_collector_address {address}",
+                "If Incus has networks, start it with 'sudo systemctl start incus' and run "
+                "preflight again.",
+            )
+        ]
+        if fs.exists("/var/lib/incus/database")
+        and runner.which("incus")
+        and not runs(runner, "incus.service")
+        else []
+    )
     if not found:
-        return []
+        return unread
     return [
+        *unread,
         Conflict(
             "vm_collector_address_conflict",
             "needs_action",
@@ -325,5 +345,5 @@ def vm_address_conflicts(
             "Choose another address in host_vars (vm_collector_address) that no interface, "
             "route, Docker address pool, Incus network or the tailnet uses, then re-run "
             "bootstrap.",
-        )
+        ),
     ]

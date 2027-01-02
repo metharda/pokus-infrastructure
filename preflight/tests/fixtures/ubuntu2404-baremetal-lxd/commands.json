@@ -70,12 +70,22 @@
       "stderr": "",
       "stdout": "Name  Version  Rev    Tracking     Publisher   Notes\nlxd   5.21.3   33110  5.21/stable  canonical*  -\n"
     },
+    "ss -H -uane": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "UNCONN 0      0      10.150.12.1:53      0.0.0.0:*    ino:301 sk:1 cgroup:/system.slice/example.service <->\nUNCONN 0      0      0.0.0.0%lxdbr0:67      0.0.0.0:*    ino:302 sk:1 cgroup:/system.slice/example.service <->\n"
+    },
     "stat -f -c %T /sys/fs/cgroup": {
       "rc": 0,
       "stderr": "",
       "stdout": "cgroup2fs\n"
     },
     "systemctl is-active docker.service": {
+      "rc": 0,
+      "stderr": "",
+      "stdout": "active\n"
+    },
+    "systemctl is-active snap.lxd.daemon.service": {
       "rc": 0,
       "stderr": "",
       "stdout": "active\n"

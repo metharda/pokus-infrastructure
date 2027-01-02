@@ -739,7 +739,23 @@ def tailscale_node(
     return apply
 
 
-def lxd_snap(*networks: tuple[str, str]) -> Layer:
+def ss_udp(*entries: tuple[str, int, str]) -> Layer:
+    """What ``ss`` says of UDP sockets: ``(local address, port, inode)``."""
+
+    def apply(f: Fixture) -> None:
+        f.cmd(
+            "ss -H -uane",
+            "".join(
+                f"UNCONN 0      0      {address}:{port}      0.0.0.0:*    ino:{inode} sk:1"
+                " cgroup:/system.slice/example.service <->\n"
+                for address, port, inode in entries
+            ),
+        )
+
+    return apply
+
+
+def lxd_snap(*networks: tuple[str, str], idle: bool = False) -> Layer:
     """LXD from its snap with managed networks (name, IPv4 address)."""
 
     def apply(f: Fixture) -> None:
@@ -748,6 +764,10 @@ def lxd_snap(*networks: tuple[str, str]) -> Layer:
             "Name  Version  Rev    Tracking     Publisher   Notes\n"
             "lxd   5.21.3   33110  5.21/stable  canonical*  -\n",
         )
+        f.dirs += [f"/var/snap/lxd/common/lxd/networks/{n}" for n, _ in networks]
+        if idle:
+            return
+        f.cmd("systemctl is-active snap.lxd.daemon.service", "active\n")
         nets = [{"name": n, "managed": True, "config": {"ipv4.address": a}} for n, a in networks]
         f.cmd("lxc network list --format json", json.dumps(nets) + "\n")
         pools = [
@@ -869,13 +889,16 @@ def leftover_incus_data(f: Fixture) -> None:
     f.commands["df --output=target,fstype,size,avail -B1 /var/lib/incus"] = dict(answer)
 
 
-def foreign_projects(*names: str) -> Layer:
+def foreign_projects(*names: str, idle: bool = False) -> Layer:
     """An Incus that existed before, with projects of these names."""
 
     def apply(f: Fixture) -> None:
         leftover_incus_data(f)
         f.data.setdefault("which", {})["incus"] = "/usr/bin/incus"
         f.cmd("incus --version", "6.0.0\n")
+        if idle:
+            return
+        f.cmd("systemctl is-active incus.service", "active\n")
         listed = [f"/1.0/projects/{n}" for n in ("default", *names)]
         f.cmd("incus query /1.0/projects", json.dumps(listed) + "\n")
 
@@ -904,7 +927,14 @@ FULL_FEATURES = {
 
 
 def listener(
-    proto: str, address: str, port: int, process: str, unit: str, *, admitted: bool = False
+    proto: str,
+    address: str,
+    port: int,
+    process: str,
+    unit: str,
+    *,
+    admitted: bool = False,
+    interface: str | None = None,
 ) -> dict[str, Any]:
     """One expected listener of the host profile's ``access``."""
     return {
@@ -914,6 +944,7 @@ def listener(
         "process": process,
         "unit": unit,
         "admitted": admitted,
+        "interface": interface,
     }
 
 
@@ -2339,6 +2370,18 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         },
         args=["--adopt-incus"],
     )
+    fx["ubuntu2404-incus-idle"] = build(
+        *pool_host,
+        disks(root_free=400),
+        foreign_projects("main", idle=True),
+        expected={
+            "outcome": "needs_action",
+            "needs_action": ["incus_not_running"],
+            "conflicts": ["unmanaged_incus", "incus_networks_unread", "incus_not_running"],
+            "needs_action_contains": ["sudo systemctl start incus"],
+        },
+        args=["--adopt-incus"],
+    )
     fx["ubuntu2404-incus-data-left"] = build(
         *pool_host,
         disks(root_free=400),
@@ -2489,10 +2532,13 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
         tailscale_node(ssh=True),
         expected={"outcome": "needs_action", "needs_action": ["tailscale_ssh_on"]},
     )
+    # The DHCP server of LXD's bridge is bound to the bridge alone.
     fx["ubuntu2404-baremetal-lxd"] = build(
         *host,
         docker_engine(),
         lxd_snap(("lxdbr0", "10.150.12.1/24")),
+        sockets(("udp", "010C960A", 53, "301"), ("udp", "00000000", 67, "302")),
+        ss_udp(("10.150.12.1", 53, "301"), ("0.0.0.0%lxdbr0", 67, "302")),
         expected={
             "outcome": "supported",
             "conflicts": [],
@@ -2500,6 +2546,35 @@ def fixtures() -> dict[str, Fixture]:  # noqa: PLR0915 - one entry per required 
             "components": {"lxd": "pre-existing", "docker": "pre-existing"},
             "notes_contain": ["LXD 5.21.3 is installed: pinka leaves it as it is"],
         },
+    )
+    fx["ubuntu2404-baremetal-lxd-idle"] = build(
+        *host,
+        docker_engine(),
+        lxd_snap(("lxdbr0", "10.150.12.1/24"), idle=True),
+        expected={
+            "outcome": "supported",
+            "conflicts": ["lxd_unread"],
+            "needs_action": [],
+            "components": {"lxd": "pre-existing", "docker": "pre-existing"},
+        },
+    )
+    fx["ubuntu2404-baremetal-dns-server"] = build(
+        *host,
+        sockets(("udp", "00000000", 53, "301")),
+        ss_udp((ANY_V4, 53, "301")),
+        expected={
+            "outcome": "needs_action",
+            "needs_action": ["dns_dhcp_taken"],
+            "needs_action_contains": ["DNS server on UDP port 53"],
+        },
+    )
+    # No Incus there, so nothing needs the port.
+    fx["ubuntu2404-inference-dns-server"] = build(
+        *host,
+        sockets(("udp", "00000000", 53, "301")),
+        ss_udp((ANY_V4, 53, "301")),
+        plan={"node_role": "inference"},
+        expected={"needs_action": [], "conflicts": []},
     )
     fx["ubuntu2404-baremetal-lxd-clash"] = build(
         *host,

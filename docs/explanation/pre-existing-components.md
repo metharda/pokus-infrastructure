@@ -54,7 +54,8 @@ go with their component.
 | Docker Engine | pinka never writes its `daemon.json`, never restarts it, never pins, holds or replaces its packages | it is not running; the Compose v2 or buildx plugin is missing; a GPU feature is on and CDI is off |
 | Tailscale, logged in | no login, no new host name, tags or settings, no repository and no package change; `tailscale serve` only with the owner's consent | Funnel is on; Tailscale SSH is on |
 | Tailscale, installed but logged out | not in use, so pinka joins it with the lab's tag; its package stays as it is | — |
-| LXD | never changed, stopped or reconfigured; pinka's input policy admits DHCP and DNS on LXD's bridges, so its guests keep the service of LXD's dnsmasq, and pinka filters no forwarding but that of its run networks | Incus next to it would clash: bridge names, subnets, a DNS or DHCP server on every address, the pool device, or a Docker that pinka would install |
+| LXD | never changed, stopped or reconfigured; pinka's input policy admits DHCP and DNS on LXD's bridges, so its guests keep the service of LXD's dnsmasq, and pinka filters no forwarding but that of its run networks | Incus next to it would clash: bridge names, subnets, the pool device, or a Docker that pinka would install |
+| A DNS or DHCP server | never changed | it listens on UDP port 53 or 67 of every address, which the dnsmasq of Incus's bridges needs (full and lab nodes) |
 | Podman | never changed | it provides Docker's command or socket (`podman-docker`) |
 | Incus | used only when the owner adopts it with bootstrap's `--adopt-incus` ([options](../reference/cli/bootstrap.md)) | it holds data and was neither installed nor adopted by pinka |
 | An Incus storage pool, LVM volume group or loop file named `pool0` | never used or changed | always, unless the install record (or the note of an uninstall that kept the pool) names it and it carries pinka's description: pinka's own pool has that name |

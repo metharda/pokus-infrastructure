@@ -4,8 +4,10 @@ First role after `platform_facts`. It runs
 preflight again, read-only (`--no-write`), and compares outcome, provider and
 feature flags with the host profile that bootstrap validated for this run. If
 anything differs and bootstrap was not run with `--refresh-profile`, the play
-stops with bootstrap signal 77 and lists the differences: a host whose GPU or
-KVM disappeared is never provisioned as if nothing happened.
+stops with bootstrap signal 77, lists the differences and what preflight now
+finds, and says whether to act on it or to accept it with
+`--refresh-profile`: a host whose GPU or KVM disappeared is never provisioned
+as if nothing happened.
 
 It also refuses an outcome that the recorded consent does not cover (for
 example `degraded` without `accept_degraded`), so the play cannot be run

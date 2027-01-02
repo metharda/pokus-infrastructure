@@ -9,6 +9,7 @@
       {
         "address": "0.0.0.0",
         "admitted": false,
+        "interface": null,
         "port": 22,
         "process": "sshd",
         "proto": "tcp",
@@ -17,6 +18,7 @@
       {
         "address": "0.0.0.0",
         "admitted": false,
+        "interface": null,
         "port": 8080,
         "process": "example-web",
         "proto": "tcp",

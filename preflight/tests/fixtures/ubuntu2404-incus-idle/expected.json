@@ -1,0 +1,14 @@
+{
+  "conflicts": [
+    "unmanaged_incus",
+    "incus_networks_unread",
+    "incus_not_running"
+  ],
+  "needs_action": [
+    "incus_not_running"
+  ],
+  "needs_action_contains": [
+    "sudo systemctl start incus"
+  ],
+  "outcome": "needs_action"
+}

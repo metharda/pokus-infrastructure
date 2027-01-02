@@ -7,7 +7,7 @@ import json
 import unittest
 from typing import Any
 
-from helpers import TempRootCase, runner
+from helpers import Recorder, TempRootCase, runner
 
 from pinka_preflight.detect import components
 from pinka_preflight.runner import FixtureRunner
@@ -83,6 +83,10 @@ class DockerTest(TempRootCase):
         self.assertEqual((comp.installed, comp.version, comp.running), (True, "29.8.2", True))
         self.assertEqual(comp.details, {"cdi": True, "compose": True, "buildx": True})
         self.assertEqual(comp.origin, "pre-existing")
+
+    def test_one_that_is_only_starting_does_not_run_yet(self) -> None:
+        r = docker_runner(**{"systemctl is-active docker.service": ("activating\n", 3)})
+        self.assertFalse(components.detect_docker(self.fs(), r, None).running)
 
     def test_origin_from_the_mark_and_the_record(self) -> None:
         self.put(
@@ -172,6 +176,7 @@ class TailscaleTest(TempRootCase):
 class LxdPodmanIncusTest(TempRootCase):
     LXD = {
         "snap list lxd": "Name  Version  Rev  Tracking  Publisher  Notes\nlxd  5.21.3  33110  5.21/stable  canonical  -\n",
+        "systemctl is-active snap.lxd.daemon.service": "active\n",
         "lxc network list --format json": json.dumps(
             [
                 {"name": "lxdbr0", "managed": True, "config": {"ipv4.address": "10.150.12.1/24"}},
@@ -199,6 +204,77 @@ class LxdPodmanIncusTest(TempRootCase):
             comp.details["storage_sources"], ["/var/snap/lxd/common/lxd/disks/default.img"]
         )
         self.assertFalse(components.detect_lxd(self.fs(), runner()).installed)
+
+    def test_ubuntus_stand_ins_are_neither_lxd_nor_run(self) -> None:
+        # Package lxd-installer: running lxd or lxc would install the snap.
+        for unit in ("lxd-installer.socket", "lxd-installer@.service"):
+            self.put(f"/usr/lib/systemd/system/{unit}")
+        r = Recorder({}, which={"lxd": "/usr/sbin/lxd", "lxc": "/usr/sbin/lxc"})
+        self.assertFalse(components.detect_lxd(self.fs(), r).installed)
+        self.assertEqual([c[0] for c in r.ran if c[0] in ("lxd", "lxc")], [])
+
+    def test_an_idle_lxd_is_not_started(self) -> None:
+        idle = {**self.LXD, "systemctl is-active snap.lxd.daemon.service": ("inactive\n", 3)}
+        r = Recorder(idle)
+        # LXD's own directories name its bridges: pinka's firewall keeps them open.
+        for name in ("lxdbr1", "lxdbr0"):
+            self.mkdir(f"/var/snap/lxd/common/lxd/networks/{name}")
+        comp = components.detect_lxd(self.fs(), r)
+        self.assertEqual((comp.installed, comp.version, comp.running), (True, "5.21.3", False))
+        nets = [{"name": "lxdbr0", "ipv4": None}, {"name": "lxdbr1", "ipv4": None}]
+        self.assertEqual(comp.details, {"networks": nets})
+        self.assertNotIn("lxc", [c[0] for c in r.ran])
+        # One that is starting already is asked: its answer is near.
+        r = Recorder(
+            {**self.LXD, "systemctl is-active snap.lxd.daemon.service": ("activating\n", 3)}
+        )
+        self.assertTrue(components.detect_lxd(self.fs(), r).running)
+        self.assertIn("lxc", [c[0] for c in r.ran])
+
+    def test_a_bridge_alone_is_named_and_may_be_left_over(self) -> None:
+        self.mkdir("/sys/class/net/lxdbr0")
+        lxd = components.detect_lxd(self.fs(), runner({}))
+        self.assertEqual(lxd.details, {"networks": [{"name": "lxdbr0", "ipv4": None}]})
+        # Nothing but Docker's forwarding would stop here, and nothing needs it.
+        (found,), notes = components.component_conflicts(
+            self.fs(),
+            components.Components(lxd=lxd),
+            gpu_usable=False,
+            lxd_clash_args=CLASH_ARGS,
+        )
+        self.assertEqual((found.id, found.severity), ("lxd_unread", "warning"))
+        self.assertIn("ip link delete lxdbr0", found.remediation)
+        self.assertEqual(notes, [])
+
+    def test_a_running_lxd_without_a_version_is_no_left_over_bridge(self) -> None:
+        # snapd does not answer, or LXD came another way.
+        self.mkdir("/sys/class/net/lxdbr0")
+        lxd = components.detect_lxd(self.fs(), runner({**self.LXD, "snap list lxd": ("", 1)}))
+        self.assertEqual((lxd.version, lxd.running), ("(unknown version)", True))
+        found, notes = components.component_conflicts(
+            self.fs(), components.Components(lxd=lxd), gpu_usable=False, lxd_clash_args=CLASH_ARGS
+        )
+        self.assertEqual([c.id for c in found], ["lxd_incus_clash"])
+        self.assertIn("stop forwarding", found[0].message)
+        self.assertIn("LXD (unknown version) is installed", notes[0])
+
+    def test_an_lxd_that_tells_only_its_networks_was_not_read(self) -> None:
+        r = runner({**self.LXD, "lxc storage list --format json": ("", 1)})
+        lxd = components.detect_lxd(self.fs(), r)
+        self.assertEqual(lxd.details, {"networks": [{"name": "lxdbr0", "ipv4": "10.150.12.1/24"}]})
+
+    def test_a_distributions_own_lxd(self) -> None:
+        self.put("/usr/lib/systemd/system/lxd.service")
+        r = runner(
+            {
+                "lxd --version": "5.0.2\n",
+                "systemctl is-active lxd.service": "active\n",
+                "lxc network list --format json": self.LXD["lxc network list --format json"],
+            }
+        )
+        comp = components.detect_lxd(self.fs(), r)
+        self.assertEqual((comp.version, comp.running), ("5.0.2", True))
+        self.assertEqual(comp.details["networks"], [{"name": "lxdbr0", "ipv4": "10.150.12.1/24"}])
 
     def test_podman_and_its_docker_command(self) -> None:
         r = runner(
@@ -345,6 +421,13 @@ class LxdClashTest(TempRootCase):
             self.fs(), lxd, docker_preexisting=docker, **{**CLASH_ARGS, **args}
         )
 
+    def taken(self, ss: str = "") -> list[str]:
+        found = components.dns_dhcp_taken(self.fs(), runner({"ss -H -uane": ss} if ss else {}))
+        self.assertTrue(
+            all((c.id, c.severity) == ("dns_dhcp_taken", "needs_action") for c in found)
+        )
+        return [c.message for c in found]
+
     def test_lxd_next_to_incus_without_a_clash(self) -> None:
         self.assertEqual(self.clashes(self.lxd(("lxdbr0", "10.150.12.1/24"))), [])
         self.assertEqual(self.clashes(components.Component()), [])
@@ -359,13 +442,58 @@ class LxdClashTest(TempRootCase):
 
     def test_dns_or_dhcp_on_every_address(self) -> None:
         header = "  sl  local_address rem_address   st\n"
-        self.put(
-            "/proc/net/udp",
-            header + "   0: 00000000:0035 00000000:0000 07\n   1: 3500007F:0035 00000000:0000 07\n",
-        )
-        found = self.clashes(self.lxd(("lxdbr0", "10.150.12.1/24")))
-        self.assertEqual(len(found), 1)
-        self.assertIn("UDP port 53 of every address", found[0])
+        rest = "00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 {} 2 0 0\n"
+        loopback = "   1: 3500007F:0035 " + rest.format(12)
+        self.put("/proc/net/udp", header + "   0: 00000000:0035 " + rest.format(11) + loopback)
+        (found,) = self.taken()
+        self.assertIn("A DNS server on UDP port 53 of every address", found)
+        self.put("/proc/net/udp", header + loopback)
+        self.assertEqual(self.taken(), [])
+
+    def test_a_server_bound_to_one_interface_is_no_clash(self) -> None:
+        line = "  {}: {}:{} 00000000:0000 07 00000000:00000000 00:00000000 00000000 0 0 {} 2 0 0\n"
+        any4, any6 = "0" * 8, "0" * 32
+        tables = {
+            "/proc/net/udp": [(any4, "0043", 11), (any4, "0043", 12)],
+            "/proc/net/udp6": [(any6, "0223", 13)],
+        }
+        for table, sockets in tables.items():
+            rows = [line.format(n, a, p, i) for n, (a, p, i) in enumerate(sockets)]
+            self.put(table, "  sl  local_address rem_address   st\n" + "".join(rows))
+        tail = "0.0.0.0:* ino:{} sk:1 cgroup:/system.slice/incus.service <->\n"
+        bridge = "UNCONN 0      0      0.0.0.0%lxdbr0:67    " + tail.format(11)
+        other = "UNCONN 0      0      0.0.0.0%incusbr-1001:67    " + tail.format(12)
+        every = "UNCONN 0      0      0.0.0.0:67    " + tail.format(12)
+        six = "UNCONN 0      0      [::]%incusbr-1001:547    [::]:* ino:13 sk:2 v6only:1 <->\n"
+        self.assertEqual(self.taken(bridge + other + six), [])
+        # One server on every interface is enough, and without ss each counts,
+        # but for the dnsmasq of a bridge: its service tells.
+        for ss in (bridge + every + six, bridge, ""):
+            (found,) = self.taken(ss)
+            self.assertIn("DHCP server on UDP port 67 of every address", found)
+        bridges = (("11", "21", "lxd.service"), ("12", "22", "incus.service"))
+        for _, pid, unit in bridges:
+            self.put(f"/proc/{pid}/comm", "dnsmasq\n")
+            self.put(f"/proc/{pid}/cgroup", f"0::/system.slice/{unit}\n")
+            self.mkdir(f"/proc/{pid}/fd")
+        self.meta(symlinks={f"/proc/{pid}/fd/3": f"socket:[{i}]" for i, pid, _ in bridges})
+        self.assertEqual(self.taken(), [])
+        self.put("/proc/22/cgroup", "0::/system.slice/dnsmasq.service\n")
+        self.assertEqual(len(self.taken()), 1)
+
+    def test_an_lxd_that_was_not_read_is_named(self) -> None:
+        for running, why in ((False, "it is not running"), (True, "LXD did not answer")):
+            comps = components.Components(
+                lxd=components.Component(
+                    installed=True, version="5.21.3", running=running, origin="pre-existing"
+                )
+            )
+            (found,), _ = components.component_conflicts(
+                self.fs(), comps, gpu_usable=False, lxd_clash_args=CLASH_ARGS
+            )
+            self.assertEqual((found.id, found.severity), ("lxd_unread", "warning"))
+            self.assertIn(why, found.message)
+            self.assertNotIn("left over", found.remediation)
 
     def test_storage_and_dockers_forward_policy(self) -> None:
         lxd = self.lxd(("lxdbr0", "10.150.12.1/24"), sources=("/dev/disk/by-id/nvme-example",))

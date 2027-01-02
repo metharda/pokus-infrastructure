@@ -137,7 +137,10 @@ class FixtureTreeTest(unittest.TestCase):
             "ubuntu2404-baremetal-tailscale-funnel",
             "ubuntu2404-baremetal-tailscale-ssh",
             "ubuntu2404-baremetal-lxd",
+            "ubuntu2404-baremetal-lxd-idle",
             "ubuntu2404-baremetal-lxd-clash",
+            "ubuntu2404-baremetal-dns-server",
+            "ubuntu2404-inference-dns-server",
             "ubuntu2404-baremetal-podman",
             "ubuntu2404-baremetal-podman-docker",
         }

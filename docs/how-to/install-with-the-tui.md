@@ -254,6 +254,17 @@ WSL; Restore outside restore mode) are shown greyed out with the reason.
    with you as the author. Push that branch to your lab's private
    configuration repository, never to the public project.
 
+5. Give each researcher you made an admin a password, which `sudo` asks them
+   for; bootstrap creates the accounts without one:
+
+    <!-- qa:skip reason="sets a password on the lab host" -->
+    ```bash
+    sudo passwd <name>
+    ```
+
+    `<name>` is the researcher's account (see
+    [Give an admin a password for sudo](manage-researchers.md#sudo-password)).
+
 ## Verify the result
 
 You should now have a lab that doctor accepts:

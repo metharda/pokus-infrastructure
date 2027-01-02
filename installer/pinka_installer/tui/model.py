@@ -702,6 +702,8 @@ def closable_listeners(access: Mapping[str, Any]) -> list[tuple[str, str]]:
             continue
         address = str(item["address"])
         where = "every address" if address in WILDCARD_ADDRESSES else address
+        if item.get("interface"):
+            where += f" of {item['interface']}"
         process = item.get("process") or "unknown process"
         shown = f"{where} ({process})"
         if shown not in found.setdefault(name, []):

@@ -119,9 +119,6 @@ each clash; resolve it on LXD's side or in the machine's host_vars:
 - **A subnet that overlaps pinka's Docker address pool:** readdress the LXD
   network, or give pinka another pool (`docker_address_pools` in the
   machine's host_vars).
-- **A DNS or DHCP server on UDP port 53 or 67 of every address:** Incus runs
-  a dnsmasq on each of its bridges. Bind that server to its own addresses
-  only.
 - **The pool device is LXD's storage:** choose another disk for
   `incus_pool_device`, or a loop file.
 - **Docker Engine would stop LXD's forwarding:** a Docker that pinka
@@ -129,6 +126,24 @@ each clash; resolve it on LXD's side or in the machine's host_vars:
   bridged guests. Install Docker Engine yourself first, with the rules LXD
   needs (LXD's documentation describes them); pinka then uses that Docker as
   it is.
+
+**`lxd_unread`** is a warning: preflight could not compare LXD's networks and
+storage, because LXD does not run (preflight does not start it) or did not
+answer. To have them compared, wake LXD with `sudo lxc list` and run preflight
+again as root; an LXD that was stopped needs `sudo snap start lxd` first, or
+`sudo systemctl start lxd` for a distribution's own package. pinka's firewall keeps DHCP and DNS open on LXD's bridges in any
+case: LXD's own directories name them. Without any LXD, the warning names a
+bridge `lxdbr0` that may be left over.
+
+Ubuntu's commands `lxd` and `lxc` exist without LXD, too: they install it when
+somebody runs them. Preflight does not run them and does not count them as LXD.
+
+## A DNS or DHCP server
+
+**`dns_dhcp_taken`:** a server listens on UDP port 53 or 67 of every address,
+and Incus runs a dnsmasq on each of its bridges. Bind that server to its own
+addresses or interface only, as LXD, Incus and libvirt do with theirs;
+`sudo ss -ulpn` names it.
 
 ## Podman
 

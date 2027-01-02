@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import base64
 import json
+import subprocess
+import sys
+from pathlib import Path
 from typing import Any
 
 from ansible_testlib import GROUP_VARS, ROLES, ansible_vars, load_yaml, template_value
@@ -56,3 +59,62 @@ def test_memory_max_auto_takes_the_computed_cap() -> None:
     # An explicit cap wins.
     explicit = {"memory_max": "12G", "cpus": 4}
     assert facts(switches(True, "gpu"), training_caps=explicit)["pinka_training_caps"] == explicit
+
+
+def test_a_stop_says_what_the_fresh_preflight_found(tmp_path: Path) -> None:
+    """Two profiles that differ by one conflict: the message names it, with what to do."""
+    tasks = load_yaml(ROLES / "preflight_gate" / "tasks" / "main.yml")
+    block = next(t for t in tasks if t["name"] == "Re-run preflight")["block"]
+    steps = {t["name"]: t for t in block}
+    action = "apt (1234) is running. Wait until it has finished"
+    for name, outcome, needs in (
+        ("old", "supported", []),
+        ("new", "needs_action", [{"id": "package_manager_busy", "action": action}]),
+    ):
+        profile = {"outcome": outcome, "provider": "vm", "needs_action": needs}
+        (tmp_path / f"{name}.json").write_text(json.dumps(profile))
+    scope = {
+        "pinka_python": sys.executable,
+        "pinka_dir": str(ROLES.parents[1]),
+        "preflight_gate_profile_path": str(tmp_path / "old.json"),
+        "preflight_gate_tmp": {"path": str(tmp_path / "new.json")},
+        "preflight_gate_fresh": {
+            "content": base64.b64encode((tmp_path / "new.json").read_bytes()).decode()
+        },
+        "pinka_host_profile": {"outcome": "needs_action", "tier": "supported"},
+    }
+
+    def lines(step: str) -> list[str]:
+        task = steps[step]
+        argv = template_value(task["ansible.builtin.command"]["argv"], scope)
+        env = template_value(task["environment"], scope)
+        done = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+        assert done.returncode in (0, 1), done.stderr
+        return done.stdout.splitlines()
+
+    scope["preflight_gate_diff"] = {
+        "stdout_lines": lines("Compare outcome, provider and features with the validated profile")
+    }
+    scope["preflight_gate_reasons"] = {"stdout_lines": lines("List what the fresh profile found")}
+    stop = next(t for t in tasks if t["name"] == "Stop because the host changed")["vars"]
+    message = template_value(stop["bootstrap_signal_message"], scope)
+    assert "(outcome: supported -> needs_action)" in message
+    assert f"Preflight now finds: package_manager_busy: {action}." in message
+    # No option accepts a needed action, so the message names none.
+    assert message.rstrip().endswith("Do what it asks for, then re-run bootstrap.")
+    content = base64.b64encode(json.dumps({"outcome": "supported"}).encode()).decode()
+    nothing = {
+        **scope,
+        "preflight_gate_reasons": {"stdout_lines": []},
+        "preflight_gate_fresh": {"content": content},
+    }
+    message = template_value(stop["bootstrap_signal_message"], nothing)
+    assert "Preflight now finds: nothing to report." in message
+    assert "--refresh-profile" in message and "--force-unsupported" not in message
+    content = base64.b64encode(json.dumps({"outcome": "unsupported"}).encode()).decode()
+    unsupported = {**scope, "preflight_gate_fresh": {"content": content}}
+    message = template_value(stop["bootstrap_signal_message"], unsupported)
+    assert message.rstrip().endswith("with --refresh-profile and --force-unsupported.")
+    consent = next(t for t in tasks if t["name"].startswith("Check the preflight outcome against"))
+    text = template_value(consent["ansible.builtin.assert"]["fail_msg"], scope)
+    assert f"package_manager_busy: {action}" in text

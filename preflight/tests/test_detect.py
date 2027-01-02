@@ -8,7 +8,7 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import TempRootCase, runner
+from helpers import Recorder, TempRootCase, runner
 
 from pinka_preflight.detect import (
     conflicts,
@@ -758,6 +758,7 @@ class ForeignProjectTest(TempRootCase):
     """An Incus project that has the name of one of pinka's and is not pinka's."""
 
     LIST = "incus query /1.0/projects"
+    ACTIVE = "systemctl is-active incus.service"
 
     def setUp(self) -> None:
         super().setUp()
@@ -771,7 +772,10 @@ class ForeignProjectTest(TempRootCase):
 
     def found(self, *projects: str, answer: object = None) -> list[conflicts.Conflict]:
         listed = json.dumps([f"/1.0/projects/{p}" for p in ("default", *projects)])
-        r = runner({self.LIST: answer or listed}, which={"incus": "/usr/bin/incus"})
+        r = runner(
+            {self.LIST: answer or listed, self.ACTIVE: "active\n"},
+            which={"incus": "/usr/bin/incus"},
+        )
         return conflicts.foreign_projects(self.fs(), r)
 
     def test_free_names_are_no_conflict(self) -> None:
@@ -806,6 +810,13 @@ class ForeignProjectTest(TempRootCase):
         for answer in (("", 1), "not json", "{}"):
             (conflict,) = self.found(answer=answer)
             self.assertEqual((conflict.id, conflict.severity), ("incus_projects_unread", "warning"))
+
+    def test_an_idle_incus_is_not_started_but_stops_preflight(self) -> None:
+        r = Recorder({self.ACTIVE: ("inactive\n", 3)}, which={"incus": "/usr/bin/incus"})
+        (conflict,) = conflicts.foreign_projects(self.fs(), r)
+        self.assertEqual((conflict.id, conflict.severity), ("incus_not_running", "needs_action"))
+        self.assertIn("systemctl start incus", conflict.remediation)
+        self.assertNotIn("incus", [c[0] for c in r.ran])
 
     def test_the_data_of_an_incus_that_is_gone_is_refused(self) -> None:
         # Installing Incus would open it, with whatever projects it holds.
@@ -851,7 +862,10 @@ class ForeignProjectTest(TempRootCase):
     def test_a_record_this_user_may_not_read_refuses_nothing(self) -> None:
         self.record("network:pinka-build0")
         fs = self.fs()
-        r = runner({self.LIST: '["/1.0/projects/main"]'}, which={"incus": "/usr/bin/incus"})
+        r = runner(
+            {self.LIST: '["/1.0/projects/main"]', self.ACTIVE: "active\n"},
+            which={"incus": "/usr/bin/incus"},
+        )
         self.assertEqual(len(conflicts.foreign_projects(fs, r)), 1)
         with mock.patch.object(fs, "read_text", return_value=None):
             self.assertEqual(conflicts.foreign_projects(fs, r), [])
@@ -1189,6 +1203,9 @@ class VmCollectorAddressTest(TempRootCase):
         which = {}
         if "incus" in commands:
             table["incus network list --format json"] = json.dumps(commands["incus"])
+            table["systemctl is-active incus.service"] = (
+                "active\n" if commands.get("active", True) else "inactive\n"
+            )
             which["incus"] = "/usr/bin/incus"
         found = lab.vm_address_conflicts(
             self.fs(), runner(table, which=which), address, self.DEFAULTS
@@ -1224,6 +1241,10 @@ class VmCollectorAddressTest(TempRootCase):
         incus = [{"name": "r-abc", "config": {"ipv4.address": "10.20.30.1/24"}}]
         (message,) = self.check("10.20.30.9", incus=incus)
         self.assertIn("Incus network r-abc (10.20.30.0/24)", message)
+        self.put("/var/lib/incus/database/global/db.bin")
+        self.assertEqual(len(self.check("10.20.30.9", incus=incus)), 1)
+        (message,) = self.check("10.20.30.9", incus=incus, active=False)
+        self.assertIn("preflight does not start it", message)
         (message,) = self.check("100.100.1.1")
         self.assertIn("the tailnet range 100.64.0.0/10", message)
         (message,) = self.check("not-an-address")
