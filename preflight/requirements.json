@@ -470,32 +470,32 @@
   ],
   "blueprints": {
     "base": {
-      "version": "1.0.2",
+      "version": "1.0.3",
       "type": "container",
       "estimated_size_gib": 0.27
     },
     "docker-host": {
-      "version": "1.0.3",
+      "version": "1.0.4",
       "type": "container",
       "estimated_size_gib": 0.38
     },
     "pg-primary": {
-      "version": "1.0.2",
+      "version": "1.0.3",
       "type": "container",
       "estimated_size_gib": 0.35
     },
     "probe-client": {
-      "version": "1.0.2",
+      "version": "1.0.3",
       "type": "container",
       "estimated_size_gib": 0.29
     },
     "redis-cache": {
-      "version": "1.0.2",
+      "version": "1.0.3",
       "type": "container",
       "estimated_size_gib": 0.27
     },
     "web-nginx-flask": {
-      "version": "1.0.1",
+      "version": "1.0.2",
       "type": "container",
       "estimated_size_gib": 0.28
     }

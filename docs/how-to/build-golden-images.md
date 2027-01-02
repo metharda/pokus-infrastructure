@@ -57,7 +57,10 @@ sudo ./bootstrap/bootstrap.sh --machine <machine> --tags images
 
 `<machine>` is the name of this lab host's host_vars file. The first run
 builds `base` and then the other blueprints, each in its own instance
-`build-<blueprint>` in the project `build`. A second run changes nothing.
+`image-build-<blueprint>` in the project `build`. Before an image gets its
+alias, the run launches an instance of it (`boot-<blueprint>`) as a target
+would be launched and checks it ([How golden images are
+built](../explanation/golden-images.md#the-check-of-a-launched-instance)). A second run changes nothing.
 
 ## Change a blueprint
 
@@ -87,13 +90,30 @@ The failed build's instance stays in the project `build`. Open a shell in it:
 
 <!-- qa:skip reason="needs a failed build on the lab host" -->
 ```bash
-sudo incus exec --project build build-<blueprint> -- bash
+sudo incus exec --project build image-build-<blueprint> -- bash
 ```
 
-`<blueprint>` is the blueprint's name (`build-base` for `base`). The output
-of the provisioning run is in
-`/var/lib/pinka/image-builds/<blueprint>/provision.log`. The next run deletes
-the instance and builds again.
+`<blueprint>` is the blueprint's name (`image-build-base` for `base`). If the error
+names a task about the launched instance, the instance is
+`boot-<blueprint>`. The output of the provisioning run is in
+`/var/lib/pinka/image-builds/<blueprint>/provision.log`. The next build of
+the blueprint deletes the instance. After a failed `images_rebuild`, run the
+rebuild again: the old image is still in place, so an ordinary run builds
+nothing.
+
+The search of the launched instance prints:
+
+- `<kind> <path>: <text around the word>` for each of the project's names, the
+  build instance's name and the random value it was launched with. Remove the
+  name from the recipe; there is no allow rule. If it is the random value,
+  something writes the telemetry agent's attributes: make it stop;
+- `not read: <path>: <reason>` for a file it cannot read or decompress. Remove
+  the file in the recipe, or unpack it there.
+
+A run that is killed can leave an image without an alias. It takes disk space and
+is never used. `sudo incus image list` shows it with an empty alias and the
+blueprint's description; delete it with `sudo incus image delete <fingerprint>`.
+Keep the pinned Ubuntu image, which has no alias either.
 
 A leakage finding is printed as `leakage: <kind> <path>: <token>`. Remove what
 leaks from the recipe. If the token is a harmless word that a package ships

@@ -54,13 +54,17 @@ The OpenTelemetry Collector gateway accepts OTLP over gRPC (`4317`) and HTTP
 `resource` (which adds `pinka.machine` and `pinka.lab_mode` to every record),
 then `batch`:
 
-- **Logs** go to Loki's native OTLP endpoint (`/otlp`). Resource attributes
-  that are not index labels become structured metadata, so a query filters
-  them with `| potka_run_id="<run_id>"`.
+- **Logs** go to Loki's native OTLP endpoint (`/otlp`). The attributes that
+  the platform's manifest names in `telemetry.labels` become index labels: a
+  query selects them in the braces, `{stack_id="<run_id>"}`. So do
+  `pinka.trust` and the few that Loki indexes by itself, such as
+  `service.name`. Every other resource attribute becomes structured metadata,
+  which a query filters after the braces:
+  `{service_name=~".+"} | pinka_machine="<machine>"`.
 - **Traces** go to Tempo over OTLP gRPC.
 - **Metrics** go to a Prometheus exporter on the gateway, which Prometheus
   scrapes. Resource attributes become labels, so target
-  metrics carry `potka_run_id` and `potka_node`.
+  metrics carry `stack_id` and `stack_node`.
 
 ## Who may send and who may query
 
@@ -148,21 +152,31 @@ Sending and querying are separate ways in
 ## Finding a run's data
 
 The platform starts every target with
-`OTEL_RESOURCE_ATTRIBUTES=potka.run_id=<run_id>,potka.node=<node_alias>`
+`OTEL_RESOURCE_ATTRIBUTES=stack.id=<run_id>,stack.node=<node_alias>`
 ([integration contract](../contracts.md#telemetry)). The run ID is an opaque
 ULID: it identifies the run, never the scenario. The dashboard
 **potka: run explorer** takes a `run_id` and shows the run's database row,
 its logs (Loki), its targets' CPU and memory (Prometheus) and its traces
-(Tempo, TraceQL `{ resource.potka.run_id = "<run_id>" }`); a `trace_id`
+(Tempo, TraceQL `{ resource.stack.id = "<run_id>" }`); a `trace_id`
 variable opens one trace.
 
 | Attribute | Set by | Where it shows up |
 | --- | --- | --- |
-| `potka.run_id` | platform, per target | Loki structured metadata `potka_run_id`; Prometheus label `potka_run_id`; Tempo resource attribute |
-| `potka.node` | platform, per target | `potka_node` |
+| `stack.id` | platform, per target | Loki index label and Prometheus label `stack_id`; Tempo resource attribute `stack.id` |
+| `stack.node` | platform, per target | the same, `stack_node` and `stack.node` |
 | `pinka.machine` | collector gateway | `pinka_machine` |
 | `pinka.lab_mode` | collector gateway | `pinka_lab_mode` |
 | `pinka.deployment`, `pinka.model_id` | vLLM's environment | traces of vLLM |
+
+A label with one value per run gives Loki one or two streams per target, and a
+query for a run opens only those. By default, which the lab does not change,
+Loki limits the streams that are active at the same time to 5,000
+(`max_global_streams_per_user`), and a stream counts for about half an hour
+after its last line (`chunk_idle_period`): a lab that starts fewer than some thousand targets in half an hour
+stays below it. Beyond it Loki refuses new streams, and the logs of those
+targets are lost. So a label of `telemetry.labels` may have one value per run or
+per target, but never one that changes within a target, such as the identifier of a
+request.
 
 ## Split inference: an inference node forwards everything
 

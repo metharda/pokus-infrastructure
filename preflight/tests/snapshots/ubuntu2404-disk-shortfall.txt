@@ -61,7 +61,7 @@ Network: skipped (--offline)
 
 Unsupported
   - disk: / has 100.0 GiB free and these choices need 380.5 GiB there: the Incus pool (loop file): 300.0 GiB, missing 280.5 GiB on /
-  - disk: /srv has 1.0 GiB free and these choices need 7.6 GiB there: model example-model: 5.7 GiB, missing 5.7 GiB on /srv; golden image pg-primary 1.0.2 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image docker-host 1.0.3 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image probe-client 1.0.2 (export): 0.3 GiB, missing 0.2 GiB on /srv
+  - disk: /srv has 1.0 GiB free and these choices need 7.6 GiB there: model example-model: 5.7 GiB, missing 5.7 GiB on /srv; golden image pg-primary 1.0.3 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image docker-host 1.0.4 (export): 0.4 GiB, missing 0.4 GiB on /srv; golden image probe-client 1.0.3 (export): 0.3 GiB, missing 0.2 GiB on /srv
 
 Notes
   - Pending verification: no full install has been proven in this kind of environment yet, or the latest result did not pass (in a VM, the latest x86_64 make test-distros run of a supported release; on bare metal and WSL2, the latest full-install test on a real machine). It is in its tier by the support matrix's rules.

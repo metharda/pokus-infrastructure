@@ -2,17 +2,24 @@
 #
 # Build flow of one blueprint, in the Incus project
 # `build` on the NAT network pinka-build0: launch from the pinned base →
-# provision → tests → leakage lint → clean → stop → publish. A failed build
-# leaves its instance in the project for inspection; the next run replaces it.
+# provision → tests → leakage lint → clean → stop → publish without an
+# alias → launch and check an instance of it → alias. A failed build leaves its
+# instance in the project for inspection; the next build of the blueprint
+# replaces it.
 # A published image starts from its base's metadata, so every property a
 # derived image could inherit wrongly is set explicitly.
 
 - name: Describe the build
   ansible.builtin.set_fact:
-    images_instance: "build-{{ images_name }}"
+    images_instance: "image-build-{{ images_name }}"
+    images_new: ""
+    images_launched: "boot-{{ images_name }}"
+    # Any value no instance holds by itself, as a run's identifier.
+    images_launched_id: "{{ 999999999999 | random | string | to_uuid | upper | replace('-', '') }}"
     images_build_dir: "{{ images_work_dir }}/{{ images_name }}"
     images_recipe_dir: "{{ images_recipe_root }}/{{ images_name }}"
-    images_incus_exec: [incus, exec, --project, "{{ images_project }}", "build-{{ images_name }}", --]
+    images_incus_exec: [incus, exec, --project, "{{ images_project }}", "image-build-{{ images_name }}", --]
+    images_launched_exec: [incus, exec, --project, "{{ images_project }}", "boot-{{ images_name }}", --]
     images_provision: {}
 
 - name: List the instances of the build project
@@ -23,9 +30,10 @@
 
 - name: Remove the instance of an earlier failed build
   ansible.builtin.command:
-    argv: [incus, delete, --project, "{{ images_project }}", --force, "{{ images_instance }}"]
+    argv: [incus, delete, --project, "{{ images_project }}", --force, "{{ item }}"]
   changed_when: true
-  when: images_instance in images_build_instances.stdout_lines
+  when: item in images_build_instances.stdout_lines
+  loop: ["{{ images_instance }}", "{{ images_launched }}"]
 
 - name: Create the build directory
   ansible.builtin.file:
@@ -174,32 +182,112 @@
         argv: [incus, stop, --project, "{{ images_project }}", "{{ images_instance }}"]
       changed_when: true
 
-    - name: Publish the image
+    # Without a name until an instance of it is checked: nothing takes it for a
+    # golden image. The build instance goes first: the project has room for
+    # infra's one instance.
+    - name: Publish the image without an alias
       ansible.builtin.command:
         argv: >-
-          {{ ['incus', 'publish', '--project', images_project, images_instance, '--alias', images_alias,
-              '--compression', 'gzip']
-             + (['--reuse'] if images_image != {} else [])
-             + ['pinka.recipe_commit=' ~ pinka_bootstrap.repo_commit ~ ('-dirty' if pinka_bootstrap.infra_dirty | default(false) else ''),
-                'pinka.built_at=' ~ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                'pinka.base_fingerprint=' ~ images_base_fingerprint,
-                'requirements.nesting=' ~ (images_spec.nesting | string | lower),
-                'description=' ~ images_spec.description] }}
+          {{ ['incus', 'publish', '--project', images_project, images_instance, '--compression', 'gzip',
+              'pinka.recipe_commit=' ~ pinka_bootstrap.repo_commit ~ ('-dirty' if pinka_bootstrap.infra_dirty | default(false) else ''),
+              'pinka.built_at=' ~ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'pinka.base_fingerprint=' ~ images_base_fingerprint,
+              'requirements.nesting=' ~ (images_spec.nesting | string | lower),
+              'description=' ~ images_spec.description] }}
+      register: images_published
       changed_when: true
+      failed_when: images_published.rc != 0 or images_published.stdout is not search('[0-9a-f]{64}')
+
+    - name: Remember the image
+      ansible.builtin.set_fact:
+        images_new: "{{ images_published.stdout | regex_search('[0-9a-f]{64}') }}"
 
     - name: Delete the build instance
       ansible.builtin.command:
         argv: [incus, delete, --project, "{{ images_project }}", "{{ images_instance }}"]
       changed_when: true
 
+    # What only a first boot shows: the units systemd enables, the journal, what
+    # the agent writes there, the processes' environment.
+    - name: Launch an instance of the image as a target is launched
+      ansible.builtin.command:
+        argv: >-
+          {{ ['incus', 'launch', images_new, images_launched,
+              '--project', images_project, '--profile', images_profile,
+              '--config', 'security.nesting=' ~ (images_spec.nesting | string | lower),
+              '--config', 'security.guestapi=false',
+              '--config', 'environment.OTEL_RESOURCE_ATTRIBUTES=stack.id=' ~ images_launched_id ~ ',stack.node=node1']
+             + (['--vm'] if images_spec.type == 'vm' else []) }}
+      changed_when: true
+
+    - name: Wait for cloud-init in the launched instance
+      ansible.builtin.command:
+        argv: "{{ images_launched_exec + ['cloud-init', 'status', '--wait'] }}"
+      register: images_launched_boot
+      changed_when: false
+      until: images_launched_boot.rc in [0, 2]
+      failed_when: images_launched_boot.rc not in [0, 2]
+      retries: "{{ (images_boot_timeout | int) // 10 }}"
+      delay: 10
+
+    # Both programs come over standard input: no file of theirs lies in the instance.
+    - name: Check the units of the launched instance
+      ansible.builtin.command:
+        argv: "{{ images_launched_exec + ['sh', '-s'] }}"
+        stdin: "{{ lookup('ansible.builtin.file', images_recipe_root ~ '/base/launched.sh') }}"
+      changed_when: false
+
+    - name: Search the launched instance for words no target may hold
+      ansible.builtin.command:
+        argv: >-
+          {{ images_launched_exec + ['python3', '-I', '-', '--run-id', images_launched_id, images_instance] + images_forbidden_words }}
+        stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/files/pinka_launched_search.py') }}"
+      changed_when: false
+
+    - name: Delete the launched instance
+      ansible.builtin.command:
+        argv: [incus, delete, --project, "{{ images_project }}", --force, "{{ images_launched }}"]
+      changed_when: true
+
+    - name: Give the image its alias
+      ansible.builtin.command:
+        argv: [incus, image, alias, create, --project, default, "{{ images_alias }}", "{{ images_new }}"]
+      changed_when: true
+      when: images_image == {}
+
+    # In one step: the alias names the old image or the new one, never none.
+    - name: Point the alias of a version built again to the image
+      ansible.builtin.command:
+        argv:
+          - incus
+          - query
+          - --request
+          - PUT
+          - --data
+          - "{{ {'target': images_new, 'description': ''} | to_json }}"
+          - "/1.0/images/aliases/{{ images_alias | urlencode | replace('/', '%2F') }}?project=default"
+      changed_when: true
+      when: images_image != {}
+
   rescue:
+    - name: Delete the image of the failed build
+      ansible.builtin.command:
+        argv: [incus, image, delete, --project, default, "{{ images_new }}"]
+      register: images_refused
+      changed_when: true
+      failed_when: false  # the next task reports it with the failure of the build
+      when: images_new != ""
+
     - name: Report the failed build
       ansible.builtin.fail:
         msg: >-
-          Building {{ images_alias }} failed in task "{{ ansible_failed_task.name }}". The instance
-          {{ images_instance }} stays in the project {{ images_project }} for inspection
-          (incus exec --project {{ images_project }} {{ images_instance }} -- bash); if the provisioning
-          ran, its output is in {{ images_build_dir }}/provision.log. The next run replaces the instance.
+          Building {{ images_alias }} failed in task "{{ ansible_failed_task.name }}". Its instance
+          ({{ images_instance }}, or {{ images_launched }} if the check of the launched instance failed)
+          stays in the project {{ images_project }} for inspection
+          (incus exec --project {{ images_project }} <instance> -- bash); if the provisioning
+          ran, its output is in {{ images_build_dir }}/provision.log. The next build of the blueprint
+          replaces the instance.{{ ' Its image ' ~ images_new ~ ' could not be deleted: ' ~ images_refused.stderr
+          if images_new != '' and images_refused.rc | default(0) != 0 else '' }}
 
   always:
     - name: Keep the output of the provisioning
@@ -213,11 +301,24 @@
 
 - name: List the images after the build
   ansible.builtin.command:
-    argv: [incus, image, list, --format, json]
+    argv: [incus, image, list, --project, default, --format, json]
   register: images_list
   changed_when: false
 
+# Only the image the export recorded (a client of the store can have created the
+# alias for an image of its own), and only if it now has no name at all.
+- name: Delete the image this one replaces
+  ansible.builtin.command:
+    argv: [incus, image, delete, --project, default, "{{ images_image.fingerprint }}"]
+  changed_when: true
+  when:
+    - images_image != {}
+    - images_image.fingerprint == images_record.fingerprint | default('')
+    - >-
+      images_list.stdout | from_json | selectattr('fingerprint', 'equalto', images_image.fingerprint)
+      | rejectattr('aliases') | list | length == 1
+
 - name: Use the published image
   ansible.builtin.set_fact:
-    images_image: "{{ images_list.stdout | from_json | pinka_image_by_alias(images_alias) }}"
+    images_image: "{{ images_list.stdout | from_json | selectattr('fingerprint', 'equalto', images_new) | first }}"
     images_package_list: "{{ images_packages.stdout | pinka_dpkg_packages }}"

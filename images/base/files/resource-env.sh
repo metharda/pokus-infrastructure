@@ -2,10 +2,9 @@
 # Hands OTEL_RESOURCE_ATTRIBUTES to the OpenTelemetry agent. systemd does not
 # pass its own environment to services, so the value that Incus gives to the
 # instance's init process (environment.* configuration of a container) is
-# copied into /run/otel-agent/resource.env. A VM has no such variable on its
-# init process; there the platform writes /etc/otel-agent/resource.env at
-# launch, which is used when init has none. Only a conservative character set
-# is accepted.
+# copied into /run/otel-agent/resource.env. Where init has no such variable (in
+# a virtual machine), /etc/otel-agent/resource.env is used if it exists. Only a
+# conservative character set is accepted.
 set -eu
 umask 022
 out=/run/otel-agent/resource.env

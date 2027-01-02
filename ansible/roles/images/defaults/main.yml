@@ -23,10 +23,14 @@ images_leakage_patterns:
   - "(?i)inject"
   - "(?i)ground[_-]?truth"
   - "(?i)scenario"
-  # The project's names: images carry none of them, no allow rule.
+  # The project's names: images carry none of them, no allow rule. The
+  # search of a launched instance looks for them everywhere (images_forbidden_words).
   - "(?i)pokus"
   - "(?i)pinka"
   - "(?i)potka"
+# The project's names: no file, unit, journal line, process environment or host
+# name of a launched instance holds one, in any letter case. No allow rule.
+images_forbidden_words: [pokus, pinka, potka]
 images_leakage_allow:
   # "default", "DefaultLimitCORE", "default_server": every distribution file has them.
   - {match: "(?i)default"}

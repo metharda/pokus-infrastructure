@@ -70,4 +70,4 @@ policy: {bundle: policy/, decision_path: potka/action/decision}
 dashboards: dashboards/
 tools: [quarto]
 cli: {name: potka, run: [.venv/bin/potka]}
-telemetry: {labels: [potka.run_id, potka.node]}
+telemetry: {labels: [stack.id, stack.node]}

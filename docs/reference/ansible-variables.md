@@ -1432,6 +1432,13 @@ Python regular expressions that fail the build when the build adds a match.
       '(?i)pinka', '(?i)potka']
     ```
 
+### `images_forbidden_words`
+
+Words that stand nowhere in an instance launched from a built image, in any letter case; no allow rule applies.
+
+- Type: `list` of `str`
+- Default: `[pokus, pinka, potka]`
+
 ### `images_leakage_allow`
 
 Benign words ({match, optional path}, regular expressions) cut out of a finding before the patterns are applied again.

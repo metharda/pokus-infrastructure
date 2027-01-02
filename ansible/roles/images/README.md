@@ -18,7 +18,7 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
   blueprint that is not listed, or bases that form a cycle, naming them.
 - Every listed blueprint that has neither the alias `<blueprint>/<version>`
   nor an export is built in the Incus project `build` (profile `build`,
-  network `pinka-build0`), as instance `build-<blueprint>`:
+  network `pinka-build0`), as instance `image-build-<blueprint>`:
   1. launch from the base (the pinned upstream fingerprint, or the image of
      the base blueprint), with the blueprint's `nesting` and cloud-init user
      data, and wait for cloud-init;
@@ -32,15 +32,24 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
      build added that no allow rule covers;
   6. clean (`files/image-clean.sh`: package caches, shell histories, logs
      and logrotate's record of them, cloud-init state, machine-id, SSH host
-     keys, host name and the build's own files), stop, and `incus publish`
-     with the alias and the properties `pinka.recipe_commit` (the
-     repository commit, `-dirty` appended when the repository had
+     keys, host name and the build's own files) and stop;
+  7. `incus publish` without an alias, then delete the instance. The image
+     gets the properties `pinka.recipe_commit` (the repository commit, `-dirty` appended when the repository had
      uncommitted changes), `pinka.built_at` and `pinka.base_fingerprint`,
      plus Incus's `requirements.nesting` (the blueprint's `nesting`) and
      `description` (a published image starts from its base's metadata, so
      these are always set rather than inherited);
-  7. delete the instance. A failed build keeps it for inspection; the next
-     run replaces it.
+  8. launch an instance of the image, `boot-<blueprint>`, with the
+     environment of a target, check its units (`images/base/launched.sh`) and
+     search everything in it for `images_forbidden_words` and the name of
+     the build instance (`files/pinka_launched_search.py`); both programs come over standard
+     input. Then delete it;
+  9. give the image the alias `<blueprint>/<version>`. With `images_rebuild`
+     the alias moves to it in one step, and the image it named is deleted if
+     it is the one the export recorded and has no other alias then. A failed build
+     deletes its image and keeps its instance (`image-build-<blueprint>` or
+     `boot-<blueprint>`) for inspection; the next build of the blueprint
+     replaces it.
 - The image is exported to `/srv/pinka/images/<blueprint>/<version>/`: the
   image files, `SHA256SUMS` and `build.json` (written last), which lists
   every package the build installed (name, version, architecture) for the
@@ -65,7 +74,8 @@ images), applied on `full` and `lab` nodes; tag `images`, skippable.
 ## Leakage lint
 
 `images_leakage_patterns` (default: `[A-Z]+-[0-9]{3}`, and `fault`,
-`inject`, `ground_truth` and `scenario` in any case) are searched in the
+`inject`, `ground_truth`, `scenario`, `pokus`, `pinka` and `potka` in any
+case) are searched in the
 names and contents of the files below `images_leakage_paths`, in unit names
 and the host name; any `.git` directory is a finding too. A finding is the
 whole token around a match (letters, digits, `_`, `-`). Findings of the base

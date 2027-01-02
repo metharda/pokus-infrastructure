@@ -43,8 +43,8 @@ Open **potka: run explorer** and paste the run's ID into `run_id`. The
 dashboard shows the run's database row, its logs, the CPU and memory of its
 targets and its traces; paste a trace ID from the trace table into
 `trace_id` to open that trace. In Explore, the same filters are
-`{service_name=~".+"} | potka_run_id="<run_id>"` (Loki) and
-`{ resource.potka.run_id = "<run_id>" }` (Tempo).
+`{stack_id="<run_id>"}` (Loki) and
+`{ resource.stack.id = "<run_id>" }` (Tempo).
 
 ## Use the read-only database credential
 

@@ -758,8 +758,8 @@
     "/srv/pinka/platforms/potka/state/eval/reports"
   ],
   "telemetry_labels": [
-    "potka.run_id",
-    "potka.node"
+    "stack.id",
+    "stack.node"
   ],
   "tools": [
     "quarto"

@@ -31,6 +31,10 @@ are Loki, Prometheus and Tempo, shown in Grafana.
    Loki's native OTLP endpoint, traces to Tempo, and metrics to a Prometheus
    exporter that Prometheus scrapes; resource attributes such as
    `potka.run_id` become labels or structured metadata.
+
+   Changed on 2027-01-02: the platform's attributes are `stack.id` and
+   `stack.node` instead of `potka.run_id` and `potka.node`, because a target can
+   read the names in its own environment. The values stay the same.
 3. The host journal is read by a **second collector instance** with the
    host's `journalctl` in a chroot. Only that instance can read host files;
    the gateway, which accepts data from targets, cannot.
@@ -57,6 +61,11 @@ are Loki, Prometheus and Tempo, shown in Grafana.
 - Loki needs `allow_structured_metadata` and the TSDB v13 schema; run
   filters are structured-metadata filters, not stream labels, so many runs do
   not create many streams.
+
+  Changed on 2027-01-02: this is so only for attributes that the platform's
+  manifest does not name in `telemetry.labels`. The ones it names are stream
+  labels, so each target has streams of its own; what that means for Loki is in
+  [How telemetry flows](../explanation/telemetry.md#finding-a-runs-data).
 - On the host network, a service with a listener nobody configured would be
   reachable on every interface; the configuration tests and doctor's
   listening-socket check guard against that.

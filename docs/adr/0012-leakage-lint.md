@@ -19,7 +19,8 @@ lint must fail the build on scenario identifiers
 (`[A-Z]+-[0-9]{3}`) and on the strings `fault`, `inject`, `ground_truth` and
 `scenario` in `/etc`, `/opt`, `/srv`, `/usr/local`, unit names, host names
 and environment files, and on repository checkouts, with a configurable
-pattern list.
+pattern list. The project's names, `pokus`, `pinka` and `potka`, belong to the
+same patterns.
 
 Applied literally to a stock Ubuntu 24.04 root file system, these patterns
 match hundreds of times: `default` contains `fault`, `ISO-8859-1`,
@@ -53,6 +54,10 @@ substring patterns for whole words would miss `fault_injection`.
 
 ## Consequences
 
+- Changed on 2027-01-02: the project's names are also searched for in an
+  instance launched from the finished image, in every file, the units, the
+  journal and the processes, without a baseline and without benign words
+  ([How golden images are built](../explanation/golden-images.md#the-check-of-a-launched-instance)).
 - The specified patterns are never weakened; a new benign word is one line
   in `images_leakage_allow`, reviewed like any other change.
 - Anything the base image already contains is not reported. That is

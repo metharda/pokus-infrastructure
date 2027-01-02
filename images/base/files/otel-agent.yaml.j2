@@ -1,9 +1,7 @@
-# In-target OpenTelemetry agent (contracts.md#telemetry).
-# It sends to {{ otlp_endpoint }}: inside a container that is the Incus proxy
-# device the platform attaches, inside a VM the lab's VM listener. It holds no
-# identifier of a run: the resource attributes come at run time from
-# OTEL_RESOURCE_ATTRIBUTES (resource_detection, env detector), which the
-# platform sets when it launches the instance. It listens on nothing.
+# OpenTelemetry agent: host metrics, the journal and log files go to
+# {{ otlp_endpoint }} over OTLP. The resource attributes come at run time from
+# OTEL_RESOURCE_ATTRIBUTES (resource_detection, env detector). The agent
+# listens on nothing.
 receivers:
   host_metrics:
     collection_interval: 15s
@@ -45,6 +43,9 @@ exporters:
 
 service:
   telemetry:
+{# At level info the agent writes every resource attribute, a run's identifier among them, to the journal. #}
+    logs:
+      level: warn
     metrics:
       level: none
   pipelines:

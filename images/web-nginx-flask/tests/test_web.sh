@@ -20,5 +20,16 @@ until curl -fsS http://127.0.0.1/health >/dev/null 2>&1; do
 done
 [ "$(curl -fsS http://127.0.0.1/health | jq -r .status)" = ok ] || fail "/health is not ok"
 curl -fsS http://127.0.0.1/ | grep -q "hello" || fail "the page is wrong"
+# Every request sees the same items: write one, read it 50 ms later over a new connection.
+round=0
+while [ "$round" -lt 100 ]; do
+  round=$((round + 1))
+  item="item-$round"
+  curl -fsS --output /dev/null --json "{\"name\": \"$item\"}" http://127.0.0.1/items \
+    || fail "round $round: $item was not accepted"
+  sleep 0.05
+  curl -fsS http://127.0.0.1/items | jq --exit-status --arg item "$item" '.items | index($item) != null' >/dev/null \
+    || fail "round $round: $item is missing from the list"
+done
 logrotate --force /etc/logrotate.conf || fail "logrotate cannot rotate every log"
 echo "test_web: ok"

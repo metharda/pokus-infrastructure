@@ -12,11 +12,22 @@
         update_cache: true
         install_recommends: false
 
+    # The package ssl-cert names the machine it is installed on; no instance has that name.
+    - name: Make the server's own certificate for localhost
+      ansible.builtin.command:
+        argv:
+          - unshare
+          - --uts
+          - sh
+          - -c
+          - hostname localhost && make-ssl-cert generate-default-snakeoil --force-overwrite
+      changed_when: true
+
     - name: Start PostgreSQL
       ansible.builtin.systemd_service:
         name: postgresql.service
         enabled: true
-        state: started
+        state: restarted
 
     - name: Create the application role and database
       ansible.builtin.command:

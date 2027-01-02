@@ -19,15 +19,19 @@ import lzma
 import os
 import re
 import ssl
+import subprocess
 import tarfile
 import urllib.error
 import urllib.request
+import zipfile
+import zlib
 from collections.abc import Callable
 from email.message import Message
 from pathlib import Path
 from typing import Any
 
 import pinka_image_files as image_files
+import pinka_launched_search as launched
 import pinka_leakage_lint as lint
 import pytest
 import yaml
@@ -51,6 +55,7 @@ from pinka_lockcheck import baseimage, checks
 IMAGES = INFRA / "images"
 SCHEMA = INFRA / "tools" / "lockcheck" / "schema" / "image-blueprint.schema.json"
 LOCK = load_yaml(INFRA / "versions.lock.yml")
+IMAGE: dict[str, Any] = {"fingerprint": "f" * 64, "aliases": [{"name": "base/1.0.0"}]}
 BLUEPRINTS = sorted(p.name for p in IMAGES.iterdir() if (p / "image.yaml").is_file())
 DEFAULTS = load_yaml(ROLES / "images" / "defaults" / "main.yml")
 TASKS = ROLES / "images" / "tasks"
@@ -321,14 +326,14 @@ def incus_instance_name_error(name: str) -> str | None:
 @pytest.mark.parametrize(
     ("value", "error"),
     [
-        ("build-base", None),
-        ("build-web-nginx-flask", None),
+        ("image-build-base", None),
+        ("image-build-web-nginx-flask", None),
         ("a", None),
         ("A-1", None),
         ("a" * 63, None),
         # A number past uint64 is not "a number" to ParseUint: the characters decide.
         (str(GO_MAX_UINT64 + 1), None),
-        ("build-base-", 'Invalid instance name: Name must not end with "-" character'),
+        ("image-build-base-", 'Invalid instance name: Name must not end with "-" character'),
         ("-a", 'Invalid instance name: Name must not start with "-" character'),
         ("", "Invalid instance name: Name must be 1-63 characters long"),
         ("a" * 64, "Invalid instance name: Name must be 1-63 characters long"),
@@ -379,9 +384,9 @@ def test_one_blueprint_name_pattern() -> None:
 )
 def test_a_name_the_pattern_allows_makes_a_valid_build_instance(name: str) -> None:
     # Every name the shared pattern allows, at its bounds, names a build instance
-    # Incus accepts (build-<name>, at most 47 characters).
+    # Incus accepts (image-build-<name>, at most 53 characters).
     assert re.fullmatch(blueprint_name_patterns()[0], name)
-    assert incus_instance_name_error(f"build-{name}") is None
+    assert incus_instance_name_error(f"image-build-{name}") is None
 
 
 @pytest.mark.parametrize(
@@ -404,7 +409,7 @@ def test_the_build_instance_is_named_the_same_everywhere(name: str) -> None:
     variables = {"images_name": name, "images_project": "build"}
     instance = template_value(facts["images_instance"], variables)
     command = template_value(facts["images_incus_exec"], variables)
-    assert instance == f"build-{name}"
+    assert instance == f"image-build-{name}"
     assert command == ["incus", "exec", "--project", "build", instance, "--"]
 
 
@@ -606,6 +611,538 @@ def test_docker_host_unit_runs_the_pinned_image() -> None:
         IMAGES / "docker-host" / "files" / "web-container.service.j2", {"web_image": reference}
     )
     assert f"--pull never {reference}" in text
+
+
+NOT_NEUTRAL = re.compile(
+    r"(?i)(?<!\.)\b(platform|labs?|contracts?|checks?|benchmarks?|targets?|golden|tests?)\b"
+)
+
+
+@pytest.mark.parametrize(("name", "text"), rendered_recipe_files(), ids=lambda v: v)
+def test_installed_files_do_not_say_what_the_image_is_for(name: str, text: str) -> None:
+    assert NOT_NEUTRAL.findall(text) == [], name
+
+
+def test_the_content_written_by_the_recipes_is_neutral() -> None:
+    written = [
+        str(step["ansible.builtin.copy"]["content"])
+        for path in sorted(IMAGES.glob("*/*.yml"))
+        for play in load_yaml(path)
+        for step in play["tasks"]
+        if "content" in step.get("ansible.builtin.copy", {})
+    ]
+    assert "disable logrotate.timer\n" in written
+    (preset,) = (
+        step["ansible.builtin.copy"]
+        for step in load_yaml(IMAGES / "base" / "provision.yml")[0]["tasks"]
+        if "logrotate.timer" in str(step.get("ansible.builtin.copy"))
+    )
+    assert preset["dest"] == "/etc/systemd/system-preset/10-logrotate.preset"
+    for text in written:
+        assert NOT_NEUTRAL.findall(text) == [] and added(text) == []
+
+
+@pytest.mark.parametrize("name", BLUEPRINTS)
+def test_the_agent_does_not_write_the_attributes_of_a_run_to_the_journal(name: str) -> None:
+    """At level info its resource detection writes every attribute at each start."""
+    assert agent_config(name)["service"]["telemetry"]["logs"] == {"level": "warn"}
+
+
+def test_the_web_application_has_one_process_because_its_items_are_in_memory() -> None:
+    unit = (IMAGES / "web-nginx-flask" / "files" / "webapp.service").read_text(encoding="utf-8")
+    assert "gunicorn --workers 1 --threads 4 " in unit
+
+
+# --- the check of a launched instance -----------------------------------------------------
+
+
+WORDS = ("alpha", "beta")
+RUN_ID = "0123456789ABCDEF"
+
+
+def zipped(name: str, text: str, *, encrypted: bool = False) -> bytes:
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(zipfile.ZipInfo(name), text, zipfile.ZIP_DEFLATED)
+    data = bytearray(file.getvalue())
+    if encrypted:  # the flag in both headers of the one member
+        data[6] |= 1
+        data[data.index(b"PK\x01\x02") + 8] |= 1
+    return bytes(data)
+
+
+def padded(compress: Callable[[bytes], bytes]) -> bytes:
+    """Two members with zeros between them, across the parts the search reads."""
+    return compress(b"one") + b"\0" * (launched.SMALL - 4) + compress(b"alpha " * 50)
+
+
+def search(root: Path, run_id: str = RUN_ID) -> launched.Search:
+    result = launched.Search(tuple(w.encode() for w in WORDS), run_id.lower().encode())
+    launched.search_files(result, root)
+    return result
+
+
+@pytest.mark.parametrize(
+    ("place", "content", "kind"),
+    [
+        ("var/lib/x/data.bin", b"\0\1 xALPHAx \0", "content"),
+        ("usr/share/doc/x.gz", gzip.compress(b"about Beta"), "compressed content"),
+        ("usr/share/x.xz", lzma.compress(b"about beta " * 50), "compressed content"),
+        ("usr/share/x.bz2", bz2.compress(b"about beta"), "compressed content"),
+        ("usr/share/x.gz", gzip.compress(b"one") + gzip.compress(b"alpha"), "compressed content"),
+        ("usr/share/y.gz", gzip.compress(b"alpha " * 50)[:-9], "compressed content"),
+        ("usr/share/x.jar", zipped("x.txt", "about beta " * 9), "compressed content"),
+        ("usr/share/y.jar", zipped("alpha.txt", "nothing"), "content"),
+        ("usr/bin/x", b"xBeta", "content"),
+        ("usr/bin/y", "a Beta_1".encode("utf-16"), "content"),
+        ("usr/bin/z", b"\1" + "1Beta".encode("utf-16-le"), "content"),
+        ("usr/share/padded.gz", padded(gzip.compress), "compressed content"),
+        ("usr/share/padded.xz", padded(lzma.compress), "compressed content"),
+        ("dev/shm/x", b"alpha", "content"),
+        ("dev/beta", b"", "name"),
+        ("run/alpha.pid", b"", "name"),
+        ("opt/my-Beta-tool/x", b"", "name"),
+        ("etc/app.conf", RUN_ID.encode(), "content"),
+        ("run/otel-agent/other.env", RUN_ID.encode(), "content"),
+        ("run/otel-agent/resource.env", b"alpha", "content"),
+    ],
+    ids=lambda v: v if isinstance(v, str) else "",
+)
+def test_the_search_finds_a_word_in_every_place(
+    tmp_path: Path, place: str, content: bytes, kind: str
+) -> None:
+    write(tmp_path, place, content)
+    write(tmp_path, "etc/hosts", "127.0.0.1 localhost\n")
+    found = search(tmp_path).findings
+    assert found[0][0] == kind
+    assert {f[1].split(":")[0] for f in found} <= {place, str(Path(place).parent)}
+
+
+def test_the_search_leaves_out_the_hosts_trees_and_the_agents_own_file(tmp_path: Path) -> None:
+    for place in ("proc/1/environ", "sys/alpha", "dev/.lxc/proc/x"):
+        write(tmp_path, place, "alpha")
+    write(tmp_path, "usr/share/proc/x", "nothing")
+    write(tmp_path, "run/otel-agent/resource.env", f"OTEL_RESOURCE_ATTRIBUTES=stack.id={RUN_ID}")
+    write(tmp_path, "etc/more.gz", gzip.compress(b"nothing") + b"no member")
+    write(tmp_path, "var/backups/wal.gz.partial", gzip.compress(b"x" * 99)[:-9])  # still written
+    result = search(tmp_path)
+    assert (result.findings, result.unread, result.files) == ([], [], 4)
+
+
+def test_the_search_reads_links_and_reports_what_it_cannot_read(tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to("/srv/alpha")
+    write(tmp_path, "secret", "x")
+    (tmp_path / "secret").chmod(0)
+    result = search(tmp_path)
+    assert [f[:2] for f in result.findings] == [("link", "link")]
+    assert len(result.unread) == (0 if os.geteuid() == 0 else 1)
+
+
+def test_the_search_knows_files_without_contents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network namespace of Docker's looks like a file, and reading it is an error."""
+    mounts = (
+        "1424 1384 0:4 net:[40] /run/docker/netns/06c1 rw shared:852 - nsfs nsfs rw\n"
+        "30 1 0:5 / /run rw - tmpfs tmpfs rw\n"
+    )
+    write(tmp_path, "mountinfo", mounts)
+    closed = launched.namespace_files(tmp_path / "mountinfo")
+    assert closed == {"run/docker/netns/06c1"}
+    write(tmp_path, "root/run/docker/netns/06c1", "x")
+    write(tmp_path, "root/run/other", "x")
+    parts = launched._parts
+
+    def read(stream: Any, size: int = 1) -> Any:
+        if stream.name.endswith("06c1"):
+            raise OSError(errno.EINVAL, "Invalid argument")
+        return parts(stream, size)
+
+    monkeypatch.setattr(launched, "_parts", read)
+    for given, unread in ((closed, []), (set(), ["run/docker/netns/06c1: Invalid argument"])):
+        result = launched.Search((b"alpha",))
+        launched.search_files(result, tmp_path / "root", given)
+        assert result.unread == unread
+
+
+@pytest.mark.parametrize(
+    ("content", "reason"),
+    [
+        (b"\x28\xb5\x2f\xfd rest", "zstd cannot be decompressed here"),
+        (gzip.compress(b"alpha " * 50)[:-8] + b"12345678", "damaged compressed file"),
+        (b"\x1f\x8b\x08 broken", "damaged compressed file"),
+        (bz2.compress(b"x" * 99)[:-5] + b"12345", "damaged compressed file"),
+        (zipped("x", "y" * 99)[:-9], "File is not a zip file"),
+        (zipped("x", "y" * 99).replace(b"x", b"z", 1), "File name in directory"),
+        (zipped("x", "nothing", encrypted=True), "is encrypted"),
+    ],
+    ids=[
+        "zstd",
+        "checksum",
+        "gzip",
+        "bzip2",
+        "short zip",
+        "zip",
+        "encrypted zip",
+    ],
+)
+def test_the_search_reports_a_file_it_cannot_decompress(
+    tmp_path: Path, content: bytes, reason: str
+) -> None:
+    write(tmp_path, "a", content)
+    write(tmp_path, "b", "alpha")
+    result = search(tmp_path)
+    assert len(result.unread) == 1
+    assert result.unread[0].startswith("a: ")
+    assert reason in result.unread[0]
+    assert [f[1] for f in result.findings] == ["b"]  # and it went on
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        zlib.error("bad"),
+        lzma.LZMAError("bad"),
+        EOFError(),
+        OSError("Invalid data stream"),
+        NotImplementedError("That compression method is not supported"),
+        UnicodeDecodeError("utf-8", b"x", 0, 1, "invalid start byte"),
+        OverflowError("too large"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_no_error_of_a_zip_file_ends_the_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*_args: Any) -> None:
+        raise error
+
+    write(tmp_path, "a.jar", zipped("x", "y"))
+    write(tmp_path, "b", "alpha")
+    monkeypatch.setattr("zipfile.ZipFile.open", fail)
+    result = search(tmp_path)
+    assert result.unread == [f"a.jar: {str(error) or 'EOFError'}"]
+    assert [f[1] for f in result.findings] == ["b"]
+
+
+def test_a_folder_that_goes_while_the_search_runs_is_no_problem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def walk(root: Path, onerror: Callable[[OSError], None]) -> list[Any]:
+        onerror(FileNotFoundError(errno.ENOENT, "gone", "run/x"))
+        onerror(PermissionError(errno.EACCES, "denied", "run/y"))
+        return []
+
+    monkeypatch.setattr("os.walk", walk)
+    assert search(tmp_path).unread == ["run/y: denied"]
+
+
+@pytest.mark.parametrize("split", range(1, 5))
+def test_the_search_finds_a_word_across_two_parts(split: int) -> None:
+    parts = (b"--" + b"alpha"[:split], b"alpha"[split:] + b"--")
+    for text in (parts, (*parts, b"alpha")):  # each place and word once
+        result = launched.Search((b"alpha", b"longer than alpha"))
+        result.stream("content", "x", iter(text))
+        assert len(result.findings) == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("alpha", True),
+        ("-- alpha --", True),
+        ("old alphabet, then Alpha.", True),
+        ("the alphabet --", False),
+        ("the alphas", False),
+        ("the betalpha --", False),
+        ("betalpha", False),
+        ("xalpha alphax", False),
+        ("\u0167alpha\u0167", True),  # only ASCII letters make a longer word
+        ("\u4e16alpha\u4e16", True),
+        ("\U00010061alpha\U00010061", True),
+    ],
+)
+@pytest.mark.parametrize("before", [b"", b"\0"], ids=["even", "odd"])
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+def test_the_search_finds_a_word_of_its_own_in_wide_text(
+    encoding: str, text: str, found: bool, before: bytes
+) -> None:
+    """A library's place names hold a searched word at the start of a longer one.
+
+    Wherever the parts end, one or two of them, the answer is the same.
+    """
+    data = before + text.encode(encoding)
+    splits = [(data,), *((data[:n], data[n:]) for n in range(1, len(data)))]
+    splits += [tuple(data[i : i + n] for i in range(0, len(data), n)) for n in (1, 2, 3, 7)]
+    for parts in splits:
+        for words in ((b"alpha",), (b"alpha", b"longer than alpha")):
+            result = launched.Search(words)
+            # A decompressor gives empty parts too.
+            result.stream("content", "x", (p for part in parts for p in (part, b"")))
+            assert len(result.findings) == found, parts
+
+
+def test_what_can_be_two_letters_or_one_counts_as_a_word() -> None:
+    result = launched.Search((b"alpha",))
+    result.stream("content", "x", iter((b"\1" + "xalpha".encode("utf-16-le"),)))
+    assert len(result.findings) == 1
+
+
+def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **answers: str) -> launched.Search:
+    for command, kind in (("systemctl", "unit"), ("journalctl", "journal")):
+        write(
+            tmp_path,
+            f"bin/{command}",
+            f"#!/bin/sh\necho '{answers.get(kind, 'nothing')}'\n{answers.get('then', '')}\n",
+        )
+        (tmp_path / "bin" / command).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    monkeypatch.setattr("socket.gethostname", lambda: answers.get("host", "node1"))
+    write(tmp_path, "proc/1/environ", f"OTEL_RESOURCE_ATTRIBUTES=stack.id={RUN_ID}\0")
+    write(tmp_path, "proc/1/cmdline", "/sbin/init\0")
+    write(tmp_path, "proc/22/environ", answers.get("environ", ""))
+    write(tmp_path, "proc/22/cmdline", answers.get("cmdline", ""))
+    write(tmp_path, "proc/23/stat", "ended")
+    write(tmp_path, f"proc/{os.getpid()}/cmdline", "python3 - alpha beta")
+    result = launched.Search(tuple(w.encode() for w in WORDS), RUN_ID.lower().encode())
+    launched.search_system(result, tmp_path / "proc")
+    return result
+
+
+@pytest.mark.parametrize(
+    ("answers", "kinds"),
+    [
+        ({}, []),
+        ({"unit": "alpha.service loaded"}, ["unit", "unit file"]),
+        ({"journal": "MESSAGE=Beta started"}, ["journal"]),
+        ({"journal": f"MESSAGE=detected stack.id {RUN_ID}"}, ["journal"]),
+        ({"environ": "NAME=alpha"}, ["environment"]),
+        ({"cmdline": "sleep\0alpha"}, ["command line"]),
+        ({"cmdline": f"app --id {RUN_ID}"}, ["command line"]),
+        ({"host": "beta-1"}, ["host name"]),
+    ],
+)
+def test_the_search_asks_the_running_system(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: dict[str, str], kinds: list[str]
+) -> None:
+    assert [f[0] for f in system(tmp_path, monkeypatch, **answers).findings] == kinds
+
+
+def test_the_search_fails_when_the_system_does_not_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(subprocess.CalledProcessError):
+        system(tmp_path, monkeypatch, then="exit 1")
+
+
+@pytest.mark.parametrize(
+    ("text", "unread", "code", "shown"),
+    [
+        (b"", [], 0, "0 finding(s), 0 not read"),
+        (b"xAlpha", [], 1, "content etc/x: xalpha"),
+        (b"", ["etc/y: denied"], 1, "not read: etc/y: denied"),
+    ],
+)
+def test_the_search_fails_on_a_finding_and_on_a_place_it_cannot_read(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    text: bytes,
+    unread: list[str],
+    code: int,
+    shown: str,
+) -> None:
+    def files(result: launched.Search, root: Path, closed: set[str]) -> None:
+        assert root == Path("/")
+        assert closed == launched.namespace_files(Path("/proc/self/mountinfo"))
+        result.text("content", "etc/x", text)
+        result.unread.extend(unread)
+
+    monkeypatch.setattr(launched, "search_files", files)
+    monkeypatch.setattr(launched, "search_system", lambda result, proc: None)
+    assert launched.main(["--run-id", RUN_ID, *WORDS]) == code
+    assert shown in capsys.readouterr().out
+
+
+def test_an_image_gets_its_alias_after_a_launched_instance_of_it_is_checked() -> None:
+    block = next(t for t in load_yaml(ROLES / "images" / "tasks" / "build.yml") if "block" in t)
+    names = [step["name"] for step in block["block"]]
+    assert names[names.index("Clean the instance") :] == [
+        "Clean the instance",
+        "Stop the instance",
+        "Publish the image without an alias",
+        "Remember the image",
+        "Delete the build instance",  # the project has room for one
+        "Launch an instance of the image as a target is launched",
+        "Wait for cloud-init in the launched instance",
+        "Check the units of the launched instance",
+        "Search the launched instance for words no target may hold",
+        "Delete the launched instance",
+        "Give the image its alias",
+        "Point the alias of a version built again to the image",
+    ]
+
+
+def test_the_forbidden_words_are_the_projects_names_of_the_leakage_lint() -> None:
+    patterns = [f"(?i){word}" for word in DEFAULTS["images_forbidden_words"]]
+    assert len(patterns) == 3
+    assert DEFAULTS["images_leakage_patterns"][-3:] == patterns
+
+
+@pytest.mark.parametrize("name", BLUEPRINTS)
+def test_the_commands_about_the_launched_instance(name: str) -> None:
+    facts = task("build.yml", "Describe the build")["ansible.builtin.set_fact"]
+    role = (ROLES / "images" / folder / "main.yml" for folder in ("defaults", "vars"))
+    variables = ansible_vars(*role, images_name=name)
+    variables |= {"images_project": "build", "images_profile": "build", "images_spec": spec(name)}
+    variables |= {"images_alias": f"{name}/9.9.9", "images_image": IMAGE}
+    for fact in ("images_instance", "images_launched", "images_launched_id"):
+        variables[fact] = template_value(facts[fact], variables)
+    variables["images_new"] = new = "a" * 64
+    run_id = variables["images_launched_id"]
+    assert re.fullmatch(r"[0-9A-F]{32}", run_id)
+    assert run_id != template_value(facts["images_launched_id"], variables)
+    assert incus_instance_name_error(f"boot-{name}") is None
+    variables["images_launched_exec"] = template_value(facts["images_launched_exec"], variables)
+    inside = ["incus", "exec", "--project", "build", f"boot-{name}", "--"]
+
+    def argv(step: str) -> Any:
+        command = task("build.yml", step)["ansible.builtin.command"]
+        return template_value(command["argv"], variables)
+
+    nesting = str(spec(name)["nesting"]).lower()
+    assert argv("Launch an instance of the image as a target is launched") == [
+        *("incus", "launch", new, f"boot-{name}", "--project", "build", "--profile", "build"),
+        *("--config", f"security.nesting={nesting}", "--config", "security.guestapi=false"),
+        "--config",
+        f"environment.OTEL_RESOURCE_ATTRIBUTES=stack.id={run_id},stack.node=node1",
+    ]
+    assert argv("Check the units of the launched instance") == [*inside, "sh", "-s"]
+    # Also the build instance's name: a package can write down the machine it came to.
+    words = [f"image-build-{name}", *DEFAULTS["images_forbidden_words"]]
+    assert argv("Search the launched instance for words no target may hold") == [
+        *(*inside, "python3", "-I", "-", "--run-id", run_id, *words),
+    ]
+
+
+def test_the_alias_comes_last_and_names_an_image_at_every_moment() -> None:
+    create = task("build.yml", "Give the image its alias")
+    point = task("build.yml", "Point the alias of a version built again to the image")
+    variables = {"images_alias": "web-app/1.0.0", "images_new": "a" * 64}
+    for image, first in (({}, True), (IMAGE, False)):
+        assert evaluate(create["when"], {"images_image": image}) is first
+        assert evaluate(point["when"], {"images_image": image}) is not first
+    argv = template_value(create["ansible.builtin.command"]["argv"], variables)
+    assert argv[-4:] == ["--project", "default", "web-app/1.0.0", "a" * 64]
+    argv = template_value(point["ansible.builtin.command"]["argv"], variables)
+    assert argv[:5] == ["incus", "query", "--request", "PUT", "--data"]
+    assert json.loads(argv[5]) == {"target": "a" * 64, "description": ""}
+    assert argv[6] == "/1.0/images/aliases/web-app%2F1.0.0?project=default"
+
+
+@pytest.mark.parametrize(
+    ("image", "record", "names", "deleted"),
+    [
+        ({}, {}, [], False),
+        (IMAGE, {"fingerprint": "f" * 64}, [], True),
+        (IMAGE, {}, [], False),  # a client made the alias for an image of its own
+        (IMAGE, {"fingerprint": "e" * 64}, [], False),
+        (IMAGE, {"fingerprint": "f" * 64}, [{"name": "other/1.0.0"}], False),
+        (IMAGE, {"fingerprint": "f" * 64}, None, False),  # it is already gone
+        (dict(IMAGE, fingerprint="9" * 64), {"fingerprint": "f" * 64}, [], False),
+    ],
+)
+def test_only_the_recorded_image_is_deleted_and_only_without_a_name(
+    image: dict[str, Any],
+    record: dict[str, str],
+    names: list[dict[str, str]] | None,
+    *,
+    deleted: bool,
+) -> None:
+    """Its names count when the alias has moved: a client can add one during the build."""
+    conditions = task("build.yml", "Delete the image this one replaces")["when"]
+    new = {"fingerprint": "a" * 64, "aliases": [{"name": "web-app/1.0.0"}]}
+    upstream = {"fingerprint": "b" * 64, "aliases": []}  # the pinned Ubuntu image has no name
+    listed = [upstream, new, *([] if names is None else [dict(IMAGE, aliases=names)])]
+    images_list = {"stdout": json.dumps(listed)}
+    variables: dict[str, Any] = {"images_image": image, "images_record": record}
+    variables["images_list"] = images_list
+    assert all(evaluate(condition, variables) for condition in conditions) is deleted
+    # And what is exported is the image that was checked, whatever the alias names.
+    facts = task("build.yml", "Use the published image")["ansible.builtin.set_fact"]
+    variables |= {"images_new": "a" * 64}
+    assert template_value(facts["images_image"], variables) == new
+
+
+def test_the_images_are_listed_after_the_alias_moved_and_before_one_is_deleted() -> None:
+    names = [t["name"] for t in load_yaml(ROLES / "images" / "tasks" / "build.yml")]
+    assert names[-3:] == [
+        "List the images after the build",
+        "Delete the image this one replaces",
+        "Use the published image",
+    ]
+
+
+def test_a_failed_build_deletes_its_own_image_only() -> None:
+    assert task("build.yml", "Describe the build")["ansible.builtin.set_fact"]["images_new"] == ""
+    refused = task("build.yml", "Delete the image of the failed build")
+    assert evaluate(refused["when"], {"images_new": ""}) is False
+    assert refused["ansible.builtin.command"]["argv"][-1] == "{{ images_new }}"
+    publish = task("build.yml", PUBLISH)
+    printed = {"rc": 0, "stdout": f"Instance published with fingerprint: {'a' * 64}"}
+    for answer, failed in ((printed, False), ({"rc": 0, "stdout": "published"}, True)):
+        assert evaluate(publish["failed_when"], {"images_published": answer}) is failed
+    new = task("build.yml", "Remember the image")["ansible.builtin.set_fact"]["images_new"]
+    assert template_value(new, {"images_published": printed}) == "a" * 64
+
+
+@pytest.mark.parametrize(
+    ("answers", "wrong"),
+    [
+        ({}, None),
+        ({"logrotate.timer": "enabled"}, "logrotate.timer is enabled"),
+        ({"apt-daily.timer": "static"}, "apt-daily.timer is static"),
+        ({"active": "apt-daily-upgrade.timer"}, "apt-daily-upgrade.timer is running"),
+        ({"attributes": ""}, "no resource attributes"),
+        ({"active": "none"}, "agent is not running"),
+        ({"logrotate": "1"}, "logrotate cannot rotate"),
+    ],
+)
+def test_the_units_of_a_launched_instance(
+    tmp_path: Path, answers: dict[str, str], wrong: str | None
+) -> None:
+    active = answers.get("active", "otelcol-contrib.service")
+    if active.endswith(".timer"):
+        active += " | otelcol-contrib.service"
+    enabled = "".join(
+        f"  {unit}) echo {state} ;;\n" for unit, state in answers.items() if "." in unit
+    )
+    write(
+        tmp_path,
+        "bin/systemctl",
+        "#!/bin/sh\n"
+        f'case "$1" in is-enabled) case "$2" in\n{enabled}'
+        "  *) echo disabled; exit 1 ;;\n  esac ;;\n"
+        f'is-active) case "$3" in {active}) ;; *) exit 3 ;; esac ;; esac\n',
+    )
+    write(tmp_path, "bin/logrotate", f"#!/bin/sh\nexit {answers.get('logrotate', '0')}\n")
+    write(tmp_path, "bin/sleep", "#!/bin/sh\n")
+    for program in (tmp_path / "bin").iterdir():
+        program.chmod(0o755)
+    value = answers.get("attributes", "stack.id=1")
+    write(tmp_path, "resource.env", f"OTEL_RESOURCE_ATTRIBUTES={value}\n")
+    script = (IMAGES / "base" / "launched.sh").read_text(encoding="utf-8")
+    assert "/run/otel-agent/resource.env" in script
+    done = subprocess.run(
+        ["/bin/sh", "-s"],
+        input=script.replace("/run/otel-agent/resource.env", str(tmp_path / "resource.env")),
+        env={"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (done.returncode == 0) is (wrong is None), done.stderr
+    assert (wrong or "") in done.stderr
 
 
 # --- leakage lint -------------------------------------------------------------------------
@@ -1385,9 +1922,8 @@ def expression(template: str) -> str:
     return text[2:-2]
 
 
-IMAGE = {"fingerprint": "f" * 64, "aliases": [{"name": "base/1.0.0"}]}
-
-# What the build publishes (build.yml, "Publish the image") and the export
+PUBLISH = "Publish the image without an alias"
+# What the build publishes (build.yml, PUBLISH) and the export
 # records (export.yml, "Write the export record") for one image.
 GOLDEN_PROPERTIES = {
     "pinka.recipe_commit": "c" * 40,
@@ -1487,7 +2023,7 @@ def test_the_build_records_every_installed_package() -> None:
     # Name, version and architecture of every installed package, so every
     # result can be traced to the exact package versions of its targets.
     argv = task("build.yml", "Record the installed packages")["ansible.builtin.command"]["argv"]
-    exec_prefix = ["incus", "exec", "build-base", "--"]
+    exec_prefix = ["incus", "exec", "image-build-base", "--"]
     assert evaluate(expression(argv), {"images_incus_exec": exec_prefix}) == [
         *exec_prefix,
         "dpkg-query",
@@ -1566,34 +2102,30 @@ def test_unverified_upstream_fingerprint_is_refused() -> None:
 
 
 def test_publish_sets_the_contract_properties() -> None:
-    publish = task("build.yml", "Publish the image")["ansible.builtin.command"]["argv"]
+    publish = task("build.yml", PUBLISH)["ansible.builtin.command"]["argv"]
     argv = evaluate(
         expression(publish),
         {
             "images_project": "build",
-            "images_instance": "build-base",
-            "images_alias": "base/1.0.0",
-            "images_image": {},
+            "images_instance": "image-build-base",
             "pinka_bootstrap": {"repo_commit": "c" * 40, "infra_dirty": True},
             "images_base_fingerprint": "b" * 64,
             "images_spec": spec("docker-host"),
         },
     )
-    assert argv[:9] == [
+    assert argv[:7] == [
         "incus",
         "publish",
         "--project",
         "build",
-        "build-base",
-        "--alias",
-        "base/1.0.0",
+        "image-build-base",
         # The export record reads metadata.yaml from the export
         # (pinka_image_files.py --properties), whatever compression the server
         # or the project names.
         "--compression",
         "gzip",
     ]
-    properties = dict(a.split("=", 1) for a in argv[9:])
+    properties = dict(a.split("=", 1) for a in argv[7:])
     assert properties["pinka.recipe_commit"] == "c" * 40 + "-dirty"
     assert properties["pinka.base_fingerprint"] == "b" * 64
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", properties["pinka.built_at"])
@@ -1940,21 +2472,19 @@ def test_the_two_rules_have_the_same_forms() -> None:
 
 
 def test_the_fixture_holds_every_property_the_build_publishes() -> None:
-    publish = task("build.yml", "Publish the image")["ansible.builtin.command"]["argv"]
+    publish = task("build.yml", PUBLISH)["ansible.builtin.command"]["argv"]
     argv = evaluate(
         expression(publish),
         {
             "images_project": "build",
-            "images_instance": "build-base",
-            "images_alias": "base/1.0.0",
-            "images_image": {},
+            "images_instance": "image-build-base",
             "pinka_bootstrap": {"repo_commit": "c" * 40, "infra_dirty": False},
             "images_base_fingerprint": "b" * 64,
             "images_spec": spec("docker-host"),
         },
     )
-    assert argv[7:9] == ["--compression", "gzip"]
-    properties = dict(a.split("=", 1) for a in argv[9:])
+    assert argv[5:7] == ["--compression", "gzip"]
+    properties = dict(a.split("=", 1) for a in argv[7:])
     assert set(properties) == set(GOLDEN_PROPERTIES)
 
 

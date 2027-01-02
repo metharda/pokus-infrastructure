@@ -165,6 +165,10 @@ def smoke_one(ctx: Context, blueprint: dict[str, Any], alias: str) -> Outcome:
         if not proxy.ok:
             problems.append(f"proxy device: {proxy.stderr.strip()}")
         problems += _inside_checks(ctx, project, instance, network, blueprint)
+        # The agent reads the journal from its own start on, and writes nothing itself.
+        line = _incus(system, "exec", "--project", project, instance, "--", "logger", "smoke test")
+        if not line.ok:
+            problems.append(f"cannot write to the journal: {line.stderr.strip()}")
         problems += _telemetry(ctx, run_id)
     finally:
         _incus(system, "delete", "--project", project, "--force", instance)

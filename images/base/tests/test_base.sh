@@ -15,6 +15,7 @@ otelcol-contrib validate --config=/etc/otelcol-contrib/config.yaml || fail "the 
 for unit in apt-daily.timer apt-daily-upgrade.timer; do
   [ "$(systemctl is-enabled "$unit" 2>/dev/null || true)" = masked ] || fail "$unit is not masked"
 done
+[ "$(systemctl is-enabled logrotate.timer 2>/dev/null || true)" = disabled ] || fail "logrotate.timer is not disabled"
 for tool in curl dig jq ip ss tcpdump strace lsof; do
   command -v "$tool" >/dev/null || fail "$tool is missing"
 done

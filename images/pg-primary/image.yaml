@@ -5,7 +5,7 @@
 # Network access to it is configured by whoever uses the target.
 schema_version: 1
 name: pg-primary
-version: "1.0.2"
+version: "1.0.3"
 description: PostgreSQL server with an application database
 base: {blueprint: base}
 type: container

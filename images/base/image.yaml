@@ -5,7 +5,7 @@
 # Schema: tools/lockcheck/schema/image-blueprint.schema.json.
 schema_version: 1
 name: base
-version: "1.0.2"
+version: "1.0.3"
 description: Ubuntu 24.04 with the OpenTelemetry agent and common administration tooling
 base: {image: ubuntu-24.04}
 type: container

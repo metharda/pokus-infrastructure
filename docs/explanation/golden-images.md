@@ -21,7 +21,7 @@ A blueprint is a directory `images/<blueprint>/`:
 
 | File | Content |
 | --- | --- |
-| `image.yaml` | name, version, base (a pinned upstream image or another blueprint), type (`container` or `vm`; only a container's base can be pinned), `nesting`, packages, container images to preload by digest, services, the agent's `telemetry` settings, tests |
+| `image.yaml` | name, version, base (a pinned upstream image or another blueprint), type (`container` or `vm`; only a container's base can be pinned, and only a container passes the [check of a launched instance](#the-check-of-a-launched-instance)), `nesting`, packages, container images to preload by digest, services, the agent's `telemetry` settings, tests |
 | `cloud-init.yaml` | user data of the build instance (kept minimal) |
 | `provision.yml` | the playbook that turns the base into the blueprint |
 | `files/` | files and templates the playbook installs |
@@ -30,12 +30,12 @@ A blueprint is a directory `images/<blueprint>/`:
 The schema is `tools/lockcheck/schema/image-blueprint.schema.json`;
 `make lint-schemas` checks every blueprint against it. A blueprint's name is
 2 to 41 lower-case letters, digits and hyphens, starts with a letter and
-does not end with a hyphen, so its build instance, `build-<blueprint>`,
+does not end with a hyphen, so its build instance, `image-build-<blueprint>`,
 passes Incus's instance name rule.
 
 ```mermaid
 flowchart LR
-  upstream["Ubuntu 24.04 minimal<br/>(pinned dated build)"] --> base["base/1.0.2"]
+  upstream["Ubuntu 24.04 minimal<br/>(pinned dated build)"] --> base["base/1.0.3"]
   base --> web["web-nginx-flask"]
   base --> pg["pg-primary"]
   base --> redis["redis-cache"]
@@ -46,7 +46,18 @@ flowchart LR
 `base` adds the OpenTelemetry agent (the pinned `otelcol-contrib` package),
 common administration tools, a persistent journal, UTC, and disables
 automatic package updates so that an image never changes after its build.
-The other blueprints start from `base`. The images role builds the
+It also disables `logrotate.timer`, so no log rotates in a target unless
+somebody asks for it; `logrotate --force /etc/logrotate.conf` still works. A
+systemd preset file keeps the timer off when a target starts for the first
+time: systemd applies its presets then, and would enable it again. The other
+blueprints start from `base`.
+
+`web-nginx-flask` runs nginx in front of a small Flask application whose
+list of items (`GET` and `POST /items`) lives in the memory of its one
+process: every request sees the same list, and it is empty again after
+`webapp.service` restarts.
+
+The images role builds the
 blueprints of a run in the order of their bases, whatever order they are
 listed in (`images_blueprints`, or the installer's ticked blueprints): a
 blueprint after the one it starts from, which must be in the run too; a
@@ -84,7 +95,10 @@ sequenceDiagram
   R->>I: tests/*.sh, record packages
   R->>I: leakage lint: check
   R->>I: clean, stop
-  R->>R: incus publish --alias <blueprint>/<version>
+  R->>R: incus publish without an alias, delete the instance
+  R->>I: launch an instance of the image like a target
+  R->>I: check its units, search it for forbidden words, delete it
+  R->>R: give the image its alias <blueprint>/<version>
   R->>R: incus image export, SHA256SUMS, build.json
 ```
 
@@ -93,8 +107,9 @@ The published image carries the properties of the
 repository commit, with `-dirty` when the repository had uncommitted changes),
 `pinka.built_at` and `pinka.base_fingerprint`; `requirements.nesting` makes
 Incus refuse to start a blueprint that needs nesting without it. A failed
-build keeps its instance `build-<blueprint>` for inspection; the next run
-replaces it.
+build keeps its instance for inspection, `image-build-<blueprint>` or, when the
+check of the launched instance failed, `boot-<blueprint>`; the next build of
+the blueprint replaces it. Its image is deleted.
 
 ## Telemetry inside the image
 
@@ -104,22 +119,63 @@ log), and collects host metrics. It sends OTLP to `127.0.0.1:4317` inside a
 container, which the platform connects to the lab's collector with a proxy
 device, and to the collector's VM listener inside a VM
 ([telemetry](telemetry.md)). The image contains no identity of a run: at
-launch the platform sets `OTEL_RESOURCE_ATTRIBUTES` (`potka.run_id`,
-`potka.node`), and a small helper hands the value of the instance's init
-process to the agent before it starts.
+launch the platform sets `OTEL_RESOURCE_ATTRIBUTES` (for example `stack.id` and
+`stack.node`), and a small helper hands the value of the instance's init
+process to the agent before it starts. The agent logs only warnings and
+errors: at level `info` it would write every attribute to the target's
+journal each time it starts.
 
 ## The leakage lint
 
 An agent that reads `/etc` must not learn which fault it is facing. The lint
 fails the build when the build added a scenario-like identifier
-(`[A-Z]+-[0-9]{3}`), or the strings `fault`, `inject`, `ground_truth` or
-`scenario`, to a file name or file contents below `/etc`, `/opt`, `/srv` or
+(`[A-Z]+-[0-9]{3}`), the strings `fault`, `inject`, `ground_truth` or
+`scenario`, or one of the project's names, `pokus`, `pinka` and `potka`, in
+any letter case, to a file name or file contents below `/etc`, `/opt`, `/srv` or
 `/usr/local`, to a unit name or the host name, or when any `.git` directory
 exists. Findings the base already had do not count, and a short list of
 benign words (`default` contains `fault`) is cut out of each finding before
 the patterns are applied again;
 [ADR-0012](../adr/0012-leakage-lint.md) explains why. The patterns, the
-directories and the benign words are role variables.
+directories and the benign words are role variables. No benign word
+covers the project's names.
+
+## The check of a launched instance
+
+The lint reads four directories of an instance that has never started as a
+target. Some things show only then: units that systemd enables on a first
+boot, the journal, what the agent writes there, the environment of the
+processes. So the role publishes the image without an alias,
+launches an instance of it with a target's `OTEL_RESOURCE_ATTRIBUTES` and a
+random value in them, and gives the image its alias `<blueprint>/<version>`
+only after the check. The build fails when
+
+- `pokus`, `pinka`, `potka` or the name of the build instance stands anywhere
+  in the instance, in any letter case: in the name or the contents of a file
+  (binary files, `/var` and what gzip, bzip2, xz and zip files hold included),
+  the target of a link, a unit, the journal, the command line or the
+  environment of a process, or the host name. ASCII text matches inside a longer
+  word too. UTF-16 and UTF-32 text matches only with no ASCII letter next to it:
+  Ubuntu's Unicode library, `libicu74`, holds place names of every language in
+  UTF-16, and one begins with one of these names. There is no allow rule;
+- the random value stands anywhere else than in the processes' environment and
+  the file the agent reads it from;
+- a file cannot be read, is a damaged compressed file, or is compressed with zstd or
+  lz4, which the check cannot undo. A gzip, bzip2 or xz file that ends too early is
+  searched as far as it can be decompressed: PostgreSQL's backup, for example,
+  is still being written;
+- `logrotate.timer` or a timer of apt is enabled or running, `logrotate --force`
+  fails, or the agent has no resource attributes or does not run after a
+  restart.
+
+Text in another form is not found: the base64 of a certificate, a compressed file
+inside another one, a zip file with something before its first member. The
+test of `pg-primary` looks at PostgreSQL's certificate itself. An image of the type
+`vm` cannot pass: Ubuntu compresses its kernel modules with zstd, and Incus
+gives a VM no environment. No blueprint here has that type.
+
+`/proc`, `/sys` and the devices in `/dev` are left out: they show the host's
+kernel, not the image ([How benchmark targets are isolated](target-isolation.md)).
 
 ## Cleaning
 

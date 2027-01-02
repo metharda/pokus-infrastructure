@@ -91,7 +91,7 @@ host's names in every container, to root and to ordinary users alike:
 
 | Where | What it shows |
 | --- | --- |
-| `/sys/block/*/dm/name` | the storage pool's name, and the project and name of **every running instance** on the lab: other targets, image builds (`build-<blueprint>`) and the researchers' own; on a host whose own disks use LVM, its volume groups too |
+| `/sys/block/*/dm/name` | the storage pool's name, and the project and name of **every running instance** on the lab: other targets, image builds (`image-build-<blueprint>`, `boot-<blueprint>`) and the researchers' own; on a host whose own disks use LVM, its volume groups too |
 | `/sys/block/loop*/loop/backing_file` | the path of a loop pool's file, which has the pool's name |
 | `/proc/self/mountinfo`, `/sys/kernel/security/apparmor/.ns_name` | the target's own project and name |
 | `/sys/class/dmi/id/*`, `/proc/cmdline` | the machine's maker and model, and the kernel's command line with its root disk |

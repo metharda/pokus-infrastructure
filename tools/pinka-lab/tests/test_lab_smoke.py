@@ -65,6 +65,7 @@ def healthy_host(**changes: Any) -> FakeSystem:
         "incus launch *": (0, ""),
         "incus config device add *": (0, ""),
         "incus exec * -- systemctl is-system-running --wait": (0, "running\n"),
+        "incus exec * -- logger *": (0, ""),
         "incus exec * -- systemctl is-active *": (0, "active\n"),
         "incus exec * -- curl *": (7, "", "could not resolve host"),
         "incus network get * ipv4.address": (0, "10.0.0.1/24\n"),
@@ -113,6 +114,12 @@ class SmokeTest(unittest.TestCase):
             f"environment.OTEL_RESOURCE_ATTRIBUTES=pinka.probe_id={run_id},pinka.node=smoke", launch
         )
         self.assertIn("security.nesting=false", launch)
+        # Something for the agent to send: it writes nothing to the journal itself.
+        self.assertEqual(
+            lines(system, f"incus exec --project main {launch[3]} -- logger")[0][-1], "smoke test"
+        )
+        programs = [c[c.index("--") + 1] for c in system.calls if c[:2] == ["incus", "exec"]]
+        self.assertEqual(programs[-1], "logger")  # the agent runs by then
         nc_ports = [c[-1] for c in system.calls if "nc" in c]
         self.assertEqual([int(p) for p in nc_ports], list(smoke.LAB_PORTS))
         self.assertTrue(any(run_id in url for _, url, _ in system.http_calls))
@@ -131,6 +138,7 @@ class SmokeTest(unittest.TestCase):
                 ),
                 "incus exec * -- systemctl is-active *": (3, "inactive\n"),
                 "incus exec * -- curl *": (0, ""),
+                "incus exec * -- logger *": (1, "", "no journal"),
                 "incus exec * -- nc *": (0, ""),
             }
         )
@@ -140,6 +148,7 @@ class SmokeTest(unittest.TestCase):
         for text in (
             "systemd is degraded (webapp.service",
             "nginx is not active",
+            "cannot write to the journal: no journal",
             "the internet is reachable",
             "the lab host answers on 10.0.0.1:8181",
             "no log line tagged smoke-",

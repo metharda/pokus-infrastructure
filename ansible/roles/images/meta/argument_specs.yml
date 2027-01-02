@@ -60,6 +60,11 @@ argument_specs:
         elements: str
         default: ["[A-Z]+-[0-9]{3}", "(?i)fault", "(?i)inject", "(?i)ground[_-]?truth", "(?i)scenario", "(?i)pokus", "(?i)pinka", "(?i)potka"]
         description: Python regular expressions that fail the build when the build adds a match.
+      images_forbidden_words:
+        type: list
+        elements: str
+        default: [pokus, pinka, potka]
+        description: Words that stand nowhere in an instance launched from a built image, in any letter case; no allow rule applies.
       images_leakage_allow:
         type: list
         elements: dict

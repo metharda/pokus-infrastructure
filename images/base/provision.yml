@@ -27,6 +27,14 @@
       # unattended-upgrades is absent from some base images; any other failure counts.
       failed_when: base_masked is failed and 'not found' not in (base_masked.msg | default(''))
 
+    # Disabled, not masked: a log rotates when somebody asks for it. The preset
+    # keeps it so on the first boot of an instance, when systemd applies presets.
+    - name: Stop the daily rotation of the logs
+      ansible.builtin.systemd_service:
+        name: logrotate.timer
+        enabled: false
+        state: stopped
+
     - name: Create the directories of the configuration drop-ins
       ansible.builtin.file:
         path: "{{ item }}"
@@ -34,8 +42,16 @@
         mode: "0755"
       loop:
         - /etc/systemd/journald.conf.d
+        - /etc/systemd/system-preset
         - /etc/systemd/system/otelcol-contrib.service.d
         - /usr/local/libexec/otel-agent
+
+    - name: Keep the daily rotation of the logs off on a first boot
+      ansible.builtin.copy:
+        dest: /etc/systemd/system-preset/10-logrotate.preset
+        content: |
+          disable logrotate.timer
+        mode: "0644"
 
     - name: Keep the journal on disk
       ansible.builtin.copy:
