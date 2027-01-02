@@ -232,7 +232,7 @@ The addresses and paths infra provides to the active platform, /etc/pinka/platfo
 | `signing` | object | yes | The signing key. |
 | `signing.key_file` | string | yes | The platform's ed25519 signing key (PEM PKCS#8), 0400 for its controller. |
 | `signing.public_key_file` | string | yes | Its public key (PEM SubjectPublicKeyInfo). |
-| `signing.published_keys_dir` | string | yes | Where the public keys are published as `<platform>-<machine>-<YYYYMMDD>.pub` and kept forever. |
+| `signing.published_keys_dir` | string | yes | Where the public keys are published as `<platform>-<machine>-<YYYYMMDD>.pub` (`-2`, `-3` and so on after the date for further keys of one day) and kept forever. |
 | `attestations` | object | yes | The attestation directories; the format and the official check are the platform's. |
 | `attestations.trusted_keys_dir` | string | yes | Trusted public keys of external verification (PEM). |
 | `attestations.attestations_dir` | string | yes | Attestations and their detached signatures. |

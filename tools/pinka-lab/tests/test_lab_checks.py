@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
+import ssl
 import unittest
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from labfakes import DIGEST, LAB, NOW, PROFILE, FakeSystem, context, info, lab_data
@@ -1313,26 +1315,41 @@ class IncusTest(Base):
         self.assertNotRegex(registered.remediation.lower(), r"\b(delete|remove|rm)\b")
 
     def test_certificates(self) -> None:
-        good = {
-            "/etc/pinka/incus/demo-ctl/client.crt": info("demo-ctl", "root", 0o600),
-            "/etc/pinka/incus/demo-ctl/client.key": info("demo-ctl", "root", 0o600),
-        }
-        trusted = {"incus query /1.0/certificates?recursion=1": (0, [{"name": "demo-ctl"}])}
-        self.assertOutcome(
-            run(checks.check_incus_certificates, FakeSystem(trusted, infos=good)), "pass"
-        )
-        loose = dict(good, **{"/etc/pinka/incus/demo-ctl/client.key": info("root", "root", 0o644)})
-        self.assertOutcome(
-            run(checks.check_incus_certificates, FakeSystem(trusted, infos=loose)),
-            "fail",
-            "client.key is root 0644",
-        )
-        untrusted: dict[str, Any] = {"incus query /1.0/certificates?recursion=1": (0, [])}
-        self.assertOutcome(
-            run(checks.check_incus_certificates, FakeSystem(untrusted, infos={})),
-            "fail",
-            "demo-ctl is not trusted",
-        )
+        folder = "/etc/pinka/incus/demo-ctl"
+        der = b"the certificate"
+        mine = hashlib.sha256(der).hexdigest()
+        infos = {f"{folder}/client.{n}": info("demo-ctl", "root", 0o600) for n in ("crt", "key")}
+        files = {f"{folder}/client.crt": ssl.DER_cert_to_PEM_cert(der)}
+
+        def outcome(
+            *fingerprints: str,
+            files: Mapping[str, str] = files,
+            infos: Mapping[str, FileInfo] = infos,
+        ) -> Outcome:
+            entries = [{"name": "demo-ctl", "fingerprint": f} for f in fingerprints]
+            entries.append({"name": "operator-laptop", "fingerprint": "f" * 64})
+            answers = {"incus query /1.0/certificates?recursion=1": (0, entries)}
+            return run(
+                checks.check_incus_certificates, FakeSystem(answers, infos=infos, files=files)
+            )
+
+        self.assertOutcome(outcome(mine), "pass")
+        loose = {**infos, f"{folder}/client.key": info("root", "root", 0o644)}
+        self.assertOutcome(outcome(mine, infos=loose), "fail", "client.key is root 0644")
+        self.assertOutcome(outcome(infos={}, files={}), "fail", "demo-ctl is not trusted")
+        # The name alone is not enough: the certificate in the file must be the trusted one.
+        old = "0" * 64
+        other = outcome(old)
+        self.assertOutcome(other, "fail", "demo-ctl is not trusted")
+        self.assertIn("demo-ctl: Incus also trusts 000000000000", other.detail)
+        # A rotation that stopped before the old certificate went.
+        left = outcome(mine, old)
+        self.assertOutcome(left, "fail", "demo-ctl: Incus also trusts 000000000000")
+        self.assertNotIn("is not trusted", left.detail)
+        self.assertNotIn(mine[:12], left.detail)
+        # A file that is no certificate is not trusted either.
+        damaged = outcome(mine, files={f"{folder}/client.crt": "damaged"})
+        self.assertOutcome(damaged, "fail", "demo-ctl is not trusted")
 
     def test_metrics_and_events(self) -> None:
         url = "GET http://127.0.0.1:18701/api/v1/query?query=up%7Bjob%3D%22incus%22%7D"

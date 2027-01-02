@@ -34,30 +34,8 @@
       nvidia_smi or dcgm, and dcgm only once its image is verified in versions.lock.yml.
     quiet: true
 
-- name: Read the accounts of the host
-  ansible.builtin.getent:
-    database: passwd
-
-- name: Find the UIDs and GIDs of the containers' accounts
-  ansible.builtin.set_fact:
-    observability_ids: >-
-      {{ observability_ids | default({}) | combine({item.key: {
-           'uid': (ansible_facts.getent_passwd[item.value] | default(['', '', ''], true))[1],
-           'gid': (ansible_facts.getent_passwd[item.value] | default(['', '', ''], true))[2]}}) }}
-  loop: "{{ observability_container_accounts | dict2items }}"
-  loop_control:
-    label: "{{ item.value }}"
-
-# The users_groups role creates them; only a check-mode run on a fresh host
-# may not find them yet.
-- name: Check that the containers' accounts exist
-  ansible.builtin.assert:
-    that: observability_ids.values() | map(attribute='uid') | select('equalto', '') | list | length == 0
-    fail_msg: >-
-      The containers' accounts ({{ observability_container_accounts.values() | unique | join(', ') }})
-      must exist; run bootstrap again (the users_groups role creates them).
-    quiet: true
-  when: not ansible_check_mode
+- name: Find the IDs of the containers' accounts
+  ansible.builtin.include_tasks: ids.yml
 
 # The journal collector reads the journal with the host's systemd-journal
 # group (compose/observability/compose.yml, otel_journald).

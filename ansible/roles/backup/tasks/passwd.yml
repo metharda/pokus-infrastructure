@@ -1,0 +1,32 @@
+# Managed by pinka (ansible/roles/backup/tasks/passwd.yml). Local changes will be overwritten.
+#
+# Give the repository the password staged in password.new, then put the file in
+# place (rotate.yml). Both steps can run again after they stopped anywhere.
+
+- name: Put the staged repository password in force
+  block:
+    # From the next task on it may be the only password the repository takes.
+    - name: Have the staged password on disk before the repository changes
+      ansible.builtin.command:
+        argv: [sync, "{{ backup_secrets_dir }}/password.new", "{{ backup_secrets_dir }}"]
+      changed_when: false
+
+    - name: Replace the repository key
+      ansible.builtin.command:
+        argv: ["{{ backup_helper }}", passwd, --new-password-file, "{{ backup_secrets_dir }}/password.new"]
+      changed_when: true
+
+    - name: Replace the password file
+      ansible.builtin.command:
+        argv: [mv, --force, "{{ backup_secrets_dir }}/password.new", "{{ backup_secrets_dir }}/password"]
+      changed_when: true
+
+  rescue:
+    - name: Report the failed change
+      ansible.builtin.fail:
+        msg: >-
+          Changing the repository password failed in "{{ ansible_failed_task.name }}" (its error is above).
+          The repository may take the old password, the new one or both. Correct the cause and run
+          rotate.yml with the tag restic again: it finds out which and completes the change. Do not
+          delete {{ backup_secrets_dir }}/password.new, which holds the new password; until the
+          change is complete, backups can fail.

@@ -72,6 +72,7 @@ BY_HAND = {
     ("pkg", "Download the key of {{ pkg_repo_name }}"): "the temporary directory made just before",
     ("platform", "Generate the signing key"): "in the directory made just before",
     ("platform", "Write the signing key's public key"): "next to the signing key",
+    ("platform", "Write the new signing key's public key"): "next to the signing key",
     ("platform", "Install the files of the deployment tool"): (
         'below the directories of "Create the directories of the deployment tool"'
     ),

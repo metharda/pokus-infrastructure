@@ -84,6 +84,40 @@
         - not ansible_check_mode
       tags: [incus]
 
+    - name: The new metrics certificate for Prometheus
+      ansible.builtin.include_role:
+        name: observability
+        tasks_from: prometheus_certificate
+        apply:
+          tags: [incus]
+      when:
+        - node_role in ['full', 'lab']
+        - not ansible_check_mode
+      tags: [incus]
+
+    # The lab starts whether or not this works: the key in use stays until the
+    # new one is ready.
+    - name: Rotate the signing key and start the lab
+      block:
+        - name: A new run-manifest signing key
+          ansible.builtin.include_role:
+            name: platform
+            tasks_from: rotate_signing
+            apply:
+              tags: [signing]
+          when:
+            - node_role in ['full', 'lab']
+            - not ansible_check_mode
+          tags: [signing]
+      always:
+        - name: Start the lab
+          ansible.builtin.systemd_service:
+            name: pinka-lab.target
+            state: started
+          when: not ansible_check_mode
+          tags: [postgres, incus]
+
+    # Last, with the lab running: the backup server can be out of reach.
     - name: The repository password from the vault
       ansible.builtin.include_role:
         name: backup
@@ -92,21 +126,3 @@
           tags: [restic]
       when: not ansible_check_mode
       tags: [restic]
-
-    - name: A new run-manifest signing key
-      ansible.builtin.include_role:
-        name: platform
-        tasks_from: rotate_signing
-        apply:
-          tags: [signing]
-      when:
-        - node_role in ['full', 'lab']
-        - not ansible_check_mode
-      tags: [signing]
-
-    - name: Start the lab
-      ansible.builtin.systemd_service:
-        name: pinka-lab.target
-        state: started
-      when: not ansible_check_mode
-      tags: [postgres, incus]

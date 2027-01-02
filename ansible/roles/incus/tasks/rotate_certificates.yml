@@ -2,9 +2,11 @@
 #
 # Entry point of rotate.yml: new client certificates for the platform services
 # and Prometheus. The new ones are issued and trusted exactly as on a first
-# run (certificates.yml); then the trust entries of the replaced ones are
-# removed, which is the one place where infra deletes an Incus object: a
-# rotated credential must stop working.
+# run (certificates.yml); then every other trust entry under one of their names
+# is removed, which is the one place where infra deletes an Incus object: a
+# rotated credential must stop working. What goes is read from the trust store,
+# not remembered from the start of the run, so a run after one that stopped
+# anywhere also removes what that one left.
 
 - name: Load the Incus names of this family
   ansible.builtin.include_vars:
@@ -13,15 +15,6 @@
 - name: Read the active platform
   ansible.builtin.include_role:
     name: active_platform
-
-- name: Read the current client certificates
-  community.crypto.x509_certificate_info:
-    path: "{{ incus_cert_dir }}/{{ item.short }}/client.crt"
-  register: incus_old_certs
-  loop: "{{ incus_service_certificates + [incus_metrics_certificate] }}"
-  loop_control:
-    label: "{{ item.short }}"
-  failed_when: false
 
 - name: Remove the current keys and certificates
   ansible.builtin.file:
@@ -34,14 +27,39 @@
 - name: Issue and trust new client certificates
   ansible.builtin.include_tasks: certificates.yml
 
+- name: Read the new client certificates
+  community.crypto.x509_certificate_info:
+    path: "{{ incus_cert_dir }}/{{ item.short }}/client.crt"
+  register: incus_new_certs
+  loop: "{{ incus_service_certificates + [incus_metrics_certificate] }}"
+  loop_control:
+    label: "{{ item.short }}"
+
+# Otherwise a power loss could bring the old files back after their entries went,
+# and the next bootstrap would trust them again.
+- name: Have the new certificates on disk before the old ones go
+  ansible.builtin.command:
+    argv: [sync, --file-system, "{{ incus_cert_dir }}"]
+  changed_when: false
+
+- name: Read the Incus trust store
+  ansible.builtin.command:
+    argv: [incus, config, trust, list, --format, json]
+  register: incus_trust
+  changed_when: false
+
 - name: Remove the trust entries of the replaced certificates
   ansible.builtin.command:
-    argv: [incus, config, trust, remove, "{{ item.fingerprints.sha256 | replace(':', '') | lower }}"]
-  loop: "{{ incus_old_certs.results | selectattr('fingerprints', 'defined') | list }}"
+    argv: [incus, config, trust, remove, "{{ item.fingerprint }}"]
+  loop: >-
+    {{ incus_trust.stdout | from_json
+       | selectattr('name', 'in', incus_new_certs.results | map(attribute='item.name') | list)
+       | rejectattr('fingerprint', 'in', incus_new_certs.results
+           | map(attribute='fingerprints.sha256') | map('replace', ':', '') | map('lower') | list)
+       | list }}
   loop_control:
-    label: "{{ item.item.short }}"
+    label: "{{ item.name }} {{ item.fingerprint[:12] }}"
   register: incus_trust_removed
   changed_when: incus_trust_removed.rc == 0
-  # An entry an operator already removed is gone either way.
+  # An entry an operator removed meanwhile is gone either way.
   failed_when: incus_trust_removed.rc != 0 and 'not found' not in (incus_trust_removed.stderr | lower)
-  when: not ansible_check_mode

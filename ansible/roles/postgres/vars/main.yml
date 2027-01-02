@@ -56,3 +56,30 @@ postgres_psql:
     exec psql --no-psqlrc --set=ON_ERROR_STOP=1 --host=/var/run/postgresql
     --username=postgres --dbname=postgres "$@"
   - psql
+# psql as the superuser with a password from standard input (rotate.yml asks
+# with it whether the server takes a password the container does not mount).
+postgres_psql_password_from_stdin:
+  - docker
+  - exec
+  - --interactive
+  - --user
+  - "{{ postgres_ids.server.uid }}:{{ postgres_ids.server.gid }}"
+  - "{{ postgres_container }}"
+  - sh
+  - -c
+  - >-
+    PGPASSWORD="$(cat)"
+    exec psql --no-psqlrc --set=ON_ERROR_STOP=1 --host=/var/run/postgresql
+    --username=postgres --dbname=postgres "$@"
+  - psql
+# The server answers, whatever password it takes.
+postgres_pg_isready:
+  - docker
+  - exec
+  - --user
+  - "{{ postgres_ids.server.uid }}:{{ postgres_ids.server.gid }}"
+  - "{{ postgres_container }}"
+  - pg_isready
+  - --host=/var/run/postgresql
+  - --dbname=postgres
+  - --username=postgres

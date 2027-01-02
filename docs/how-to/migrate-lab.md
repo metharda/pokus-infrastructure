@@ -88,7 +88,7 @@ different name and the researchers' connections break.
 
 The signing key never leaves a machine: the new machine generates its own key
 and publishes its public key as
-`/srv/pinka/shared/signing-keys/<machine>-<date>.pub`. The old machine's
+`/srv/pinka/shared/signing-keys/<platform>-<machine>-<date>.pub`. The old machine's
 public keys come back with the research space, so manifests signed on the
 old machine stay verifiable. Check that both are there:
 

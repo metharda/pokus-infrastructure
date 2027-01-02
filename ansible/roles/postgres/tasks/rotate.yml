@@ -4,15 +4,70 @@
 # host generates; vault passwords change in the vault and converge on the next
 # bootstrap). The superuser's new password is staged next to the current one
 # and set while the current one still authenticates, so an interruption never
-# leaves the lab without a working superuser password.
+# leaves the lab without a working superuser password: a later run asks the
+# server whether it already takes the staged one (interrupted after the ALTER
+# ROLE) and puts it in place, then rotates as usual.
 
 - name: Find the accounts' IDs
   ansible.builtin.include_tasks: ids.yml
 
-- name: Start PostgreSQL
+# Restarted, not only started: after a run that stopped, the container may
+# still run with the password file that was replaced since.
+- name: Start PostgreSQL with the current secret files
   ansible.builtin.systemd_service:
     name: pinka-core.service
-    state: started
+    state: restarted
+
+- name: Look for a password an earlier rotation staged
+  ansible.builtin.stat:
+    path: "{{ postgres_container_secrets_dir }}/postgres-superuser.new"
+  register: postgres_staged
+
+# An empty file was never set: it reaches the disk before the ALTER ROLE.
+- name: Complete the earlier rotation of the superuser password
+  when: postgres_staged.stat.exists and postgres_staged.stat.size > 0
+  block:
+    - name: Wait until PostgreSQL answers
+      ansible.builtin.command:
+        argv: "{{ postgres_pg_isready }}"
+      register: postgres_answers
+      retries: 20
+      delay: 3
+      until: postgres_answers.rc == 0
+      changed_when: false
+
+    - name: Read the staged password
+      ansible.builtin.slurp:
+        src: "{{ postgres_container_secrets_dir }}/postgres-superuser.new"
+      register: postgres_staged_password
+      no_log: true
+
+    - name: Ask PostgreSQL whether it takes the staged password
+      ansible.builtin.command:
+        argv: "{{ postgres_psql_password_from_stdin + ['--tuples-only', '--no-align', '--command', 'SELECT 1'] }}"
+        stdin: "{{ postgres_staged_password.content | b64decode }}"
+      register: postgres_staged_accepted
+      changed_when: false
+      failed_when: >-
+        postgres_staged_accepted.rc != 0
+        and 'password authentication failed' not in postgres_staged_accepted.stderr
+      no_log: true
+
+    - name: Put the password PostgreSQL already takes in place
+      ansible.builtin.command:
+        argv:
+          - mv
+          - --force
+          - "{{ postgres_container_secrets_dir }}/postgres-superuser.new"
+          - "{{ postgres_container_secrets_dir }}/postgres-superuser"
+      changed_when: true
+      when: postgres_staged_accepted.rc == 0
+
+    - name: Start PostgreSQL with the password in place
+      ansible.builtin.systemd_service:
+        name: pinka-core.service
+        state: restarted
+      when: postgres_staged_accepted.rc == 0
 
 - name: Wait until PostgreSQL accepts the superuser
   ansible.builtin.command:
@@ -41,6 +96,15 @@
         mode: "0400"
       no_log: true
 
+    # From the next task on it may be the only copy of the password in use.
+    - name: Have the staged password on disk before it is set
+      ansible.builtin.command:
+        argv:
+          - sync
+          - "{{ postgres_container_secrets_dir }}/postgres-superuser.new"
+          - "{{ postgres_container_secrets_dir }}"
+      changed_when: false
+
     - name: Set the new superuser password with the current one
       ansible.builtin.command:
         argv: "{{ postgres_psql + ['--quiet'] }}"
@@ -62,10 +126,11 @@
     - name: Explain how to recover
       ansible.builtin.fail:
         msg: >-
-          Changing the superuser password failed in "{{ ansible_failed_task.name }}". If the
-          ALTER ROLE ran, the new password is in {{ postgres_container_secrets_dir }}/postgres-superuser.new:
-          move it over postgres-superuser and restart pinka-core.service; otherwise delete the
-          .new file. Nothing else was changed.
+          Changing the superuser password failed in "{{ ansible_failed_task.name }}". Correct the
+          cause and run rotate.yml with the tag postgres again: it finds out whether PostgreSQL
+          already takes the new password, which is in
+          {{ postgres_container_secrets_dir }}/postgres-superuser.new, and completes the
+          rotation. Do not delete that file. The lab stays stopped until then.
 
 - name: Write the new exporter password
   ansible.builtin.copy:
@@ -75,6 +140,13 @@
     group: root
     mode: "0400"
   no_log: true
+
+# Otherwise a power loss could bring the old file back after the role has the
+# new password, and the next bootstrap would set the old one again.
+- name: Have the new passwords on disk before the exporter's is set
+  ansible.builtin.command:
+    argv: [sync, "{{ postgres_container_secrets_dir }}/pinka-monitor", "{{ postgres_container_secrets_dir }}"]
+  changed_when: false
 
 # The containers bind-mount the secret files, so they see a replaced file only
 # when they are created again (the unit runs compose down and up).

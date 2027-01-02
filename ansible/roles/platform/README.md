@@ -108,7 +108,11 @@ command `/usr/local/libexec/pinka/pinka-platform`):
    in `pinka-platform.target`.
 
 `tasks_from: rotate_signing` (used by `rotate.yml --tags signing`) replaces the
-signing key and publishes the new public key; old ones stay.
+signing key; old public keys stay published. First it publishes the public key
+at hand and the one of the key in use, if they are not published yet. The new
+key comes into use only after its public key is published. A missing or damaged
+key is replaced; the run stops, with nothing changed, at one that is there and
+cannot be read.
 
 ## Variables
 

@@ -293,7 +293,7 @@
         "published_keys_dir": {
           "type": "string",
           "pattern": "^/",
-          "description": "Where the public keys are published as `<platform>-<machine>-<YYYYMMDD>.pub` and kept forever."
+          "description": "Where the public keys are published as `<platform>-<machine>-<YYYYMMDD>.pub` (`-2`, `-3` and so on after the date for further keys of one day) and kept forever."
         }
       },
       "description": "The signing key."

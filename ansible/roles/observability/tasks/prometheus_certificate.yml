@@ -1,0 +1,32 @@
+# Managed by pinka (ansible/roles/observability/tasks/prometheus_certificate.yml). Local changes will be overwritten.
+#
+# Prometheus's copy of the Incus metrics certificate, in a folder its
+# container mounts. Also an entry point of its own (tasks_from) for
+# rotate.yml, which has replaced the certificate just before.
+- name: Find the IDs of the containers' accounts
+  ansible.builtin.include_tasks: ids.yml
+  when: observability_ids is not defined
+
+- name: Create Prometheus's copy of the Incus metrics certificate
+  ansible.builtin.file:
+    path: "{{ observability_secrets_dir }}/prometheus-incus"
+    state: directory
+    owner: "{{ observability_ids.prometheus.uid or omit }}"
+    group: root
+    mode: "0500"
+
+- name: Copy the Incus metrics certificate for Prometheus
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    remote_src: true
+    dest: "{{ observability_secrets_dir }}/prometheus-incus/{{ item.dest }}"
+    owner: "{{ observability_ids.prometheus.uid or omit }}"
+    group: root
+    mode: "0400"
+  loop:
+    - {src: "{{ observability_incus_cert_dir }}/client.crt", dest: client.crt}
+    - {src: "{{ observability_incus_cert_dir }}/client.key", dest: client.key}
+    - {src: "{{ observability_incus_server_cert }}", dest: server.crt}
+  loop_control:
+    label: "{{ item.dest }}"
+  when: not ansible_check_mode

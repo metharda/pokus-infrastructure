@@ -254,7 +254,13 @@ usable; they should not stay on this host.
 3. On an SSD or a copy-on-write file system (btrfs), `shred` cannot reach
    every old copy of a file. There, also change the repository's password
    from the copy (`restic key passwd`) and replace the SFTP key on the backup
-   server.
+   server. If the copy also holds `password.new`, a change of the password
+   stopped, and the repository takes `password`, `password.new` or both: try
+   each. If only one opens the repository, change that one. If both do, find
+   the key of `password`: run `restic key list` with it, and the line with
+   `*` is its key. Remove that key with `restic key remove`, run with
+   `password.new`, and then change `password.new`. Leave every other key
+   alone: it can belong to another machine.
 
 ## Also delete the lab's data
 

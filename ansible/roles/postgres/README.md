@@ -54,6 +54,9 @@ in the `core` Compose project with `postgres_exporter`:
   the superuser's and the exporter's are generated on the host once and
   mounted into the containers from `/etc/pinka/secrets/containers/`
   (directory 0700 root, files 0400 owned by the container's UID);
+  `rotate.yml` changes those two (`tasks_from: rotate`), with the superuser's
+  new one staged in `postgres-superuser.new`, and completes a rotation that
+  stopped;
 - asserts `fsync`, `synchronous_commit`, `full_page_writes` and
   `data_checksums` are on.
 

@@ -1,0 +1,61 @@
+# Managed by pinka (ansible/roles/platform/tasks/publish_signing_key.yml). Local changes will be overwritten.
+#
+# Publish the public key in active_platform.signing.pub (or the file
+# platform_signing_publish names), unless it is published already, as
+# <pinka_root>/shared/signing-keys/<platform>-<machine>-<YYYYMMDD>.pub.
+# Published keys are kept forever; a second key of the same day gets -2 after
+# the date, and so on.
+
+- name: Create the directory of published signing keys
+  ansible.builtin.file:
+    path: "{{ active_platform.signing.published_dir }}"
+    state: directory
+    owner: root
+    group: pinka
+    mode: "0755"
+
+- name: Read the public key
+  ansible.builtin.stat:
+    path: "{{ platform_signing_publish | default(active_platform.signing.pub) }}"
+    checksum_algorithm: sha256
+  register: platform_signing_pub_stat
+
+- name: Find the published keys of this platform on this machine
+  ansible.builtin.find:
+    paths: "{{ active_platform.signing.published_dir }}"
+    patterns: ["{{ active_platform.signing.published_prefix }}*.pub"]
+    file_type: any  # a name that something else has is taken too
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: platform_signing_published_keys
+
+# What a power loss can leave of a copy; no key is in it.
+- name: Remove an empty published key
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ platform_signing_published_keys.files | selectattr('isreg') | selectattr('size', 'equalto', 0) | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Publish the public key (kept forever)
+  ansible.builtin.copy:
+    src: "{{ platform_signing_publish | default(active_platform.signing.pub) }}"
+    dest: "{{ active_platform.signing.published_dir }}/{{ platform_signing_free_names | first }}"
+    remote_src: true
+    force: false
+    owner: root
+    group: root
+    mode: "0644"
+  vars:
+    platform_signing_day: "{{ active_platform.signing.published_prefix }}{{ now(utc=true).strftime('%Y%m%d') }}"
+    # A published key is never overwritten: the first name no key has.
+    platform_signing_free_names: >-
+      {{ ([''] + range(2, 1000) | map('regex_replace', '^', '-') | list)
+         | map('regex_replace', '^', platform_signing_day) | map('regex_replace', '$', '.pub')
+         | reject('in', platform_signing_published_keys.files | map(attribute='path') | map('basename') | list)
+         | list }}
+  when:
+    - not ansible_check_mode
+    - platform_signing_pub_stat.stat.checksum | default('') not in
+      (platform_signing_published_keys.files | selectattr('isreg') | map(attribute='checksum') | list)

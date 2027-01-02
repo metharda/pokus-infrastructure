@@ -218,10 +218,11 @@ of tasks, until the task has succeeded. The same holds for the package index aft
 repository, the SELinux labels of the research space and the request to restart
 WSL after a change of `wsl.conf`. The next run names them in its first lines.
 
-The rotation of secrets (`ansible/rotate.yml`) is not covered. Running one that
-stopped halfway again does not repair every case: an old Incus client
-certificate, for example, can stay trusted. Check by hand that the old secret
-is no longer accepted, and that the services use the new one.
+The rotation of secrets (`ansible/rotate.yml`) keeps no such file. Each part
+looks at what is there instead: which password the database and the backup
+repository take, which certificates Incus trusts, whether the signing key in
+use is published. So running one that stopped halfway again completes it
+([How to rotate secrets and certificates](../how-to/rotate-secrets.md)).
 
 ## Errors inside bootstrap
 

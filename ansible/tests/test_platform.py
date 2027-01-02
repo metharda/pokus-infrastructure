@@ -381,6 +381,7 @@ def test_signing_key_follows_the_rendering() -> None:
     text = (ROLE / "tasks" / "signing.yml").read_text(encoding="utf-8")
     assert "active_platform.signing.owner" in text
     assert 'mode: "0400"' in text
+    text = (ROLE / "tasks" / "publish_signing_key.yml").read_text(encoding="utf-8")
     assert "published_prefix" in text
 
 

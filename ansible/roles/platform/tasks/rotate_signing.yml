@@ -2,8 +2,10 @@
 #
 # rotate.yml --tags signing: replace the active platform's signing key.
 # Manifests signed with the old key stay verifiable through its published
-# public key, which is kept. The controller reads the key when it starts, so
-# its service is restarted if it runs.
+# public key, which is kept. It is published before the key goes, should it not
+# be yet, and the new one before the new key comes into use (signing.yml).
+# The controller reads the key when it starts, so its service is restarted if
+# it runs.
 
 - name: Read the active platform
   ansible.builtin.include_role:
@@ -12,19 +14,56 @@
 - name: Rotate the signing key of the active platform
   when: active_platform.signing is defined
   block:
-    - name: Remove the current signing key
-      ansible.builtin.file:
+    - name: Look for the current signing key and its public key
+      ansible.builtin.stat:
         path: "{{ item }}"
-        state: absent
       loop:
         - "{{ active_platform.signing.key }}"
         - "{{ active_platform.signing.pub }}"
+      register: platform_signing_files
 
-    - name: Generate and publish the new signing key
+    # A missing or a damaged file is replaced; the run stops at one that is
+    # there and cannot be read.
+    - name: Read the current public key
+      ansible.builtin.slurp:
+        src: "{{ active_platform.signing.pub }}"
+      register: platform_signing_pub_file
+      when: platform_signing_files.results[1].stat.exists
+
+    - name: Look whether the current public key is one
+      community.crypto.openssl_publickey_info:
+        content: "{{ platform_signing_pub_file.content | default('') | b64decode }}"
+      register: platform_signing_current_pub
+      failed_when: platform_signing_current_pub.can_load_key is not defined
+
+    - name: Look whether the current signing key is one
+      community.crypto.openssl_privatekey_info:
+        path: "{{ active_platform.signing.key }}"
+      register: platform_signing_current
+      failed_when: >-
+        platform_signing_current.can_load_key is not defined
+        or (platform_signing_files.results[0].stat.exists and not platform_signing_current.can_load_key)
+
+    # Also without its private key, or with a damaged one: it may have signed.
+    - name: Publish the public key at hand
+      ansible.builtin.include_tasks: publish_signing_key.yml
+      when: platform_signing_current_pub.type is defined  # the module's can_parse_key is never true
+
+    - name: Publish the public key of the current signing key
       ansible.builtin.include_tasks: signing.yml
+      when: platform_signing_current.can_parse_key | bool
+
+    - name: Generate and publish the new signing key and put it into use
+      ansible.builtin.include_tasks: signing.yml
+      vars:
+        platform_signing_renew: true
+
+    - name: Have the new signing key on disk before the rotation is over
+      ansible.builtin.command:
+        argv: [sync, --file-system, "{{ active_platform.signing.dir }}"]
+      changed_when: false
 
     - name: Restart the controller with the new key if it runs
       ansible.builtin.command:
         argv: [systemctl, try-restart, "{{ active_platform.controller }}.service"]
       changed_when: true
-      when: not ansible_check_mode

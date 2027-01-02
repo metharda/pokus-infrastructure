@@ -71,7 +71,9 @@ Incus for benchmark targets and personal sandboxes:
   `main`), in `/etc/pinka/incus/<platform>-<service>/` (0600, owned by the
   service's account, with the server certificate); a metrics-only
   certificate in `/etc/pinka/incus/metrics/`. The platform role issues the
-  certificates (`tasks_from: certificates`) once the accounts exist.
+  certificates (`tasks_from: certificates`) once the accounts exist;
+  `rotate.yml` replaces them (`tasks_from: rotate_certificates`) and removes
+  every other trust entry under their names.
 - **Run-network helper:** `pinka-run-network.socket`
   (`/run/pinka/run-network.sock`, 0600, owned by the active platform's
   controller account, root without a platform) starts one root helper per

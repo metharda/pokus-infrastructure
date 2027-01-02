@@ -191,9 +191,7 @@ def test_prune_keeps_this_hosts_snapshots_by_policy(config: dict[str, Any]) -> N
     assert argv[-1] == "--prune"
 
 
-def test_snapshots_restore_and_passwd(
-    config: dict[str, Any], capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_snapshots_and_restore(config: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
     runner = FakeRunner({"snapshots": (0, '[{"id": "abc"}]')})
     assert backup.cmd_snapshots(config, runner) == 0
     assert json.loads(capsys.readouterr().out) == [{"id": "abc"}]
@@ -205,8 +203,106 @@ def test_snapshots_restore_and_passwd(
     assert argv[3:7] == ["restore", "latest", "--target", "/"]
     assert argv.count("--include") == 2
     assert argv[argv.index("--host") + 1] == "pinka-lab"  # "latest" of this host only
-    assert backup.cmd_passwd(config, Path("/tmp/new"), runner) == 0  # noqa: S108 - a path argument only
-    assert runner.calls[1]["argv"][3:] == ["key", "passwd", "--new-password-file", "/tmp/new"]  # noqa: S108
+
+
+class Repository:
+    """The keys of a repository (ID to password), with restic's answers about them."""
+
+    def __init__(self, keys: dict[str, str], fail: str = "", code: int = 1) -> None:
+        self.keys = dict(keys)
+        self.fail = fail  # the command that fails
+        self.code = code
+        self.calls: list[str] = []
+
+    def __call__(
+        self, argv: Sequence[str], *, env: Mapping[str, str], **_: Any
+    ) -> subprocess.CompletedProcess[str]:
+        command = [a for a in argv[3:] if a != "--no-lock"]  # after restic -o sftp.args=...
+        self.calls.append(" ".join(command[:2]))
+        password = Path(env["RESTIC_PASSWORD_FILE"]).read_text().strip()
+        mine = [k for k, p in self.keys.items() if p == password]
+        code, out = (0, "") if mine else (12, "")
+        if self.fail and " ".join(command).startswith(self.fail):
+            code = self.code
+        elif command[:2] == ["key", "list"]:
+            out = json.dumps([{"id": k, "current": k == mine[0]} for k in self.keys])
+        elif command[:2] == ["key", "add"]:
+            self.keys[f"new{len(self.keys)}"] = Path(command[3]).read_text().strip()
+        elif command[:2] == ["key", "remove"]:
+            del self.keys[command[2]]
+        return subprocess.CompletedProcess(list(argv), code, out, "restic's words" if code else "")
+
+
+@pytest.mark.parametrize(
+    ("keys", "after"),
+    [
+        ({"a": PASSWORD}, ["new"]),
+        ({"a": PASSWORD, "b": "new"}, ["new"]),  # stopped before the old key went
+        ({"b": "new"}, ["new"]),  # stopped before the password file was replaced
+        ({"a": PASSWORD, "b": PASSWORD, "c": "other"}, ["new", "other"]),
+    ],
+)
+def test_passwd_leaves_only_keys_the_old_password_does_not_open(
+    config: dict[str, Any], tmp_path: Path, keys: dict[str, str], after: list[str]
+) -> None:
+    (tmp_path / "new").write_text("new\n")
+    repository = Repository(keys)
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 0
+    assert sorted(repository.keys.values()) == after
+    calls = list(repository.calls)
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 0
+    assert sorted(repository.keys.values()) == after
+    assert repository.calls[len(calls) :] == ["cat config", "cat config", "unlock"]
+
+
+def test_passwd_with_the_password_in_use_changes_nothing(
+    config: dict[str, Any], tmp_path: Path
+) -> None:
+    (tmp_path / "new").write_text(PASSWORD + "\n")  # restic ignores the end of the line
+    repository = Repository({"a": PASSWORD})
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 0
+    assert repository.keys == {"a": PASSWORD}
+    assert backup.cmd_passwd(config, tmp_path / "new", Repository({"a": "x"})) == 1
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ("cat config", 10, "restic --no-lock cat config: exit 10: restic's words"),
+        ("unlock", 1, "restic unlock: exit 1"),
+        ("key add", 1, "restic key add --new-password-file: exit 1"),
+        ("key list", 1, "restic --no-lock key list --json: exit 1"),
+        ("key remove", 11, "restic key remove a: exit 11"),
+    ],
+)
+def test_passwd_stops_at_a_failure_and_says_what_failed(
+    config: dict[str, Any],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    failure: tuple[str, int, str],
+) -> None:
+    fail, code, said = failure
+    (tmp_path / "new").write_text("new")
+    repository = Repository({"a": PASSWORD}, fail=fail, code=code)
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 1
+    assert said in capsys.readouterr().err
+    assert repository.keys["a"] == PASSWORD  # the old key goes last
+    repository.fail = ""
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 0
+    assert list(repository.keys.values()) == ["new"]
+
+
+def test_passwd_refuses_what_it_cannot_change(
+    config: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "new").write_text("new")
+    repository = Repository({"c": "other"})
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 1
+    assert "neither the password in use nor the new one" in capsys.readouterr().err
+    assert repository.keys == {"c": "other"}
+    assert backup.cmd_passwd(config, tmp_path / "missing", repository) == 1
+    (Path(config["secrets_dir"]) / "repository").unlink()
+    assert backup.cmd_passwd(config, tmp_path / "new", repository) == 2
 
 
 RECORD = {"name": "demo", "release": {"tag": "v1.2.0", "commit": "a" * 40}, "content": {}}
@@ -646,28 +742,15 @@ def test_restore_pins_the_recorded_content() -> None:
     assert content["extra"] == {"repo": "https://example.com/e.git", "ref": "v2"}  # not recorded
 
 
-def test_rotation_revokes_the_replaced_certificates() -> None:
-    tasks = load_yaml(ROLES / "incus" / "tasks" / "rotate_certificates.yml")
-    (revoke,) = [
-        t for t in tasks if t["name"] == "Remove the trust entries of the replaced certificates"
-    ]
-    item = {"fingerprints": {"sha256": "AB:CD:" + "EF:" * 29 + "01"}}
-    argv = [
-        evaluate(a.strip()[2:-2], {"item": item}) if "{{" in a else a
-        for a in revoke["ansible.builtin.command"]["argv"]
-    ]
-    assert argv[:4] == ["incus", "config", "trust", "remove"]
-    assert argv[4] == "abcd" + "ef" * 29 + "01"
-
-
 def test_superuser_password_is_staged_before_it_changes() -> None:
     tasks = load_yaml(ROLES / "postgres" / "tasks" / "rotate.yml")
     (change,) = [t for t in tasks if t["name"] == "Change the superuser password"]
     names = [t["name"] for t in change["block"]]
     assert names == [
         "Stage the new superuser password",
+        "Have the staged password on disk before it is set",
         "Set the new superuser password with the current one",
         "Replace the superuser password file",
     ]
-    assert all(t.get("no_log") for t in change["block"][:2])
+    assert all(t.get("no_log") for t in (change["block"][0], change["block"][2]))
     assert change["rescue"]

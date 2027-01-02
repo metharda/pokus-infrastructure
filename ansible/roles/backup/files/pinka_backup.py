@@ -15,7 +15,8 @@ Commands, all run as root by the backup role's units or by ``restore.yml``:
 - ``platform-record``: print the active platform's record (``active.json``)
   as the snapshot holds it, or ``null`` without one (``restic dump``).
 - ``pgrestore``: load a dump into the lab database (``pg_restore --clean``).
-- ``passwd``: change the repository password (``restic key passwd``).
+- ``passwd``: change the repository password (``restic key add`` and ``key
+  remove``); after a run that stopped, running it again completes the change.
 
 The repository location, its password and (for SFTP) the SSH key are files in
 the secrets directory and reach restic only through ``RESTIC_REPOSITORY_FILE``
@@ -34,15 +35,18 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
 REPO_MISSING = 10  # restic: repository does not exist (since 0.17.0)
+WRONG_PASSWORD = 12  # restic: no key of the repository opens with the password (since 0.17.1)
 INCOMPLETE = 3  # restic backup: some source data could not be read
 # The active platform's record, and restic dump's message for a path the
 # snapshot lacks (cmd/restic/cmd_dump.go of restic 0.19.1).
 PLATFORM_RECORD = "/etc/pinka/platform/active.json"
 DUMP_NOT_FOUND = "not found in snapshot"
+MAX_KEYS = 10  # keys of one old password passwd removes before it gives up
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
@@ -447,8 +451,117 @@ def cmd_platform_record(config: Mapping[str, Any], snapshot: str, runner: Runner
     return 0
 
 
+class PasswdError(Exception):
+    """The repository password could not be changed."""
+
+
+@dataclass(frozen=True)
+class RepositoryPassword:
+    """restic with one password file.
+
+    Attributes:
+        base: restic command prefix.
+        env: Its environment, with the password file.
+        runner: Command runner.
+    """
+
+    base: Sequence[str]
+    env: Mapping[str, str]
+    runner: Runner
+
+    def restic(self, *arguments: str) -> str:
+        """Run restic with this password.
+
+        Args:
+            arguments: Command and options.
+
+        Returns:
+            Its output.
+
+        Raises:
+            PasswdError: It failed.
+        """
+        done = self.runner([*self.base, *arguments], env=self.env)
+        if done.returncode != 0:
+            raise PasswdError(_restic_failure(arguments, done))
+        return done.stdout
+
+    def opens(self) -> bool:
+        """Whether a key of the repository opens with this password.
+
+        Without a lock: a run that was killed may have left one.
+
+        Returns:
+            True when it opens, False when restic says the password is wrong.
+
+        Raises:
+            PasswdError: restic could not tell (no repository, no connection).
+        """
+        arguments = ("--no-lock", "cat", "config")
+        done = self.runner([*self.base, *arguments], env=self.env)
+        if done.returncode not in (0, WRONG_PASSWORD):
+            raise PasswdError(_restic_failure(arguments, done))
+        return done.returncode == 0
+
+    def key(self) -> str:
+        """The ID of the key this password opens.
+
+        Returns:
+            The key's ID.
+
+        Raises:
+            PasswdError: restic did not name it.
+        """
+        listed = self.restic("--no-lock", "key", "list", "--json")
+        try:
+            (current,) = [str(k["id"]) for k in json.loads(listed) if k["current"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise PasswdError("restic key list: no current key in its answer") from exc
+        return current
+
+
+def _restic_failure(arguments: Sequence[str], done: subprocess.CompletedProcess[str]) -> str:
+    """What failed, for the operator."""
+    command = " ".join(a for a in arguments if not a.startswith("/"))
+    return f"restic {command}: exit {done.returncode}: {done.stderr.strip()}"
+
+
+def change_password(old: RepositoryPassword, new: RepositoryPassword, new_file: Path) -> None:
+    """Make the new password open the repository and the old one not.
+
+    Each step looks at the repository first, so the change can start again
+    after it stopped anywhere: with only the old key, with both, or with only
+    the new one. Keys that neither password opens stay.
+
+    Args:
+        old: The password in use.
+        new: The password to change to.
+        new_file: File with the new password.
+
+    Raises:
+        PasswdError: A step failed, or neither password opens the repository.
+    """
+    old_opens, new_opens = old.opens(), new.opens()
+    if not old_opens and not new_opens:
+        raise PasswdError("neither the password in use nor the new one opens the repository")
+    # A run that was killed left its lock, which would stop this one and every later backup.
+    # restic removes only stale locks: of a process that is gone, or 30 minutes old.
+    (new if new_opens else old).restic("unlock")
+    if not old_opens:
+        return
+    if not new_opens:
+        old.restic("key", "add", "--new-password-file", str(new_file))
+        if not new.opens():
+            raise PasswdError("the repository does not open with the new password after key add")
+    for _ in range(MAX_KEYS):  # one key normally; a repeated change can have added more
+        new.restic("key", "remove", old.key())
+        if not old.opens():
+            return
+    raise PasswdError(f"the old password still opens the repository after {MAX_KEYS} removals")
+
+
 def cmd_passwd(config: Mapping[str, Any], new_password_file: Path, runner: Runner) -> int:
-    """Replace the repository key of the current password with one of a new password.
+    """Replace every repository key of the password in use with one of a new password.
 
     Args:
         config: Helper configuration.
@@ -456,26 +569,30 @@ def cmd_passwd(config: Mapping[str, Any], new_password_file: Path, runner: Runne
         runner: Command runner.
 
     Returns:
-        restic's exit status (2 when not configured).
+        0 when only the new password opens the repository, 1 when the change
+        failed (running it again completes it), 2 when not configured.
     """
     location = repository(config)
     if not location:
         print("backup: no repository is configured", file=sys.stderr)
         return 2
-    argv = [
-        *restic_argv(config, location),
-        "key",
-        "passwd",
-        "--new-password-file",
-        str(new_password_file),
-    ]
-    done = runner(argv, env=restic_env(config))
-    if done.returncode != 0:
-        print(
-            f"backup: restic key passwd: exit {done.returncode}: {done.stderr.strip()}",
-            file=sys.stderr,
+    base, env = restic_argv(config, location), restic_env(config)
+    try:
+        # Without the white space around it, as restic reads a password file.
+        in_use = Path(env["RESTIC_PASSWORD_FILE"]).read_text(encoding="utf-8").strip()
+        same = new_password_file.read_text(encoding="utf-8").strip() == in_use
+        old = RepositoryPassword(base, env, runner)
+        new = RepositoryPassword(
+            base, {**env, "RESTIC_PASSWORD_FILE": str(new_password_file)}, runner
         )
-    return done.returncode
+        if not same:
+            change_password(old, new, new_password_file)
+        elif not old.opens():
+            raise PasswdError("the password in use does not open the repository")
+    except (OSError, UnicodeDecodeError, PasswdError) as exc:
+        print(f"backup: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 # --- PostgreSQL ----------------------------------------------------------------

@@ -13,6 +13,7 @@ lab pins, from PGDG next to the runner's own and requires it
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pwd
@@ -129,7 +130,20 @@ def postgres_vars(socket_dir: Path) -> dict[str, Any]:
 @pytest.fixture(scope="module", params=sorted(BINDIRS), ids=lambda major: f"pg{major}")
 def cluster(request: pytest.FixtureRequest) -> Iterator[Cluster]:
     """A throwaway cluster of each installed major (all of the SQL runs on each)."""
-    bindir = BINDIRS[request.param]
+    with throwaway_cluster(BINDIRS[request.param]) as running:
+        yield running
+
+
+@contextlib.contextmanager
+def throwaway_cluster(bindir: Path) -> Iterator[Cluster]:
+    """A cluster with the lab's configuration, in a temporary folder until the end of the block.
+
+    Args:
+        bindir: Folder of the server binaries.
+
+    Yields:
+        The running cluster.
+    """
     root = Path(tempfile.mkdtemp(prefix="pinka-pg-"))
     prefix: list[str] = []
     if os.geteuid() == 0:  # initdb refuses to run as root

@@ -9,6 +9,7 @@ provider) are skipped, not passed.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import ipaddress
 import json
 import posixpath
@@ -1856,10 +1857,12 @@ def check_incus_auto_update(ctx: Context) -> Outcome:
 
 
 def check_incus_certificates(ctx: Context) -> Outcome:
-    """Every service's client certificate exists, belongs to the service and is trusted."""
+    """Every service's client certificate exists, belongs to the service and is the trusted one."""
     if not ctx.config.runs_lab:
         return skipped("no Incus on this node")
-    trusted = {c.get("name") for c in _incus_query(ctx, "/1.0/certificates?recursion=1") or []}
+    trusted: dict[str, set[str]] = {}
+    for entry in _incus_query(ctx, "/1.0/certificates?recursion=1") or []:
+        trusted.setdefault(str(entry.get("name")), set()).add(str(entry.get("fingerprint")))
     base = str(ctx.config.get("incus", "cert_dir", default="/etc/pinka/incus"))
     problems = []
     for cert in ctx.config.get("incus", "certificates", default=[]):
@@ -1870,11 +1873,27 @@ def check_incus_certificates(ctx: Context) -> Outcome:
                 problems.append(f"{path} missing")
             elif info.owner != cert["account"] or info.mode != KEY_MODE:
                 problems.append(f"{path} is {info.owner} {info.mode:04o}")
-        if cert["name"] not in trusted:
+        current = _certificate_fingerprint(
+            ctx.system.read_text(f"{base}/{cert['short']}/client.crt")
+        )
+        fingerprints = trusted.get(cert["name"], set())
+        if current not in fingerprints:
             problems.append(f"{cert['name']} is not trusted")
+        # An old certificate under the same name: a rotation that stopped before its end.
+        others = sorted(f[:12] for f in fingerprints - {current})
+        if others:
+            problems.append(f"{cert['name']}: Incus also trusts {', '.join(others)}")
     if problems:
         return failed("; ".join(problems))
-    return passed("client certificates present, owned and trusted")
+    return passed("client certificates present, owned and trusted, no other under their names")
+
+
+def _certificate_fingerprint(pem: str | None) -> str | None:
+    """The fingerprint Incus gives a certificate (sha256 of its DER form), None without one."""
+    try:
+        return hashlib.sha256(ssl.PEM_cert_to_DER_cert((pem or "").strip())).hexdigest()
+    except ValueError:
+        return None
 
 
 def check_incus_metrics(ctx: Context) -> Outcome:
@@ -3852,9 +3871,11 @@ CHECKS: tuple[Check, ...] = (
     ),
     Check(
         "incus.certificates",
-        "Service client certificates exist, are owned by the service and trusted.",
+        "Service client certificates exist, are owned by the service, and are the only ones"
+        " trusted under their names.",
         "error",
-        "Run bootstrap with --tags incus, or rotate.yml --tags incus.",
+        "Run bootstrap with --tags incus; if Incus also trusts another certificate under a"
+        " service's name, run rotate.yml --tags incus, which removes it.",
         check_incus_certificates,
     ),
     Check(

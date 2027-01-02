@@ -12,7 +12,9 @@ Backups of the lab; tag `backup`.
   generated on the host (`ssh_key`; the role prints the public key to
   authorize) and the host keys of `backup_sftp_known_hosts`
   (`StrictHostKeyChecking=yes`). The password file is written once; a
-  different vault value is reported and applied by `rotate.yml`.
+  different vault value is reported and applied by `rotate.yml`
+  (`tasks_from: rotate`), which stages it in `password.new` and completes a
+  change that stopped.
 - No repository means "configure later": the backup and prune timers stay
   disabled and `pinka_backup_configured` is 0.
 - `/usr/local/libexec/pinka/backup` (configuration
@@ -27,7 +29,10 @@ Backups of the lab; tag `backup`.
     repository is initialized on first use;
   - `prune` (`pinka-backup-prune.timer`): `restic forget --prune` with
     `backup_retention`, for this host's snapshots;
-  - `snapshots` and `restore`, used by `restore.yml`.
+  - `snapshots` and `restore`, used by `restore.yml`;
+  - `passwd`, used by `rotate.yml`: adds a key for the new password, then
+    removes every key the old one opens; it can run again after it stopped
+    anywhere.
 - The timers are `Persistent=true`, so a job missed while the host was off
   runs after boot. Every job writes
   `/var/lib/pinka/node-exporter/pinka_backup_<job>.prom`

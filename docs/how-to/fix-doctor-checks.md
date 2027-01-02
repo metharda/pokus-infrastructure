@@ -969,11 +969,16 @@ interval to 0:
 sudo incus project set default images.auto_update_interval 0
 ```
 
-## `incus.certificates`: a client certificate is missing or untrusted {#check-incus-certificates}
+## `incus.certificates`: a client certificate is missing or untrusted, or an old one is trusted {#check-incus-certificates}
 
 A service's client certificate or key under `/etc/pinka/incus/` is missing,
-has the wrong owner or mode, or Incus does not trust it. Run bootstrap with
-`--tags incus`; to replace the certificates, see
+has the wrong owner or mode, or Incus does not trust the certificate in that
+file. Run bootstrap with `--tags incus`.
+
+`Incus also trusts` names the start of the fingerprint of another certificate
+with the service's name: whoever holds its key still has the service's access
+to Incus. A rotation that stopped before its end leaves one. Rotate the
+certificates (again), which removes every other certificate with these names:
 [How to rotate secrets and certificates](rotate-secrets.md).
 
 ## `incus.metrics`: Prometheus does not scrape Incus {#check-incus-metrics}

@@ -970,7 +970,8 @@ def test_every_docker_exec_into_postgres_runs_as_the_servers_ids() -> None:
     numeric = "{{ postgres_ids.server.uid }}:{{ postgres_ids.server.gid }}"
     assert users == {
         "ansible/roles/platform/vars/main.yml": [numeric],
-        "ansible/roles/postgres/vars/main.yml": [numeric],
+        # psql with the mounted password, psql with one from stdin, and pg_isready.
+        "ansible/roles/postgres/vars/main.yml": [numeric] * 3,
     }
     # And as rendered.
     ids = {"postgres_ids": {"server": {"uid": "981", "gid": "975"}}}
@@ -988,6 +989,13 @@ def test_psql_never_puts_the_password_on_a_command_line() -> None:
     assert argv[:6] == ["docker", "exec", "--interactive", "--user", ids, "pinka-postgres"]
     assert "$(cat /run/secrets/postgres-superuser)" in argv[8]
     assert not any("PGPASSWORD=" in a for a in argv[:8])
+    # The same with the password from standard input (rotate.yml).
+    other = evaluate("postgres_psql_password_from_stdin", postgres_vars())
+    assert other == [
+        *argv[:8],
+        argv[8].replace("$(cat /run/secrets/postgres-superuser)", "$(cat)"),
+        argv[9],
+    ]
 
 
 def test_opa_files_and_link() -> None:
