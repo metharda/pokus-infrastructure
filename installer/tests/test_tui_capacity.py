@@ -11,6 +11,7 @@ import asyncio
 import copy
 import json
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
@@ -73,9 +74,16 @@ async def settle(pilot: Pilot[Any]) -> None:
         await pilot.pause()
 
 
-def capacity_debounce() -> float:
-    """Long enough for the pause after a change to end and its run to start."""
-    return DEBOUNCE + 0.2
+async def debounced(pilot: Pilot[Any]) -> None:
+    """Wait until the pause after a change has ended and its run has started.
+
+    On a busy machine the timer ends late, so this waits for the run, not for a time.
+    """
+    await pilot.pause(DEBOUNCE)
+    deadline = time.monotonic() + 60
+    while screen_of(pilot).pending is not None:
+        assert time.monotonic() < deadline, "the run after a change did not start within 60 s"
+        await pilot.pause(0.02)
 
 
 def screen_of(pilot: Pilot[Any]) -> CapacityScreen:
@@ -844,7 +852,7 @@ def test_a_consent_without_its_lines_does_not_tick_the_box(repo: Paths) -> None:
         seen["accepted after untick"] = set(wizard.degraded_accepted)
         consent.value = True
         screen.query_one("#targets").value = "1"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)  # the later answer fits
         seen["shown when fitting"] = consent.display
         seen["after fitting"] = "accept_degraded" in wizard.consents
@@ -921,7 +929,7 @@ def test_a_next_pressed_before_a_change_waits_for_a_new_press(repo: Paths) -> No
         screen = screen_of(pilot)
         seen["wanted"] = screen.next_wanted
         screen.query_one("#targets").value = "3"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         host.release_first.set()
         await settle(pilot)
         seen["at"] = installer.current
@@ -1000,7 +1008,7 @@ def test_wsl_installs_no_driver_and_invalid_fields_are_not_counted(repo: Paths) 
     async def flow(pilot: Pilot[int]) -> None:
         await settle(pilot)
         screen_of(pilot).query_one("#targets").value = "many"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         seen["status"] = status(pilot)
 
@@ -1075,7 +1083,7 @@ def test_a_pasted_superscript_digit_is_no_number(repo: Paths) -> None:
         screen = screen_of(pilot)
         for field_id in ("targets", "loop_size", "memory", "threads"):
             screen.query_one(f"#{field_id}").value = "²"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         await pilot.press("ctrl+n")
         await settle(pilot)
@@ -1129,7 +1137,7 @@ def test_a_value_too_large_to_plan_with_is_refused_not_a_crash(repo: Paths) -> N
     async def flow(pilot: Pilot[int]) -> None:
         await settle(pilot)
         screen_of(pilot).query_one("#ret-tempo").value = "9" * 400 + "h"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         seen["status"] = status(pilot)
 
@@ -1179,7 +1187,7 @@ def test_new_degraded_lines_untick_the_box_and_keep_the_accepted_ones(repo: Path
         consent.value = True
         await pilot.pause()
         screen.query_one("#targets").value = "1"  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         seen["ticked"] = consent.value
         seen["accepted"] = set(wizard.degraded_accepted)
@@ -1208,7 +1216,7 @@ def test_the_driver_is_chosen_on_the_main_page_and_preflight_judges_with_it(
         seen["field"] = screen.query_one("#install_driver", Select).value
         seen["skip"] = status(pilot)
         screen.query_one("#install_driver", Select).value = "auto"
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         seen["auto args"] = host.preflight_args[-1][3:]
         seen["auto"] = status(pilot)
@@ -1291,7 +1299,7 @@ def test_a_retention_too_long_to_write_is_refused_not_a_crash(repo: Paths, field
     async def flow(pilot: Pilot[int]) -> None:
         await settle(pilot)
         screen_of(pilot).query_one(f"#{field_id}").value = "9" * 4300 + unit  # type: ignore[attr-defined]
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
         seen["status"] = status(pilot)
 
@@ -1350,7 +1358,7 @@ def test_a_driver_mode_no_field_offers_never_reaches_preflight(repo: Paths) -> N
 
     async def flow(pilot: Pilot[int]) -> None:
         await settle(pilot)
-        await pilot.pause(capacity_debounce())
+        await debounced(pilot)
         await settle(pilot)
 
     run(installer, flow)
