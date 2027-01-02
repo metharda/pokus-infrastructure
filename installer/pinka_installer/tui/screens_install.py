@@ -28,7 +28,7 @@ from textual.widgets import (
 )
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import apply, state, vault
+from pinka_installer import apply, people, state, vault
 from pinka_installer.answers import GENERATE, PROVIDED, Context
 from pinka_installer.apply import Change, Plan
 from pinka_installer.paths import write_file
@@ -538,7 +538,7 @@ class ReviewScreen(StepScreen):
                 smt_cores=self.ctx.host.smt_cores(),
                 needs=self.wizard.platform_needs,
             )
-        except (OSError, vault.VaultError) as exc:
+        except (OSError, vault.VaultError, people.PeopleError) as exc:
             return [str(exc)], None
         if extra_lock:
             lock = self.ctx.paths.models_lock
@@ -1015,7 +1015,6 @@ class FinishScreen(StepScreen):
         paths, machine = self.ctx.paths, self.answers.machine.name
         candidates = [
             paths.host_vars(machine),
-            paths.group_vars_main,
             paths.vault,
             paths.answers(machine),
             paths.models_lock,

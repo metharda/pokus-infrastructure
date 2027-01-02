@@ -16,7 +16,7 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from pinka_installer import yamlio
+from pinka_installer import people, yamlio
 from pinka_installer.answers import (
     Answers,
     Features,
@@ -302,13 +302,16 @@ def _set(doc: CommentedMap, key: str, value: object) -> None:
     doc[key] = _node(value)
 
 
-def render(answers: Answers, existing: str | None, example: str) -> str:
+def render(
+    answers: Answers, existing: str | None, example: str, now: people.People | None = None
+) -> str:
     """The host_vars file for the answers.
 
     Args:
         answers: The answers.
         existing: The current file (modify mode), or None for a new machine.
         example: ``example-machine.yml``.
+        now: The machine's researchers, for the fields the answers do not have.
 
     Returns:
         YAML text.
@@ -333,6 +336,7 @@ def render(answers: Answers, existing: str | None, example: str) -> str:
         comment = COMMENTS.get(key)
         if comment:
             doc.yaml_set_comment_before_after_key(key, before="\n" + comment)
+    people.put(doc, answers, now)
     stream = io.StringIO()
     yaml.dump(doc, stream)
     return header + stream.getvalue()
@@ -356,7 +360,8 @@ def to_answers(values: Mapping[str, Any], base: Answers) -> Answers:
 
     Args:
         values: The loaded host_vars.
-        base: Answers to start from (researchers, secrets and the rest stay).
+        base: Answers to start from (secrets and the rest stay; for the
+            researchers see ``people.on_host``).
 
     Returns:
         New answers with every setting host_vars carries.

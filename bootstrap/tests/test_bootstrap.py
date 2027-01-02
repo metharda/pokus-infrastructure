@@ -1608,6 +1608,19 @@ def stage_git_in(root: Path, options: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_a_changed_checkout_is_refused_by_name(repo: Path) -> None:
+    (repo / "docs" / "y.txt").write_text("changed\n")
+    (repo / "new\x1b[31m").write_text("")
+    res = stage_git_in(repo, "")
+    assert res.returncode == 77  # EXIT_OPERATOR
+    assert r'uncommitted changes (docs/y.txt, "new\033[31m"); commit them' in res.stderr
+    for number in range(6):
+        (repo / f"z{number}").write_text("")
+    res = stage_git_in(repo, "OPT_ALLOW_DIRTY=true")
+    assert res.returncode == 0, res.stderr
+    assert "z0, z1, z2 and 3 more; --allow-dirty); this is recorded" in res.stdout + res.stderr
+
+
 def test_bootstrap_runs_from_an_unpacked_package(tmp_path: Path, repo: Path) -> None:
     root = release_package(tmp_path, repo)
     res = stage_git_in(root, "")

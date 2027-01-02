@@ -7,6 +7,7 @@ directory.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,12 +24,22 @@ class Paths:
         state_file: Resume state (0600 root, not in git).
         run_dir: Run-time directory (events, vault password handover).
         stored_vault_pass: Optional root-only copy of the vault password.
+        bootstrap_state: What bootstrap keeps about the lab installed here.
     """
 
     infra: Path = INFRA
     state_file: Path = Path("/var/lib/pinka/installer/state.json")
     run_dir: Path = Path("/run/pinka/installer")
     stored_vault_pass: Path = Path("/etc/pinka/secrets/vault-pass")
+    bootstrap_state: Path = Path("/etc/pinka/bootstrap-state.json")
+
+    def installed_machine(self) -> str:
+        """The machine name of the lab installed here, or empty."""
+        try:
+            data = json.loads(self.bootstrap_state.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return ""
+        return str(data.get("machine", "")) if isinstance(data, dict) else ""
 
     @property
     def host_vars_dir(self) -> Path:
@@ -53,7 +64,7 @@ class Paths:
 
     @property
     def group_vars_main(self) -> Path:
-        """``ansible/group_vars/all/main.yml`` (researchers section)."""
+        """``ansible/group_vars/all/main.yml``, which the installer only reads."""
         return self.infra / "ansible" / "group_vars" / "all" / "main.yml"
 
     @property

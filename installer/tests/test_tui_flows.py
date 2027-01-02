@@ -48,7 +48,8 @@ from tui_fakes import (
 )
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import apply, cli, hostvars, state, vault
+from pinka_installer import apply, cli, hostvars, people, state, vault
+from pinka_installer.answers import Researcher
 from pinka_installer.paths import Paths
 from pinka_installer.tui import capacity, screens_start
 from pinka_installer.tui.app import InstallerApp
@@ -311,7 +312,7 @@ def test_fresh_wsl2_with_gpu(repo: Paths, tmp_path: Path) -> None:
         check=False,
     )
     assert done.returncode == 0, done.stderr
-    for name in ("host_vars", "group_vars_main", "answers", "models_lock"):
+    for name in ("host_vars", "answers", "models_lock"):
         mine, theirs = getattr(repo, name), getattr(replay, name)
         if callable(mine):
             mine, theirs = mine("pinka-lab"), theirs("pinka-lab")
@@ -1095,6 +1096,129 @@ def installed(repo: Paths) -> None:
     plan.write()
 
 
+def test_modify_mode_locks_who_is_removed_also_under_another_machine_name(repo: Paths) -> None:
+    installed(repo)
+    old = repo.host_vars("pinka-old")  # a name the machine had once, with its file
+    old.write_text("researchers:\n  - {name: former1}\nresearchers_removed: []\n", encoding="utf-8")
+    for machine in ("pinka-lab", "pinka-new", "pinka-old"):
+        host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
+        ctx = context(repo, host, FakeRunner([]))
+        ctx.wizard.answers.machine.name = machine
+        installer = app(ctx, first="researchers")
+
+        async def flow(pilot: Pilot[int]) -> None:
+            await click(pilot, "#remove")
+            await pilot.pause()
+            await add_researcher(pilot, "researcher2", public_key(), admin=True)
+            await forward(pilot, "remote")
+
+        drive(installer, flow)
+        answers = ctx.wizard.answers
+        # former1 has no account in the lab installed here, and gets none unseen.
+        assert [r.name for r in answers.researchers] == ["researcher2"], machine
+        assert answers.researchers_removed == ["researcher1"], machine
+
+
+@pytest.mark.parametrize("mode", ["fresh", "restore", "modify"])
+def test_another_machine_name_shows_the_installed_labs_researchers(repo: Paths, mode: str) -> None:
+    installed(repo)
+    path = repo.host_vars("pinka-lab")
+    text = path.read_text(encoding="utf-8")
+    start = text.index("\nresearchers:\n")
+    path.write_text(
+        f"{text[:start]}\nresearchers:\n  - {{name: researcher1, admin: true}}\n"
+        "  - {name: alice2, grafana: no}\nresearchers_removed: [former1, former2]\n",
+        encoding="utf-8",
+    )
+    host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
+    ctx = context(repo, host, FakeRunner([]), machine="pinka-new")
+    ctx.wizard.answers.mode = mode
+    ctx.wizard.answers.researchers = [Researcher("former1")]  # a session from before the lock
+    installer = app(ctx, first="researchers")
+
+    async def flow(pilot: Pilot[int]) -> None:
+        note = str(pilot.app.screen.query_one("#people-note", Static).content)
+        assert "Locked on this host; this list lets them back in: former1." in note
+        await forward(pilot, "remote")
+
+    drive(installer, flow)
+    found = ctx.wizard.answers.researchers
+    assert [(r.name, r.grafana) for r in found] == [
+        ("former1", True),
+        ("researcher1", True),
+        ("alice2", False),
+    ]
+
+
+def test_who_is_removed_is_locked_also_without_a_list_in_the_files(repo: Paths) -> None:
+    installed(repo)
+    path = repo.host_vars("pinka-lab")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: text.index("\n# The lab's researchers")] + "\n", encoding="utf-8")
+    host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
+    ctx = context(repo, host, FakeRunner([]))
+    installer = app(ctx, first="researchers")
+
+    async def flow(pilot: Pilot[int]) -> None:
+        await click(pilot, "#remove")
+        await pilot.pause()
+        await add_researcher(pilot, "researcher2", public_key(), admin=True)
+        await forward(pilot, "remote")
+
+    drive(installer, flow)
+    assert ctx.wizard.answers.researchers_removed == ["researcher1"]
+
+
+def test_a_list_that_cannot_be_read_is_a_message(repo: Paths) -> None:
+    installed(repo)
+    bad = repo.host_vars("pinka-old")
+    bad.write_text("researchers: [alice2]\n", encoding="utf-8")
+    host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
+    with pytest.raises(people.PeopleError, match=r"pinka-old\.yml must be a list of"):
+        context(repo, host, FakeRunner([]), machine="pinka-old")
+    ctx = context(repo, host, FakeRunner([]))
+    installer = app(ctx, first="machine")
+
+    async def flow(pilot: Pilot[int]) -> None:
+        fill(pilot, name="pinka-old")
+        await forward(pilot, "machine")  # it stays, with the reason
+        fill(pilot, name="pinka-lab")
+        await forward(pilot, STEP5[0])
+
+    drive(installer, flow)
+    # A session saved with that name does not go on to the page that reads the list.
+    saved = state.State(screen="researchers", answers=ctx.wizard.resume_data())
+    saved.answers["answers"]["machine"]["name"] = "pinka-old"
+    state.save(saved, repo.state_file)
+    resumed = app(context(repo, host, FakeRunner([])))
+    found = notes(resumed)
+
+    async def resume(pilot: Pilot[int]) -> None:
+        await forward(pilot, "welcome")
+        assert "pinka-old.yml must be a list of" in found[-1]
+
+    drive(resumed, resume)
+
+
+def test_older_answers_lock_nobody_who_was_added_since(repo: Paths) -> None:
+    installed(repo)
+    host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
+    ctx = context(repo, host, FakeRunner([]))
+    path = repo.host_vars("pinka-lab")
+    text = path.read_text(encoding="utf-8")
+    path.write_text(
+        text.replace("\nresearchers:\n", "\nresearchers:\n  - {name: alice2}\n"), encoding="utf-8"
+    )
+    installer = app(ctx, first="researchers")
+
+    async def flow(pilot: Pilot[int]) -> None:
+        await forward(pilot, "remote")
+
+    drive(installer, flow)
+    assert [r.name for r in ctx.wizard.answers.researchers] == ["researcher1", "alice2"]
+    assert ctx.wizard.answers.researchers_removed == []
+
+
 def test_modify_mode(repo: Paths) -> None:
     installed(repo)
     host = FakeHost(preflight("ubuntu2404-baremetal-no-gpu"), installed="pinka-lab")
@@ -1119,7 +1243,7 @@ def test_modify_mode(repo: Paths) -> None:
         await forward(pilot, "review")
         titles = [c.title for c in pilot.app.screen.query(Collapsible)]
         assert "ansible/inventory/host_vars/pinka-lab.yml (changed)" in titles
-        assert "ansible/group_vars/all/main.yml (unchanged)" in titles
+        assert not [t for t in titles if "group_vars/all/main.yml" in t]  # git tracks it
         assert repo.host_vars("pinka-lab").read_text(encoding="utf-8") == before  # not yet
         assert not pilot.app.screen.query_one("#profile-changes", Static).display
         await forward(pilot, "progress")

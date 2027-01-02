@@ -155,7 +155,12 @@ def fake_checkout(tmp_path: Path) -> Paths:
     script.parent.mkdir(parents=True)
     script.write_text(FAKE_BOOTSTRAP, encoding="utf-8")
     script.chmod(0o755)
-    return Paths(infra=infra, run_dir=tmp_path / "run", state_file=tmp_path / "state.json")
+    return Paths(
+        infra=infra,
+        run_dir=tmp_path / "run",
+        state_file=tmp_path / "state.json",
+        bootstrap_state=tmp_path / "bootstrap-state.json",
+    )
 
 
 def test_runner_hands_over_the_password_and_replays_events(

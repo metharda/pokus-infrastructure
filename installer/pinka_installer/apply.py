@@ -17,7 +17,7 @@ from pathlib import Path
 from ruamel.yaml import YAML
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import groupvars, hostvars, keys, release, validators, vault
+from pinka_installer import hostvars, keys, people, release, validators, vault
 from pinka_installer.answers import Answers, Context
 from pinka_installer.paths import Paths, write_file
 
@@ -202,15 +202,16 @@ def plan(
     host_vars_path = paths.host_vars(machine)
     current = _read(host_vars_path)
     example = paths.example_host_vars.read_text(encoding="utf-8")
-    changes.append(Change(host_vars_path, current, hostvars.render(answers, current, example)))
-    group_text = paths.group_vars_main.read_text(encoding="utf-8")
-    changes.append(
-        Change(
-            paths.group_vars_main,
-            group_text,
-            groupvars.render(group_text, answers.researchers, answers.researchers_removed),
+    now = people.on_host(paths, machine)
+    changes.append(Change(host_vars_path, current, hostvars.render(answers, current, example, now)))
+    warnings += [*people.conflicts(answers, now), *people.locks(answers, now)]
+    if now.inherited:
+        warnings.append(
+            f"the researchers are now in {host_vars_path.relative_to(paths.infra)}; the list in "
+            f"{paths.group_vars_main.relative_to(paths.infra)}, where an earlier version wrote it, "
+            "no longer counts for this machine; docs/how-to/manage-researchers.md says how to "
+            "restore that file"
         )
-    )
     for researcher in answers.researchers:
         check = (public_keys or {}).get(researcher.name)
         key_path = paths.public_keys(researcher.name)

@@ -26,7 +26,6 @@ from pinka_installer.paths import Paths
 
 COMMAND_TIMEOUT = 60
 BY_ID = Path("/dev/disk/by-id")
-STATE_FILE = Path("/etc/pinka/bootstrap-state.json")
 PROFILE_FILE = Path("/etc/pinka/host-profile.json")  # bootstrap/lib/stages.sh
 
 
@@ -290,11 +289,7 @@ class RealHost:
             return False
 
     def installed_machine(self) -> str:  # noqa: D102
-        try:
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return ""
-        return str(data.get("machine", "")) if isinstance(data, dict) else ""
+        return self.paths.installed_machine()
 
     def stored_profile(self) -> dict[str, Any]:  # noqa: D102
         try:

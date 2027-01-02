@@ -18,7 +18,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import groupvars, hostvars, keys, validators, vault
+from pinka_installer import hostvars, keys, people, validators, vault
 from pinka_installer import release as release_mod
 from pinka_installer.answers import Answers
 from pinka_installer.paths import Paths
@@ -382,9 +382,10 @@ class Wizard:
 def existing_answers(paths: Paths, machine: str) -> Answers:
     """The answers of an installed machine (modify mode).
 
-    The answers file is the base; host_vars and the researchers of
-    ``group_vars/all/main.yml`` win where they differ, since an operator may
-    have edited them by hand since.
+    The answers file is the base; host_vars win where they differ, since an
+    operator may have edited them by hand since. Where host_vars have no
+    researchers, those an earlier version wrote into ``group_vars/all/main.yml``
+    are taken over. Somebody locked there stays locked.
 
     Args:
         paths: Installer paths.
@@ -401,10 +402,7 @@ def existing_answers(paths: Paths, machine: str) -> Answers:
     host_vars = paths.host_vars(machine)
     if host_vars.exists():
         loaded = hostvars.to_answers(hostvars.load(host_vars.read_text(encoding="utf-8")), loaded)
-    if paths.group_vars_main.exists():
-        found, removed = groupvars.researchers(paths.group_vars_main.read_text(encoding="utf-8"))
-        if found:
-            loaded.researchers, loaded.researchers_removed = found, removed
+    people.take_over(loaded, people.on_host(paths, machine))
     loaded.mode = "modify"
     return loaded
 

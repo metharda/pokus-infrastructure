@@ -20,7 +20,7 @@ from textual.binding import Binding, BindingType
 from textual.theme import Theme
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import apply, state, vault
+from pinka_installer import apply, people, state, vault
 from pinka_installer.paths import Paths
 from pinka_installer.tui.base import Context, StepScreen
 from pinka_installer.tui.host import Host, RealHost
@@ -358,6 +358,7 @@ def build_context(
     Raises:
         answers_mod.AnswersError: The answers file cannot be used.
         OSError: The answers file cannot be read.
+        people.PeopleError: The lab's list of researchers cannot be read.
     """
     wizard = Wizard()
     installed = host.installed_machine()
@@ -368,6 +369,8 @@ def build_context(
         wizard.answers = existing_answers(paths, installed)
     elif machine:
         wizard.answers.machine.name = machine
+    # Here, where the error is still a plain message.
+    people.on_host(paths, wizard.answers.machine.name)
     return Context(
         paths=paths,
         host=host,
@@ -437,8 +440,13 @@ def run(
         sys.stderr.write(f"pinka-installer: {answers} cannot be used:\n")
         sys.stderr.writelines(f"  {problem}\n" for problem in exc.problems)
         return EXIT_OPERATOR
+    except people.PeopleError as exc:
+        sys.stderr.write(f"pinka-installer: {exc}\n")
+        return EXIT_OPERATOR
     except OSError as exc:
-        sys.stderr.write(f"pinka-installer: cannot read {answers}: {exc.strerror}\n")
+        sys.stderr.write(
+            f"pinka-installer: cannot read {exc.filename or answers}: {exc.strerror}\n"
+        )
         return EXIT_OPERATOR
     result = InstallerApp(ctx).run()
     code = EXIT_OPERATOR if result is None else result

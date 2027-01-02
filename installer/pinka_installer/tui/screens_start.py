@@ -18,7 +18,7 @@ from textual.widgets import (
     Static,
 )
 
-from pinka_installer import state
+from pinka_installer import people, state
 from pinka_installer.tui import capacity
 from pinka_installer.tui.base import Problems, StepScreen
 from pinka_installer.tui.host import Preflight
@@ -112,6 +112,11 @@ class WelcomeScreen(StepScreen):
     def proceed(self) -> None:  # noqa: D102
         if self.saved is not None and resume_choice(self):
             self.wizard.restore(self.saved.answers)
+            try:
+                people.on_host(self.ctx.paths, self.answers.machine.name)
+            except people.PeopleError as exc:
+                self.notify(str(exc), severity="error", timeout=30, markup=False)
+                return
             self.installer.goto(
                 self.saved.screen if self.saved.screen != "welcome" else "preflight"
             )

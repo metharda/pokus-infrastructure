@@ -2241,7 +2241,7 @@ def test_every_target_meets_the_requirement_of_what_it_installs(tmp_path: Path) 
     matrix = yaml.safe_load((INFRA / "preflight" / "support-matrix.yml").read_text())
     data = requirements.load_requirements()
     ci = answers_mod.Answers.from_dict(yaml.safe_load((INFRA / "tests/answers/ci.yml").read_text()))
-    # The researchers go to group_vars (the installer writes them there).
+    # The installer adds the researchers to host_vars when it writes the file.
     variables = {
         **hostvars.host_vars(ci),
         "researchers": [{"name": r.name} for r in ci.researchers],

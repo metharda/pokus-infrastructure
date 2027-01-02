@@ -218,7 +218,7 @@ Groups created by users_groups.
 
 ### `researchers`
 
-Placeholders. keys_file is relative to the repository root; key files are never committed (users/*.pub is excluded by .gitignore). Optional per researcher: display_name (Grafana) and grafana: false (no Grafana account). The installer TUI edits this list.
+Placeholders. keys_file is relative to the repository root; key files are never committed (users/*.pub is excluded by .gitignore). Optional per researcher: display_name (Grafana) and grafana: false (no Grafana account). A lab's own list goes into its host_vars, where the installer and pinka user write it: git tracks this file, and bootstrap refuses a checkout with changed files.
 
 - Default:
 

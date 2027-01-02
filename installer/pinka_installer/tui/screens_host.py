@@ -5,7 +5,7 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.widgets import Input, Static
 
-from pinka_installer import validators
+from pinka_installer import people, validators
 from pinka_installer.tui.base import Problems, StepScreen
 from pinka_installer.tui.widgets import Field, dropdown
 
@@ -97,6 +97,11 @@ class MachineScreen(StepScreen):
             problems.append(
                 ("name", "host_vars exist for this name: choose Modify, or another name")
             )
+        else:
+            try:
+                people.on_host(self.ctx.paths, machine.name)
+            except people.PeopleError as exc:
+                problems.append(("name", str(exc)))
         machine.lab_mode = self.chosen(
             "lab_mode", machine.lab_mode, _offered(machine.lab_mode, LAB_MODES), problems
         )

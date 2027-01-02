@@ -130,7 +130,7 @@ second identical host, or to automate a reinstall.
     with the reasons when they fail; a release of another platform than the
     active one needs `--replace-platform <active platform>` on the same
     command line. It then writes `host_vars/<machine>.yml`, the
-    researchers in `group_vars/all/main.yml`, `users/*.pub`, the encrypted
+    researchers, `users/*.pub`, the encrypted
     vault and the answers file, and runs the installation. In restore mode
     it restores the snapshot of `restore.snapshot` afterwards.
 

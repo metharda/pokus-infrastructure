@@ -32,7 +32,10 @@ never deleted: a researcher who leaves is locked and their files are kept.
     `sudo pinka user add <name> --key-file <key-file>` (with `--admin` for
     sudo) does steps 1 and 2 and prints the command of step 3. It needs the
     `researchers` list written with one `{name: ...}` entry per line, as below,
-    and never changes the host itself.
+    and never changes the host itself. Where host_vars has no list yet, it
+    first copies the one in `ansible/group_vars/all/main.yml` there. It stops
+    when that one holds only the published placeholders: write the list
+    yourself then.
 
 1. Copy the researcher's public key into the infra checkout, one file per
    researcher (it may hold several keys, one per line):
@@ -72,6 +75,12 @@ never deleted: a researcher who leaves is locked and their files are kept.
     ```
 
     `<machine>` is the name of this lab host's host_vars file.
+
+    For an account in Grafana, add a password for the researcher to the vault
+    (`vault_grafana_user_passwords.<name>`, see
+    [How to rotate secrets and certificates](rotate-secrets.md)) and add
+    `observability` to the tags. Without one, set `grafana: false` in their
+    entry: otherwise the next complete run stops and asks for the password.
 
     On a host an earlier uninstall removed accounts from (with
     `--purge-data`), `/var/lib/pinka-kept/removed-accounts.json` names their
@@ -155,19 +164,115 @@ sudo ./bootstrap/bootstrap.sh --machine <machine> --tags users_groups
     ```
 
     `<name>` is the account to lock: password locked (`-L`), expired
-    (`-e 1`), no login shell (`-s`), as uninstall locks one.
+    (`-e 1`), no login shell (`-s`), as uninstall locks one. Bootstrap does
+    not disable their account in Grafana then. Do it in Grafana itself: log in
+    as `admin`, open **Administration**, **Users and access**, **Users**,
+    choose the account, and select **Disable user**.
 
 2. Apply the role:
 
     <!-- qa:skip reason="provisions the lab host" -->
     ```bash
-    sudo ./bootstrap/bootstrap.sh --machine <machine> --tags users_groups
+    sudo ./bootstrap/bootstrap.sh --machine <machine> --tags users_groups,observability
     ```
 
     `<machine>` is this host. The account's password is locked, its shell set
     to `nologin`, the account expired, and it is taken out of `pinka-admin`.
+    The tag `observability` disables their account in Grafana; without it,
+    they can still log in there until the next complete run. Should the run stop
+    because the vault has no Grafana password for another researcher, add it
+    (or set `grafana: false` in their entry) and run the command again: until
+    then only the Linux account is locked.
     Its home directory and `/srv/pinka/users/<name>/` are kept; move or
     archive them yourself if your data policy requires it.
+
+## Let a researcher back in
+
+1. Take the name out of `researchers_removed` in
+   `ansible/inventory/host_vars/<machine>.yml`, where `<machine>` is this host.
+   Where that file has no such list, the one in
+   `ansible/group_vars/all/main.yml` is in force: copy it into host_vars
+   without the name.
+
+2. [Add the researcher](#add-a-researcher) again and apply it. That gives the
+   account its groups and its shell back, and leaves it expired.
+
+3. Take the expiry off, as root:
+
+    <!-- qa:skip reason="unlocks an account on the lab host" -->
+    ```bash
+    usermod -e '' <name>
+    ```
+
+    `<name>` is the account. Its password stays locked; an admin needs a new one
+    (see [Give an admin a password for sudo](#sudo-password)). An account that
+    existed before pinka, which you locked by hand, needs its shell back too:
+    add `-s /bin/bash`. `usermod -U <name>` brings its old password back; set a
+    new one with `passwd` instead.
+
+4. If they had an account in Grafana, it stays disabled: bootstrap never
+   enables one again. To give it back, log in to Grafana as `admin` (the password is
+   `vault_grafana_admin_password`), open **Administration**, **Users and
+   access**, **Users**, choose the account, and select **Enable user**. Then
+   apply the tag `observability`, which sets the password of the vault where
+   another one is in use. The same holds for an account that was disabled by
+   `grafana: false`. To leave it disabled, set `grafana: false` in their entry.
+   Somebody who never had an account there gets a new one.
+
+## Replay an answers file after a change
+
+An answers file (`bootstrap.sh --answers`) writes the researchers into
+host_vars again, but knows nothing of what you changed there since. So
+bootstrap stops before it writes anything when the answers
+
+- name a researcher who is in `researchers_removed` on this machine,
+- give `admin: true` to somebody who has `admin: false` there,
+- give `grafana: true` to somebody who has `grafana: false` there, or
+- leave out somebody who is in `researchers` there.
+
+Make the same change in `installer-answers/<machine>.yml`, where `<machine>` is
+this host, or run bootstrap with `--machine <machine>`, which needs no answers
+file. The comparison is with the lab installed on this host, also when the
+answers give the machine another name. What takes rights away is no reason to
+stop: a name in the answers' `researchers_removed` is locked, and `admin: false`
+and `grafana: false` are applied. The TUI does not stop: its page of researchers
+shows who was added since and names who was locked, and its Review screen lists
+as notes what the answers give back and whom they lock.
+
+## Move the list out of group_vars {#move-the-list}
+
+Earlier versions of the installer wrote the researchers into
+`ansible/group_vars/all/main.yml`. Git tracks that file, so bootstrap refused
+the next run because of uncommitted changes. Move the list once, before you
+update the checkout:
+
+1. Copy `researchers` with all its entries, and `researchers_removed`, from
+   `ansible/group_vars/all/main.yml` into
+   `ansible/inventory/host_vars/<machine>.yml`, where `<machine>` is this host.
+   Where host_vars has such a list already, that one is in force: keep it.
+
+2. Check that every researcher is in the new list. The play no longer manages
+   anybody missing there, and leaves their account as it is:
+
+    <!-- qa:skip reason="reads the lab host's own configuration" -->
+    ```bash
+    grep -E '^researchers|^ +- [{]name:' ansible/inventory/host_vars/<machine>.yml
+    ```
+
+    `<machine>` is this host.
+
+3. Look at what else you changed in the tracked file, and move it into
+   host_vars too. Then restore the file. The second command discards every
+   change in it:
+
+    <!-- qa:skip reason="discards local changes of the checkout" -->
+    ```bash
+    git diff -- ansible/group_vars/all/main.yml
+    git checkout -- ansible/group_vars/all/main.yml
+    ```
+
+    In an unpacked release package, which git does not know, take the file
+    from a newly unpacked copy of the same package instead.
 
 ## Verify the change
 

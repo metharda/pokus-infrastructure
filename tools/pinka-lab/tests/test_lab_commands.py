@@ -573,9 +573,13 @@ node_role: full
 """
 
 
+GROUP_VARS = f"{INFRA}/ansible/group_vars/all/main.yml"
+
+
 class UsersTest(unittest.TestCase):
     def host(self, text: str = HOST_VARS_TEXT, **files: str) -> FakeSystem:
-        return FakeSystem(files={HOST_VARS: text, "/tmp/key.pub": KEY, **files})
+        shared = {GROUP_VARS: "researchers_removed: []\n"}
+        return FakeSystem(files={HOST_VARS: text, "/tmp/key.pub": KEY, **shared, **files})
 
     def test_entries(self) -> None:
         start, end, names = commands.researcher_entries(HOST_VARS_TEXT.splitlines())
@@ -583,6 +587,9 @@ class UsersTest(unittest.TestCase):
         self.assertEqual(commands.researcher_entries(["a: 1"]), (-1, 1, []))
         with self.assertRaisesRegex(CommandError, "one {name: ...} entry per line"):
             commands.researcher_entries(["researchers:", "  - name: researcher1"])
+        # A comment in the first column does not end the list; one behind it is not part of it.
+        lines = ["researchers:", "  - {name: a1}", "# left", "  - {name: b2}", "", "# next", "x: 1"]
+        self.assertEqual(commands.researcher_entries(lines), (0, 4, ["a1", "b2"]))
 
     def test_add(self) -> None:
         system = self.host()
@@ -598,12 +605,94 @@ class UsersTest(unittest.TestCase):
         self.assertEqual(lines[8], "node_role: full")
         self.assertEqual(system.written[f"{INFRA}/users/researcher3.pub"], (KEY, 0o644))
         self.assertIn("--tags users_groups,layout", out)
+        self.assertIn("vault_grafana_user_passwords.", out)  # else no account, and no lock later
         self.assertEqual(system.calls, [])
 
     def test_add_without_list(self) -> None:
         system = self.host("machine_name: pinka-lab\n")
         captured(lambda: commands.user_add(system, lab(), "researcher3", "/tmp/key.pub", True))
         self.assertIn("researchers:\n  - {name: researcher3, admin: true", system.files[HOST_VARS])
+
+    def test_a_change_without_a_list_in_host_vars_drops_nobody(self) -> None:
+        # The list in host_vars replaces the one in group_vars completely.
+        shared = HOST_VARS_TEXT + "researchers_removed: [former1]\n"
+        files = {GROUP_VARS: shared}
+        system = self.host("machine_name: pinka-lab\n", **files)
+        _, out, _ = captured(
+            lambda: commands.user_add(system, lab(), "researcher3", "/tmp/key.pub", False)
+        )
+        self.assertIn("copied there: researcher1, researcher2", out)
+        lines = system.files[HOST_VARS].splitlines()
+        names = commands.researcher_entries(lines)[2]
+        self.assertEqual(names, ["researcher1", "researcher2", "researcher3"])
+        self.assertIn("researchers_removed: [former1]", lines)
+        system = self.host("machine_name: pinka-lab\n", **files)
+        _, out, _ = captured(lambda: commands.user_remove(system, lab(), "researcher1"))
+        self.assertIn("--tags users_groups,observability", out)  # Grafana's account too
+        lines = system.files[HOST_VARS].splitlines()
+        self.assertEqual(commands.researcher_entries(lines)[2], ["researcher2"])
+        self.assertIn("researchers_removed: [former1, researcher1]", lines)
+        self.assertEqual(system.files[GROUP_VARS], shared)
+        # Those who left stay locked also where only the other list is in host_vars.
+        system = self.host(**{GROUP_VARS: "researchers_removed: [former1]\n"})
+        captured(lambda: commands.user_remove(system, lab(), "researcher1"))
+        self.assertIn("researchers_removed: [former1, researcher1]", system.files[HOST_VARS])
+
+    def test_nobody_is_added_to_a_list_that_is_not_known(self) -> None:
+        def add(system: FakeSystem, name: str = "alice2") -> None:
+            try:
+                commands.user_add(system, lab(), name, "/tmp/key.pub", False)
+            finally:
+                self.assertEqual(system.written, {})
+
+        placeholders = HOST_VARS_TEXT.replace(
+            "\nnode_role", "  - {name: researcher3, admin: false}\n\nnode_role"
+        )
+        system = self.host("a: 1\n", **{GROUP_VARS: placeholders})
+        with self.assertRaisesRegex(CommandError, "only the published placeholders"):
+            add(system)
+        system = self.host("a: 1\n", **{GROUP_VARS: "researchers:\n- {name: bob}\n"})
+        with self.assertRaisesRegex(CommandError, "must be indented"):
+            add(system)
+        system = self.host()
+        del system.files[GROUP_VARS]
+        with self.assertRaisesRegex(CommandError, "cannot read .*group_vars"):
+            add(system)
+        system = self.host()
+        del system.files[HOST_VARS]
+        system.infos[HOST_VARS] = info("root", "root", 0o600)
+        with self.assertRaisesRegex(CommandError, "cannot read .*host_vars"):
+            add(system)
+        system = self.host(HOST_VARS_TEXT + "researchers_removed: ['alice2']\n")
+        with self.assertRaisesRegex(CommandError, "is in researchers_removed"):
+            add(system)
+
+    def test_a_list_in_another_form_is_refused(self) -> None:
+        # A second key of the same name would win over the first.
+        system = self.host("researchers: []\n")
+        with self.assertRaisesRegex(CommandError, "one {name: ...} entry per line"):
+            commands.user_add(system, lab(), "researcher3", "/tmp/key.pub", False)
+        system = self.host(HOST_VARS_TEXT + "researchers_removed:\n  - former1\n")
+        with self.assertRaisesRegex(CommandError, "must be one line"):
+            commands.user_remove(system, lab(), "researcher1")
+        self.assertEqual(system.written, {})
+
+    def test_quoted_names_are_the_same_names(self) -> None:
+        text = HOST_VARS_TEXT.replace("name: researcher1", 'name: "researcher1"')
+        system = self.host(text + "researchers_removed: [researcher1]\n")
+        with self.assertRaisesRegex(CommandError, "already a researcher"):
+            commands.user_add(system, lab(), "researcher1", "/tmp/key.pub", False)
+        captured(lambda: commands.user_remove(system, lab(), "researcher1"))
+        names = commands.researcher_entries(system.files[HOST_VARS].splitlines())[2]
+        self.assertEqual(names, ["researcher2"])
+        self.assertIn("researchers_removed: [researcher1]\n", system.files[HOST_VARS])
+
+    def test_remove_keeps_a_comment_behind_the_list(self) -> None:
+        system = self.host(HOST_VARS_TEXT + "researchers_removed: [former1]  # since May\n")
+        captured(lambda: commands.user_remove(system, lab(), "researcher1"))
+        self.assertIn(
+            "researchers_removed: [former1, researcher1]  # since May", system.files[HOST_VARS]
+        )
 
     def test_add_refusals(self) -> None:
         system = self.host(**{"/tmp/bad.pub": "not a key\n"})

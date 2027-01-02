@@ -336,6 +336,9 @@ def context(
     bootstrap_args: Sequence[str] = (),
 ) -> Context:
     """The context of a test run, with a fixed clock."""
+    if host.installed:
+        paths.bootstrap_state.parent.mkdir(parents=True, exist_ok=True)
+        paths.bootstrap_state.write_text(json.dumps({"machine": host.installed}), encoding="utf-8")
     ctx = build_context(
         paths,
         host,

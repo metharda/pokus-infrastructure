@@ -559,8 +559,8 @@ stage_git() {
   fi
   if "$GIT_INFRA_DIRTY"; then
     "$OPT_ALLOW_DIRTY" || fail "$EXIT_OPERATOR" \
-      "the repository has uncommitted changes; commit them, or re-run with --allow-dirty (recorded)"
-    log_warn "the repository has uncommitted changes (--allow-dirty); this is recorded"
+      "the repository has uncommitted changes ($GIT_DIRTY_FILES); commit them, or re-run with --allow-dirty (recorded)"
+    log_warn "the repository has uncommitted changes ($GIT_DIRTY_FILES; --allow-dirty); this is recorded"
   fi
   log_info "repository commit $GIT_COMMIT, tree $GIT_INFRA_TREE"
   leave_stage

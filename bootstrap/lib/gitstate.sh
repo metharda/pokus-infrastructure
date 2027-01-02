@@ -25,6 +25,7 @@ GIT_REPO_ROOT=''
 GIT_COMMIT=''
 GIT_INFRA_TREE=''
 GIT_INFRA_DIRTY=false
+GIT_DIRTY_FILES=''
 GIT_SOURCE=checkout
 RELEASE_TAG=''
 PACKAGE_TREE=''
@@ -55,11 +56,20 @@ git_in() {
   git -c safe.directory="$GIT_REPO_ROOT" -c core.fsmonitor=false -C "$GIT_REPO_ROOT" "$@"
 }
 
+# changed_files: read git status --porcelain and print its files on one line, at
+# most five by name. Git quotes names with control characters itself.
+changed_files() {
+  awk '
+    NR <= 5 { list = list (NR > 1 ? ", " : "") substr($0, 4) }
+    END { if (NR > 5) list = list " and " NR - 5 " more"; print list }
+  '
+}
+
 # git_state INFRA_DIR: set the GIT_* variables.
 # Returns 1 outside a git checkout or below its root, 2 if the checkout has an
 # untrusted owner.
 git_state() {
-  local real_infra
+  local real_infra status
   real_infra=$(cd -- "$1" && pwd -P) || return 1
   GIT_REPO_ROOT=$(find_repo_root "$real_infra") || return 1
   [[ $GIT_REPO_ROOT == "$real_infra" ]] || return 1
@@ -67,8 +77,11 @@ git_state() {
   git_in rev-parse --git-dir >/dev/null 2>&1 || return 1
   GIT_COMMIT=$(git_in rev-parse HEAD)
   GIT_INFRA_TREE=$(git_in rev-parse "HEAD^{tree}")
-  if [[ -n $(git_in status --porcelain --untracked-files=normal) ]]; then
+  status=$(git_in status --porcelain --untracked-files=normal)
+  GIT_DIRTY_FILES=''
+  if [[ -n $status ]]; then
     GIT_INFRA_DIRTY=true
+    GIT_DIRTY_FILES=$(changed_files <<<"$status")
   else
     GIT_INFRA_DIRTY=false
   fi

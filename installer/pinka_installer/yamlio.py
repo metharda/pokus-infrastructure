@@ -1,8 +1,8 @@
 """The installer's round-trip YAML writer.
 
 Every file the installer writes with ruamel.yaml's round-trip mode
-(host_vars, the researchers of ``group_vars/all/main.yml``, the answers file,
-``models.lock.yml``) comes from :func:`round_trip`, so a file's bytes depend
+(host_vars, the answers file, ``models.lock.yml``) comes from
+:func:`round_trip`, so a file's bytes depend
 only on its content: an answers replay (``bootstrap.sh --answers``, a process
 of its own) writes the same bytes as the TUI, however often the TUI planned
 the files before. ``null`` is written out; round-trip mode alone would leave

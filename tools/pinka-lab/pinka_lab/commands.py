@@ -26,6 +26,8 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,31}\Z")
 KEY_RE = re.compile(
     r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com) \S+"
 )
+# The researchers group_vars/all/main.yml is published with: nobody's.
+PLACEHOLDERS = ("researcher1", "researcher2", "researcher3")
 ENTRY_RE = re.compile(r"^\s+- \{name: (?P<name>[^,}]+)")
 # A control character (C0, DEL or C1) in a key file would reach
 # authorized_keys (the same class as the play's check).
@@ -1072,21 +1074,85 @@ def researcher_entries(lines: list[str]) -> tuple[int, int, list[str]]:
         CommandError: If the list is not written one flow mapping per line.
     """
     for index, line in enumerate(lines):
+        if re.match(r"^researchers:\s*[^\s#]", line):
+            raise CommandError("the researchers list must have one {name: ...} entry per line")
         if re.match(r"^researchers:\s*(#.*)?\Z", line):
             end, names = index + 1, []
-            while end < len(lines) and (lines[end].startswith(" ") or not lines[end].strip()):
+            while end < len(lines) and (
+                lines[end].startswith((" ", "#")) or not lines[end].strip()
+            ):
                 match = ENTRY_RE.match(lines[end])
                 if lines[end].strip() and not lines[end].strip().startswith("#") and not match:
                     raise CommandError(
                         "the researchers list must have one {name: ...} entry per line"
                     )
                 if match:
-                    names.append(match.group("name").strip())
+                    names.append(match.group("name").strip(" \"'"))
                 end += 1
-            while end > index + 1 and not lines[end - 1].strip():
+            if end < len(lines) and lines[end].startswith("-"):
+                raise CommandError("the entries of the researchers list must be indented")
+            while end > index + 1 and (
+                lines[end - 1].startswith("#") or not lines[end - 1].strip()
+            ):
                 end -= 1
             return index, end, names
     return -1, len(lines), []
+
+
+def _removed(lines: list[str]) -> tuple[int, list[str], str]:
+    """Find ``researchers_removed: [...]``.
+
+    Returns:
+        ``(index, names, comment)``: index of the line (-1 if absent), the
+        names, and what follows the list on its line.
+
+    Raises:
+        CommandError: If the list is not written in brackets on one line.
+    """
+    for index, line in enumerate(lines):
+        if re.match(r"^researchers_removed\s*:", line):
+            match = re.match(r"^researchers_removed:\s*\[([^\]]*)\](\s*|\s+#.*)\Z", line)
+            if not match:
+                raise CommandError("researchers_removed must be one line: [name, name]")
+            return (
+                index,
+                [n.strip(" \"'") for n in match.group(1).split(",") if n.strip()],
+                match.group(2),
+            )
+    return -1, [], ""
+
+
+def _lab_people(system: System, config: LabConfig) -> list[str]:
+    """The lines of the host_vars file, with the lab's two lists of researchers.
+
+    A list in host_vars replaces the one in group_vars completely. So what
+    host_vars does not have yet is copied there first: otherwise a change of one
+    researcher would drop the others, or take the lock off those who left.
+    """
+    path = _host_vars_path(config)
+    text = system.read_text(path)
+    if text is None and system.info(path) is not None:
+        raise CommandError(f"cannot read {path}")
+    lines = (text or "").splitlines()
+    shared_path = f"{config.infra_dir}/ansible/group_vars/all/main.yml"
+    shared_text = system.read_text(shared_path)
+    if shared_text is None:
+        raise CommandError(f"cannot read {shared_path}")
+    shared = shared_text.splitlines()
+    if _removed(lines)[0] < 0 and _removed(shared)[1]:
+        lines += ["", f"researchers_removed: [{', '.join(_removed(shared)[1])}]"]
+    if researcher_entries(lines)[0] >= 0:
+        return lines
+    start, end, names = researcher_entries(shared)
+    if tuple(names) == PLACEHOLDERS:
+        raise CommandError(
+            f"{path} has no researchers list, and {shared_path} only the published placeholders: "
+            "write the lab's researchers into the first, one {name: ...} entry per line"
+        )
+    lines += ["", "researchers:", *(line for line in shared[start + 1 : end] if names)]
+    if names:
+        out(f"note: the host_vars file had no researchers list; copied there: {', '.join(names)}")
+    return lines
 
 
 def user_add(system: System, config: LabConfig, name: str, key_file: str, admin: bool) -> int:
@@ -1111,20 +1177,26 @@ def user_add(system: System, config: LabConfig, name: str, key_file: str, admin:
         )
     keys = _read_key_file(system, key_file)
     path = _host_vars_path(config)
-    lines = (system.read_text(path) or "").splitlines()
-    start_line, end, names = researcher_entries(lines)
+    lines = _lab_people(system, config)
+    _, end, names = researcher_entries(lines)
     if name in names:
         raise CommandError(f"{name} is already a researcher")
+    if name in _removed(lines)[1]:
+        raise CommandError(
+            f"{name} is in researchers_removed, which locks the account; to let them back in, "
+            "see docs/how-to/manage-researchers.md"
+        )
     role = "true" if admin else "false"
     entry = f"  - {{name: {name}, admin: {role}, shell: /bin/bash, keys_file: users/{name}.pub}}"
-    if start_line < 0:
-        lines += ["", "researchers:", entry]
-        out("note: the host_vars file had no researchers list; it now replaces the default list")
-    else:
-        lines.insert(end, entry)
+    lines.insert(end, entry)
     system.write_text(f"{config.infra_dir}/users/{name}.pub", keys, 0o644)
     system.write_text(path, "\n".join(lines) + "\n", 0o640)
     _remind(config, "users_groups,layout")
+    out(
+        f"For an account in Grafana, put vault_grafana_user_passwords.{name} in the vault "
+        "and add the tag observability;"
+    )
+    out("without one, set grafana: false in the entry, or the next complete run stops and asks.")
     return 0
 
 
@@ -1143,7 +1215,7 @@ def user_remove(system: System, config: LabConfig, name: str) -> int:
         CommandError: If the researcher is not in the list.
     """
     path = _host_vars_path(config)
-    lines = (system.read_text(path) or "").splitlines()
+    lines = _lab_people(system, config)
     start_line, end, names = researcher_entries(lines)
     if name not in names:
         raise CommandError(f"{name} is not in the researchers list of {path}")
@@ -1151,19 +1223,19 @@ def user_remove(system: System, config: LabConfig, name: str) -> int:
         line
         for i, line in enumerate(lines)
         if not (
-            start_line < i < end and (m := ENTRY_RE.match(line)) and m.group("name").strip() == name
+            start_line < i < end
+            and (m := ENTRY_RE.match(line))
+            and m.group("name").strip(" \"'") == name
         )
     ]
-    for index, line in enumerate(lines):
-        match = re.match(r"^researchers_removed:\s*\[(.*)\]\s*\Z", line)
-        if match:
-            removed = [n.strip() for n in match.group(1).split(",") if n.strip()]
-            lines[index] = f"researchers_removed: [{', '.join([*removed, name])}]"
-            break
+    index, removed, comment = _removed(lines)
+    if index >= 0:
+        listed = [*(n for n in removed if n != name), name]
+        lines[index] = f"researchers_removed: [{', '.join(listed)}]{comment}"
     else:
         lines += ["", f"researchers_removed: [{name}]"]
     system.write_text(path, "\n".join(lines) + "\n", 0o640)
-    _remind(config, "users_groups")
+    _remind(config, "users_groups,observability")  # the account, and the one in Grafana
     return 0
 
 

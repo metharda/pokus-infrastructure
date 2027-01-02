@@ -21,7 +21,7 @@ from textual.widgets import (
     TextArea,
 )
 
-from pinka_installer import groupvars, keys, validators
+from pinka_installer import keys, people, validators
 from pinka_installer.answers import Researcher
 from pinka_installer.tui.base import Problems, StepScreen
 from pinka_installer.tui.model import (
@@ -153,6 +153,7 @@ class ResearchersScreen(StepScreen):
         super().__init__()
         self.entries: list[Entry] = []
         self.known: set[str] = set()
+        self.locked: set[str] = set()
 
     def nav(self) -> NavBar:  # noqa: D102
         return NavBar(
@@ -170,14 +171,21 @@ class ResearchersScreen(StepScreen):
 
     def on_mount(self) -> None:  # noqa: D102
         paths = self.ctx.paths
-        existing, _ = groupvars.researchers(paths.group_vars_main.read_text(encoding="utf-8"))
-        if self.answers.mode == "modify":
-            self.known = {r.name for r in existing}
-        researchers = self.answers.researchers
-        if not researchers and self.answers.mode == "modify":
-            researchers = existing
+        now = people.on_host(paths, self.answers.machine.name)
+        self.locked = set(now.removed)
+        researchers = list(self.answers.researchers)
+        # A lab is installed here, maybe under another name than the answers give it.
+        renamed = paths.installed_machine() not in ("", self.answers.machine.name)
+        if self.answers.mode == "modify" or renamed:
+            self.known = {r.name for r in now.active}
+            if not now.known:  # only the answers say who has an account
+                self.known |= {r.name for r in researchers}
+            # Older answers do not know who was added since: show them, so that only
+            # the operator removes anybody.
+            shown = {r.name for r in researchers} | set(self.answers.researchers_removed)
+            researchers += [r for r in now.active if r.name not in shown]
         user = self.ctx.host.invoking_user()
-        if not researchers and user and not validators.username(user):
+        if not researchers and user and user not in self.locked and not validators.username(user):
             researchers = [Researcher(user, admin=True, grafana=True)]
         for researcher in researchers:
             check = self.wizard.public_keys.get(researcher.name)
@@ -204,10 +212,11 @@ class ResearchersScreen(StepScreen):
                 key=r.name,
             )
         user = self.ctx.host.invoking_user()
-        note = ""
-        if user and user not in {e.researcher.name for e in self.entries}:
-            note = f"Note: you ({user}) are not in the list."
-        self.query_one("#people-note", Static).update(note)
+        names = {e.researcher.name for e in self.entries}
+        notes = [f"Note: you ({user}) are not in the list."] if user and user not in names else []
+        if back := sorted(names & self.locked):
+            notes.append(f"Locked on this host; this list lets them back in: {', '.join(back)}.")
+        self.query_one("#people-note", Static).update("\n".join(notes))
 
     def _selected(self) -> Entry | None:
         table = self.query_one("#people", DataTable)

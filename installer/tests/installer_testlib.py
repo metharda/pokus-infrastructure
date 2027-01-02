@@ -43,6 +43,7 @@ def copy_repo(base: Path) -> Paths:
         state_file=base / "var" / "state.json",
         run_dir=base / "run",
         stored_vault_pass=base / "etc" / "vault-pass",
+        bootstrap_state=base / "etc" / "bootstrap-state.json",
     )
 
 

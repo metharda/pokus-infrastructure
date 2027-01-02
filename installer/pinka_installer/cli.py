@@ -6,8 +6,9 @@ Bootstrap runs these commands with the installer environment
 - ``describe --answers FILE`` prints the machine name, the mode, the
   snapshot to restore and the consent to MOK enrollment of an answers file as
   ``key=value`` lines;
-- ``apply --answers FILE --vault-password-file FILE`` writes host_vars, the
-  researchers, the vault and the answers file; with a
+- ``apply --answers FILE --vault-password-file FILE`` writes host_vars with the
+  researchers, the vault and the answers file, unless the answers would undo a
+  change of the researchers made on the machine since; with a
   platform it first inspects the release with the platform tool (its checks,
   and the database roles and secrets it needs in the vault);
 - ``plan --machine NAME --output FILE`` writes the machine's requirements plan
@@ -27,8 +28,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pinka_installer import answers as answers_mod
-from pinka_installer import apply, release, vault
+from pinka_installer import apply, people, release, vault
 from pinka_installer import plan as plan_mod
+from pinka_installer.answers import Answers
 from pinka_installer.paths import Paths
 
 EXIT_OK = 0
@@ -138,6 +140,23 @@ def cmd_describe(args: argparse.Namespace, paths: Paths) -> int:
     return EXIT_OK
 
 
+def _people_agree(loaded: Answers, file: Path, paths: Paths) -> bool:
+    """Whether the answers keep the machine's changes of its researchers; says what not."""
+    try:
+        undone = people.conflicts(loaded, people.on_host(paths, loaded.machine.name))
+    except people.PeopleError as exc:
+        sys.stderr.write(f"pinka-installer: {exc}\n")
+        return False
+    if undone:
+        sys.stderr.write(f"pinka-installer: {file} and the machine do not agree:\n")
+        sys.stderr.writelines(f"  {line}\n" for line in undone)
+        sys.stderr.write(
+            "  Make the same change in both (docs/how-to/manage-researchers.md); nothing was "
+            "written.\n"
+        )
+    return not undone
+
+
 def cmd_apply(args: argparse.Namespace, paths: Paths) -> int:
     """Write the files of an answers file (``bootstrap.sh --answers``).
 
@@ -156,6 +175,8 @@ def cmd_apply(args: argparse.Namespace, paths: Paths) -> int:
             f"pinka-installer: --machine {args.machine} but the answers are for "
             f"{loaded.machine.name}\n"
         )
+        return EXIT_ACTION
+    if not _people_agree(loaded, args.answers, paths):
         return EXIT_ACTION
     needs = release.Needs()
     if loaded.has_platform:

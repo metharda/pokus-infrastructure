@@ -357,7 +357,7 @@ Bootstrap stopped and printed what to do. Common messages:
 | must run as root | Run it with `sudo`. |
 | must run from a git checkout ... or from an unpacked release package | Run it from a clone of the repository or from an unpacked release package, not from a copy of either. |
 | must be owned by root or by the user running sudo | Clone the repository, or unpack the package, as your own user or as root. |
-| the repository has uncommitted changes | Commit them, or add `--allow-dirty` (recorded). |
+| the repository has uncommitted changes (...) | The message names the files. Commit them, or add `--allow-dirty` (recorded). `ansible/group_vars/all/main.yml` may hold the researchers an earlier version wrote there: [move the list](manage-researchers.md#move-the-list). |
 | --ref ... is not the checked-out commit | Check out that ref first, or leave out `--ref`. |
 | the package's files differ from its release | A file of the unpacked package was changed, added or removed (`release/` does not count). Unpack the package again into an empty directory, or add `--allow-dirty` (recorded). |
 | --ref ... is not this package's release | `--ref` names another tag or commit than `release/RELEASE.json`: unpack that release's package, or leave out `--ref`. |
