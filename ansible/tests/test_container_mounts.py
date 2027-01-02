@@ -668,7 +668,10 @@ def test_the_journal_is_where_pinkas_settings_put_it_before_the_collector_starts
     tasks = {t["name"]: t for t in load_yaml(ROLES / "base" / "tasks" / "main.yml")}
     configure = tasks["Configure journald (persistent, size-limited)"]
     assert "notify" not in configure and configure["register"] == "base_journald"
-    assert tasks["Restart journald with these settings"]["when"] == "base_journald is changed"
+    assert configure["vars"] == {"pinka_then": "Restart journald with these settings"}
+    assert tasks["Restart journald with these settings"]["when"] == (
+        "base_journald is changed or 'Restart journald with these settings' | pinka_owed"
+    )
     # A dangling link counts as absent, a link to a directory as there.
     assert tasks["Find the persistent journal"]["ansible.builtin.stat"] == {
         "path": "/var/log/journal",
@@ -692,14 +695,21 @@ def test_the_journal_is_where_pinkas_settings_put_it_before_the_collector_starts
         "follow": True,
     }
     modes = tasks["Give this machine's persistent journal journald's group and modes"]
-    assert modes["ansible.builtin.command"]["argv"] == "{{ item }}"
     # Only this machine's directory: tmpfiles.d does not follow a link at
-    # /var/log/journal and fails on it. Files journald made before keep
-    # root's group: a rotation starts new ones.
-    assert modes["loop"] == [
-        ["systemd-tmpfiles", "--create", "--prefix", "{{ base_journal_dir }}"],
-        ["journalctl", "--rotate"],
+    # /var/log/journal and fails on it.
+    assert modes["ansible.builtin.command"]["argv"] == [
+        "systemd-tmpfiles",
+        "--create",
+        "--prefix",
+        "{{ base_journal_dir }}",
     ]
+    # Files journald made before keep root's group: a rotation starts new ones.
+    rotate = tasks["Start new journal files"]
+    assert rotate["ansible.builtin.command"]["argv"] == ["journalctl", "--rotate"]
+    assert rotate["when"] == (
+        "base_journal_given is changed or 'Start new journal files' | pinka_owed"
+    )
+    assert modes["register"] == "base_journal_given"
     # Whenever the directory lacks journald's group or its setgid bit, also
     # where journald's restart or a person created it.
     assert modes["when"] == (
@@ -729,6 +739,7 @@ def test_the_journal_is_where_pinkas_settings_put_it_before_the_collector_starts
         < order.index("Name this machine's journal directory")
         < order.index("Find this machine's persistent journal")
         < order.index("Give this machine's persistent journal journald's group and modes")
+        < order.index("Start new journal files")
         < order.index("Find this machine's persistent journal again")
         < order.index("Check that this machine's persistent journal has journald's group")
     )

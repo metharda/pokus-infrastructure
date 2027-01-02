@@ -22,6 +22,8 @@
     owner: root
     group: root
     mode: "0755"
+  vars:
+    pinka_then: Enable and load the inference guard
   register: firewall_inference_guard_program
 
 - name: Write the inference guard's settings
@@ -31,6 +33,8 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Enable and load the inference guard
   register: firewall_inference_guard_spec
 
 - name: Install the inference guard's unit
@@ -40,6 +44,8 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Enable and load the inference guard
   register: firewall_inference_guard_unit
 
 - name: Enable and load the inference guard
@@ -49,6 +55,7 @@
     state: >-
       {{ 'restarted' if (firewall_inference_guard_program is changed
                          or firewall_inference_guard_spec is changed
-                         or firewall_inference_guard_unit is changed) else 'started' }}
-    daemon_reload: "{{ firewall_inference_guard_unit is changed }}"
+                         or firewall_inference_guard_unit is changed
+                         or 'Enable and load the inference guard' | pinka_owed) else 'started' }}
+    daemon_reload: true
   when: not ansible_check_mode or 'pinka-inference-guard.service' in pinka_present.units

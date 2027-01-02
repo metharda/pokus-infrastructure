@@ -210,10 +210,18 @@ apply, or for a part of it that is switched off now (`--tags`, another firewall
 backend, `install_nvidia_driver: skip`), stays in the file, and the service
 keeps its old settings, until a run applies that part again.
 
-This covers handlers only. A few services are restarted by a task soon after
-the change instead, for example the units of the telemetry and inference
-guards. A run that stops between the two leaves such a restart undone;
-`sudo systemctl restart` of the unit, or a reboot, makes up for it.
+A few restarts are not handlers, because what follows in the same run needs
+them: the telemetry, inference and split guards, the sockets of the GPU
+arbiter and the run-network helper, journald and its new journal files, and the
+platform when only its configuration changes. The file keeps those too, as names
+of tasks, until the task has succeeded. The same holds for the package index after a new apt
+repository, the SELinux labels of the research space and the request to restart
+WSL after a change of `wsl.conf`. The next run names them in its first lines.
+
+The rotation of secrets (`ansible/rotate.yml`) is not covered. Running one that
+stopped halfway again does not repair every case: an old Incus client
+certificate, for example, can stay trusted. Check by hand that the old secret
+is no longer accepted, and that the services use the new one.
 
 ## Errors inside bootstrap
 

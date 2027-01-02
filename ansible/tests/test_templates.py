@@ -920,7 +920,9 @@ def test_inference_guard_unit() -> None:
     assert unit["Unit"]["Before"] == "network-pre.target"
     switch = load_yaml(ROLES / "platform" / "tasks" / "switch.yml")
     reload = next(
-        t for t in switch if t["name"] == "Load the inference guard with the platform's clients"
+        t
+        for t in switch
+        if t["name"] == "Load the inference guard with the clients of the platform"
     )
     assert reload["ansible.builtin.systemd_service"]["state"] == "restarted"
 

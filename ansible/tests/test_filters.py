@@ -558,6 +558,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_golden_image_drifts",
         "pinka_golden_drift_report",
         "pinka_dpkg_packages",
+        "pinka_owed",
         "pinka_to_toml",
         "pinka_socket_specs",
         "pinka_unit_hardening",

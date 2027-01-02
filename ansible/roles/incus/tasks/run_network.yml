@@ -30,12 +30,16 @@
     group: root
     mode: "0644"
   loop: [pinka-run-network.socket, pinka-run-network@.service]
+  vars:
+    pinka_then: Enable the run-network helper's socket
   register: incus_run_network_units
 
 - name: Enable the run-network helper's socket
   ansible.builtin.systemd_service:
     name: pinka-run-network.socket
     enabled: true
-    state: "{{ 'restarted' if incus_run_network_units is changed else 'started' }}"
-    daemon_reload: "{{ incus_run_network_units is changed }}"
+    state: >-
+      {{ 'restarted' if (incus_run_network_units is changed
+                         or "Enable the run-network helper's socket" | pinka_owed) else 'started' }}
+    daemon_reload: true
   when: not ansible_check_mode or 'pinka-run-network.socket' in pinka_present.units

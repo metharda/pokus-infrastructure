@@ -292,7 +292,7 @@ def test_the_switch_migrates_checks_and_then_switches() -> None:
     entries = tasks("switch.yml")
     names = [t["name"] for t in entries]
     order = [
-        "Drain and stop the running release when its rendering changed",
+        "Stop the release when its rendering changed",
         "Run the new release's migrate hook",
         "Check schema restricted after the migration",
         "Switch current to the release and record it",
@@ -305,10 +305,28 @@ def test_the_switch_migrates_checks_and_then_switches() -> None:
     check = entries[2]["ansible.builtin.include_role"]
     assert check == {"name": "postgres", "tasks_from": "restricted_check"}
     assert (ROLES / "postgres" / "tasks" / "restricted_check.yml").is_file()
-    restart = entries[0]["when"][-1]
+    drain, done = entries[0]["block"]
+    assert drain["ansible.builtin.include_tasks"] == "stop.yml"
+    assert drain["when"] == ["platform_running.rc == 0", "not (platform_stopped | default(false))"]
+    # The target looks stopped while its services still start: the second stop asks nothing, and
+    # only it ends the record of the change.
+    argv = done["ansible.builtin.command"]["argv"]
+    assert "['systemctl', 'stop', 'pinka-platform.target']" in argv
+    assert "active_platform.units | map(attribute='name')" in argv  # it waits for each of them
+    assert "when" not in done
+    restart = entries[0]["when"]
+    assert "platform_switch.release_changed or platform_switch.content_changed" in restart
     for changed in ("accounts", "config", "secrets", "units"):
         assert f"platform_{changed}_written is changed" in restart
     assert "platform_principals is changed" in restart
+    assert f"or '{done['name']}' | pinka_owed" in restart
+    results = [f"platform_{n}_written" for n in ("accounts", "config", "secrets", "units")]
+    writers = [
+        t for t in tasks("render.yml") if t.get("register") in (*results, "platform_principals")
+    ]
+    assert len(writers) == 5
+    for task in writers:
+        assert task["vars"] == {"pinka_then": done["name"]}, task["name"]
 
 
 def test_the_platform_is_never_started_before_the_end_of_the_play() -> None:

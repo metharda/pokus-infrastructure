@@ -1,4 +1,4 @@
-"""Handlers that a run did not reach run in the next one.
+"""Handlers and restarts that a run did not reach run in the next one.
 
 Real ansible-playbook runs of a small role against localhost, with the
 callback, the filter and the shared tasks the roles import. The role's files are
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -93,6 +94,50 @@ PLAY = """
         name: demo
       when: twice | default(false) | bool
 """
+RESTARTS = """
+- name: Write the rules
+  ansible.builtin.copy:
+    content: "{{ text | default('new') }}"
+    dest: "{{ base }}/rules"
+    mode: "0600"
+  vars:
+    pinka_then: Load them
+  register: demo_rules
+
+- name: Write the unit
+  ansible.builtin.copy:
+    content: "{{ item }}"
+    dest: "{{ base }}/unit-{{ item }}"
+    mode: "0600"
+  loop: [a, b]
+  vars:
+    pinka_then: [Load them, Start it]
+  register: demo_unit
+
+- name: Not for this host
+  ansible.builtin.debug:
+    msg: never
+  when: false
+  vars:
+    pinka_then: Never
+
+- name: Stop here
+  ansible.builtin.shell: "{{ stop | default('true') }}"
+  changed_when: false
+
+- name: Load them
+  ansible.builtin.shell: "test ! -e {{ base }}/broken && echo {{ how }} >> {{ base }}/log"
+  changed_when: false
+  vars:
+    how: >-
+      {{ 'restarted' if (demo_rules is changed or demo_unit is changed
+                         or 'Load them' | pinka_owed) else 'started' }}
+
+- name: Start it
+  ansible.builtin.shell: "echo it >> {{ base }}/log"
+  changed_when: false
+  when: (demo_unit is changed or 'Start it' | pinka_owed) and not (absent | default(false) | bool)
+"""
 PART = """
 - name: The part
   ansible.builtin.include_tasks: part.yml
@@ -116,16 +161,17 @@ class Lab:
     Args:
         base: The test's folder.
         part: The role's tasks are in part.yml, which its main.yml includes.
+        tasks: The role's tasks.
     """
 
-    def __init__(self, base: Path, part: bool = False) -> None:
+    def __init__(self, base: Path, part: bool = False, tasks: str = TASKS) -> None:
         self.base = base
         self.state = base / "state"
         self.state.mkdir()
         self.pending = self.state / "pending-handlers.json"
         self.log = base / "log"
         role = base / "play" / "roles" / "demo"
-        for name, text in (("tasks", TASKS), ("handlers", HANDLERS)):
+        for name, text in (("tasks", tasks), ("handlers", HANDLERS)):
             (role / name).mkdir(parents=True)
             (role / name / "main.yml").write_text(text, encoding="utf-8")
         if part:
@@ -196,6 +242,12 @@ class Lab:
         document = json.loads(self.pending.read_text(encoding="utf-8"))
         assert document["schema_version"] == 1
         names = document["handlers"]
+        assert isinstance(names, list)
+        return names
+
+    def owed(self) -> list[str]:
+        """The tasks on record."""
+        names = json.loads(self.pending.read_text(encoding="utf-8"))["tasks"]
         assert isinstance(names, list)
         return names
 
@@ -370,7 +422,16 @@ def test_a_link_in_place_of_the_new_file_is_not_followed(lab: Lab) -> None:
 
 
 @pytest.mark.parametrize(
-    "text", ["", "{", "[]", '{"handlers": 3}', '{"handlers": "ab"}', '{"schema_version": 1}']
+    "text",
+    [
+        "",
+        "{",
+        "[]",
+        '{"handlers": 3}',
+        '{"handlers": "ab"}',
+        '{"schema_version": 1}',
+        '{"handlers": [], "tasks": "ab"}',
+    ],
 )
 def test_a_file_that_cannot_be_read_is_named_and_written_anew(lab: Lab, text: str) -> None:
     lab.pending.write_text(text, encoding="utf-8")
@@ -378,6 +439,216 @@ def test_a_file_that_cannot_be_read_is_named_and_written_anew(lab: Lab, text: st
     assert "cannot be read" in output.replace("\n", " ")
     assert lab.handled() == ["check", "reload", "plain"]
     assert lab.names() == []
+
+
+@pytest.fixture
+def restarts(tmp_path: Path) -> Lab:
+    return Lab(tmp_path, tasks=RESTARTS)
+
+
+def test_a_failed_run_leaves_its_restarts_to_the_next_run(restarts: Lab) -> None:
+    restarts.run(ok=False, stop="false")
+    assert restarts.handled() == []
+    assert restarts.owed() == ["Load them", "Start it"]
+    # Every file is as it should be, so only the record brings the restarts back.
+    assert "reaches them: Load them, Start it." in restarts.run()
+    assert restarts.handled() == ["restarted", "it"]
+    assert restarts.owed() == []
+    assert "An earlier run" not in restarts.run()
+    assert restarts.handled() == ["started"]
+    assert restarts.owed() == []
+
+
+def test_a_killed_run_leaves_its_restarts_to_the_next_run(restarts: Lab) -> None:
+    started = restarts.base / "started"
+    with subprocess.Popen(
+        **restarts.command(stop=f"touch {started}; sleep 60"),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    ) as run:
+        for _ in range(600):
+            if started.exists():
+                break
+            time.sleep(0.1)
+        os.killpg(run.pid, 9)
+    assert started.exists() and restarts.handled() == []
+    restarts.run()
+    assert restarts.handled() == ["restarted", "it"]
+    assert restarts.owed() == []
+
+
+def test_a_change_that_stops_halfway_leaves_its_restart(restarts: Lab) -> None:
+    (restarts.base / "unit-b").mkdir()  # the loop writes unit-a, then fails at unit-b
+    restarts.run(ok=False)
+    (restarts.base / "unit-b").rmdir()
+    (restarts.base / "unit-b").write_text("b", encoding="utf-8")
+    (restarts.base / "unit-b").chmod(0o600)
+    restarts.run()
+    assert restarts.handled() == ["restarted", "it"]
+    assert restarts.owed() == []
+
+
+def test_a_restart_that_fails_or_is_skipped_stays_on_record(restarts: Lab) -> None:
+    (restarts.base / "broken").touch()
+    restarts.run(ok=False)
+    assert restarts.owed() == ["Load them", "Start it"]
+    (restarts.base / "broken").unlink()
+    restarts.run(absent="true")
+    assert restarts.handled() == ["restarted"]
+    assert restarts.owed() == ["Start it"]
+    restarts.run()
+    assert restarts.handled() == ["started", "it"]
+    assert restarts.owed() == []
+
+
+def test_a_change_of_one_file_owes_what_acts_on_it_only(restarts: Lab) -> None:
+    restarts.run()
+    assert restarts.handled() == ["restarted", "it"]
+    restarts.run(ok=False, text="newer", stop="false")
+    assert restarts.owed() == ["Load them"]
+
+
+def test_restarts_in_check_mode_and_without_the_state_directory(restarts: Lab) -> None:
+    restarts.run(ok=False, stop="false")
+    before = restarts.pending.read_bytes()
+    said = "acted on it; they do so when this run reaches them: Load them, Start it."
+    assert said in restarts.run("--check")
+    assert restarts.pending.read_bytes() == before
+    restarts.pending.unlink()
+    restarts.state.rmdir()
+    restarts.run(text="newer")
+    assert restarts.handled() == ["restarted"]
+    assert not restarts.state.exists()
+
+
+def test_a_part_that_runs_only_for_a_restart_and_a_role_applied_twice(tmp_path: Path) -> None:
+    # As the platform is stopped: a block whose condition asks, with an included file and then the
+    # task on record.
+    part = """
+- name: Write a secret
+  ansible.builtin.copy: {content: new, dest: "{{ base }}/secret", mode: "0600"}
+  vars:
+    pinka_then: Note it
+  register: demo_secret
+  no_log: true
+
+- name: Stop here
+  ansible.builtin.shell: "{{ stop | default('true') }}"
+  changed_when: false
+
+- name: Stop it for the change
+  when: demo_secret is changed or 'Note it' | pinka_owed
+  block:
+    - name: Stop it
+      ansible.builtin.include_tasks: stop.yml
+
+    - name: Note it
+      ansible.builtin.command: "true"
+      changed_when: true
+"""
+    lab = Lab(tmp_path, tasks=part)
+    (tmp_path / "play" / "roles" / "demo" / "tasks" / "stop.yml").write_text(
+        '- name: Stop\n  ansible.builtin.shell: "echo stop >> {{ base }}/log"\n', encoding="utf-8"
+    )
+    lab.run(ok=False, stop="false")
+    assert lab.handled() == [] and lab.owed() == ["Note it"]
+    lab.run(twice="true")
+    assert lab.handled() == ["stop"] and lab.owed() == []
+    lab.run(twice="true")
+    assert lab.handled() == []
+
+
+def test_a_record_from_before_the_restarts_is_read(restarts: Lab) -> None:
+    restarts.pending.write_text('{"schema_version": 1, "handlers": ["Plain"]}', encoding="utf-8")
+    assert "cannot be read" not in restarts.run()
+    assert restarts.names() == ["Plain"] and restarts.owed() == []
+
+
+def test_the_filter_says_what_is_owed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PINKA_OWED_TASKS", json.dumps(["Load them"]))
+    assert pinka.owed("Load them") is True
+    assert pinka.owed("Start it") is False
+    monkeypatch.delenv("PINKA_OWED_TASKS")
+    assert pinka.owed("Load them") is False
+
+
+BLOCKS = ("block", "rescue", "always", "tasks", "pre_tasks", "post_tasks")
+# A condition of check mode only: what the change before it would have made is not there.
+CHECK_ONLY = re.compile(r"not \(ansible_check_mode and \w+ is changed\)")
+CHANGED = re.compile(r"\b(\w+)(?: is changed|\.changed)\b")
+OWED = re.compile(r"""(?:'([^']+)'|"([^"]+)") \| pinka_owed""")
+# These act on a registered change too, but a run that stops before them loses nothing.
+NOTHING_LOST = {
+    "Run doctor's periodic checks once",  # the timer runs them too
+    "Show what a real run would record (check mode)",
+}
+
+
+def every_task(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every task of a list, of its plays and of their blocks."""
+    found = []
+    for task in tasks:
+        found.append(task)
+        for part in BLOCKS:
+            found += every_task(task.get(part) or [])
+    return found
+
+
+def words(value: Any) -> str:
+    """Every string of a task but those of its blocks and of changed_when."""
+    if isinstance(value, dict):
+        kept = [v for k, v in value.items() if k not in (*BLOCKS, "changed_when", "name")]
+        return "\n".join(words(v) for v in kept)
+    if isinstance(value, list):
+        return "\n".join(words(v) for v in value)
+    return str(value)
+
+
+def then(task: dict[str, Any]) -> list[str]:
+    names = task.get("vars", {}).get("pinka_then", [])
+    return [names] if isinstance(names, str) else names
+
+
+def test_a_task_that_acts_on_a_change_also_acts_on_one_of_an_earlier_run() -> None:
+    """A restart that hangs on a registered result alone is lost when a run stops before it."""
+    files = {
+        path: every_task(tasks)
+        for path in [*ANSIBLE.glob("*.yml"), *ROLES.glob("*/tasks/*.yml")]
+        if isinstance(tasks := load_yaml(path), list)
+    }
+    names = [task.get("name") for tasks in files.values() for task in tasks]
+    noted = {name for tasks in files.values() for task in tasks for name in then(task)}
+    asked = set()
+    for path, tasks in files.items():
+        # A registered result is known in its role only.
+        role = [task for other in files if other.parent == path.parent for task in files[other]]
+        for task in tasks:
+            text = CHECK_ONLY.sub("", words(task))
+            owed = {a or b for a, b in OWED.findall(text)}
+            asked |= owed
+            if task.get("name") in NOTHING_LOST:
+                continue
+            for result in CHANGED.findall(text):
+                writers = [t for t in role if t.get("register") == result]
+                assert writers, (path.name, task["name"], result)
+                for writer in writers:
+                    assert owed & set(then(writer)), (path.name, task["name"], writer["name"])
+    # The record knows a task by its name alone, and someone asks for each.
+    assert noted == asked
+    assert [name for name in noted if names.count(name) != 1] == []
+
+
+def test_no_reload_of_systemd_depends_on_a_change_of_this_run() -> None:
+    """The unit file may have been written by an earlier run."""
+    reloads = [
+        (path.parts[-3], task["name"], task["ansible.builtin.systemd_service"]["daemon_reload"])
+        for path in ROLES.glob("*/tasks/*.yml")
+        for task in every_task(load_yaml(path) or [])
+        if "daemon_reload" in task.get("ansible.builtin.systemd_service", {})
+    ]
+    assert len(reloads) > 20
+    assert [found for found in reloads if found[2] is not True] == []
 
 
 def test_the_filter_names_what_the_role_knows() -> None:

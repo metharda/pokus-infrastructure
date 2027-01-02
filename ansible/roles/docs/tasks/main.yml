@@ -58,12 +58,11 @@
     owner: root
     group: root
     mode: "0644"
-  register: docs_unit_file
 
 - name: Run the documentation service while a release is configured
   ansible.builtin.systemd_service:
     name: "{{ docs_unit }}"
     enabled: "{{ docs_release is not none }}"
     state: "{{ 'started' if docs_release is not none else 'stopped' }}"
-    daemon_reload: "{{ docs_unit_file is changed }}"
+    daemon_reload: true
   when: not ansible_check_mode or docs_unit in pinka_present.units

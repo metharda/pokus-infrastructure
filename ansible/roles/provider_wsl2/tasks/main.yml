@@ -13,7 +13,15 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Decide whether WSL has to restart
   register: provider_wsl2_conf_file
+
+# In a fact: once this task has run, the request counts as made. It follows at
+# once, and always fails the run, so no later task could note that it was made.
+- name: Decide whether WSL has to restart
+  ansible.builtin.set_fact:
+    provider_wsl2_restart: "{{ provider_wsl2_conf_file is changed or 'Decide whether WSL has to restart' | pinka_owed }}"
 
 - name: Ask for a WSL restart when wsl.conf changed or systemd is not PID 1
   ansible.builtin.include_role:
@@ -21,12 +29,12 @@
   vars:
     bootstrap_signal_code: 75
     bootstrap_signal_message: >-
-      {{ 'wsl.conf changed' if provider_wsl2_conf_file is changed else 'systemd is not PID 1' }}.
+      {{ 'wsl.conf changed' if provider_wsl2_restart else 'systemd is not PID 1' }}.
       On the Windows side run: wsl --terminate {{ provider_wsl2_distro_name }}
       Then open the distribution again and re-run bootstrap.
   when:
     - not ansible_check_mode
-    - provider_wsl2_conf_file is changed or not host_profile.init.systemd
+    - provider_wsl2_restart | bool or not host_profile.init.systemd
 
 - name: Add the WSL GPU libraries to the dynamic linker path
   # TODO(verify): NVIDIA's current CUDA-on-WSL guide for the library path the

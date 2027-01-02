@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import posixpath
 import re
 import secrets
@@ -1857,6 +1858,18 @@ def unreached_handlers(noted: str, handlers: str, among: Sequence[str] = ()) -> 
     return [str(name) for name in json.loads(noted or "[]") if name in known]
 
 
+def owed(task: str) -> bool:
+    """Whether the task of this name still has to act on a change, of this run or an earlier one.
+
+    Args:
+        task: The name of a task that others name in ``pinka_then``.
+
+    Returns:
+        What the callback pinka_pending_handlers keeps (false where it is not enabled).
+    """
+    return task in json.loads(os.environ.get("PINKA_OWED_TASKS") or "[]")
+
+
 class FilterModule:
     """Ansible filter plugin entry point."""
 
@@ -1917,4 +1930,5 @@ class FilterModule:
             "pinka_tailnet_peers": tailnet_peers,
             "pinka_parents": parents,
             "pinka_unreached_handlers": unreached_handlers,
+            "pinka_owed": owed,
         }

@@ -2,7 +2,8 @@
 #
 # The switch, after the rendering is applied. A running release that only
 # its rendering changes for (accounts, configuration, secrets, the principals
-# and endpoints files, units) is drained and stopped now; a new release or new
+# and endpoints files, units), in this run or in an earlier one that stopped
+# before this point, is drained and stopped now; a new release or new
 # content stopped it before render.yml changed anything. Then the new
 # release's migrate hook (a new release only), the restricted-schema revoke
 # and check, the atomic switch of current and the units enabled in
@@ -10,15 +11,30 @@
 # health hook at the end of the play. A failed migrate hook or a forbidden
 # grant in schema restricted ends the deployment with the platform stopped.
 
-- name: Drain and stop the running release when its rendering changed
-  ansible.builtin.include_tasks: stop.yml
-  when:
-    - platform_running.rc == 0
-    - not (platform_stopped | default(false))
-    - >-
-      platform_accounts_written is changed or platform_config_written is changed
-      or platform_secrets_written is changed or platform_principals is changed
-      or platform_units_written is changed
+- name: Stop the release when its rendering changed
+  when: >-
+    platform_switch.release_changed or platform_switch.content_changed
+    or platform_accounts_written is changed or platform_config_written is changed
+    or platform_secrets_written is changed or platform_principals is changed
+    or platform_units_written is changed
+    or 'Stop what still runs of the platform with its old configuration' | pinka_owed
+  block:
+    - name: Drain and stop the running release when its rendering changed
+      ansible.builtin.include_tasks: stop.yml
+      when:
+        - platform_running.rc == 0
+        - not (platform_stopped | default(false))
+
+    # The target is active only once all its services have started: after a boot
+    # or a pinka start, some can run while it still looks stopped. This ends
+    # those too, and takes back the start under way. It names every unit,
+    # because systemctl waits only for the units it is given, and the target
+    # stops before its services. Where the release was stopped already, above
+    # or before the change, there is nothing left to do.
+    - name: Stop what still runs of the platform with its old configuration
+      ansible.builtin.command:
+        argv: "{{ ['systemctl', 'stop', 'pinka-platform.target'] + (active_platform.units | map(attribute='name') | list) }}"
+      changed_when: true
 
 - name: Run the new release's migrate hook
   ansible.builtin.command:
@@ -38,6 +54,8 @@
 - name: Switch current to the release and record it
   ansible.builtin.command:
     argv: ["{{ platform_tool }}", deploy, activate, --run, "{{ platform_plan.run_dir }}"]
+  vars:
+    pinka_then: Load the inference guard with the clients of the platform
   register: platform_activate
   changed_when: (platform_activate.stdout | from_json).changed
 
@@ -51,10 +69,10 @@
 
 # The new release's controller and inference broker reach the inference API
 # from now on (ADR-0016); the guard resolves their UIDs when it loads.
-- name: Load the inference guard with the platform's clients
+- name: Load the inference guard with the clients of the platform
   ansible.builtin.systemd_service:
     name: pinka-inference-guard.service
     state: restarted
   when:
-    - platform_activate is changed
+    - platform_activate is changed or 'Load the inference guard with the clients of the platform' | pinka_owed
     - "'pinka-inference-guard.service' in pinka_present.units or not ansible_check_mode"

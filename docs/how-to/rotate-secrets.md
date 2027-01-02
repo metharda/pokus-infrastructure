@@ -58,8 +58,14 @@ sudo ANSIBLE_CONFIG=$PWD/ansible.cfg /opt/pinka/ansible-venv/bin/ansible-playboo
   -i inventory/hosts.yml rotate.yml -e machine=<machine> --ask-vault-pass --tags postgres,incus
 ```
 
-`<machine>` is this lab host's host_vars file. The play stops
-`pinka-lab.target`, then:
+`<machine>` is this lab host's host_vars file.
+
+!!! warning "A rotation that stopped halfway"
+    Running it again does not repair every case: an old Incus client
+    certificate, for example, can stay trusted. Check by hand that the old
+    secret is no longer accepted, and that the services use the new one.
+
+The play stops `pinka-lab.target`, then:
 
 - `postgres`: sets a new superuser password while the old one still works
   (the new one is staged in

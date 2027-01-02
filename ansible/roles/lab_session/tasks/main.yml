@@ -72,13 +72,12 @@
     group: root
     mode: "0644"
   loop: "{{ lab_session_units }}"
-  register: lab_session_unit_files
 
 - name: Enable the health gate and the session record
   ansible.builtin.systemd_service:
     name: "{{ item }}"
     enabled: true
-    daemon_reload: "{{ lab_session_unit_files is changed }}"
+    daemon_reload: true
   loop: [pinka-health-gate.service, pinka-session-start.service]
   when: not ansible_check_mode or item in pinka_present.units
 
@@ -90,7 +89,6 @@
     group: root
     mode: "0644"
   loop: "{{ lab_session_expiry_units }}"
-  register: lab_session_expiry_files
   when: lab_session_window_expiry
 
 - name: Run the maintenance window expiry timer (staging on shared hardware)
@@ -98,7 +96,7 @@
     name: pinka-window-expiry.timer
     enabled: true
     state: started
-    daemon_reload: "{{ lab_session_expiry_files is changed }}"
+    daemon_reload: true
   when:
     - lab_session_window_expiry
     - not ansible_check_mode or 'pinka-window-expiry.timer' in pinka_present.units

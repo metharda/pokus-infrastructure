@@ -15,6 +15,8 @@
     setype: "{{ item.setype }}"
     state: present
   loop: "{{ mac_selinux_fcontexts }}"
+  vars:
+    pinka_then: Apply the file contexts to the research space
   register: mac_fcontext
 
 - name: Apply the file contexts to the research space
@@ -22,4 +24,6 @@
     argv: [restorecon, -R, -v, "{{ pinka_root }}"]
   register: mac_restorecon
   changed_when: mac_restorecon.stdout | length > 0
-  when: mac_fcontext is changed or mac_restorecon_always | bool
+  when: >-
+    mac_fcontext is changed or mac_restorecon_always | bool
+    or 'Apply the file contexts to the research space' | pinka_owed

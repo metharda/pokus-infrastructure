@@ -27,6 +27,8 @@
     signed_by: >-
       /etc/apt/keyrings/pinka-{{ pkg_repo_name }}.{{ 'asc' if (pkg_key_content.content | b64decode).startswith('-----BEGIN')
       else 'gpg' }}
+  vars:
+    pinka_then: Refresh the apt package index
   register: pkg_apt_repo
 
 - name: Refresh the apt package index
@@ -34,4 +36,4 @@
   # after this in the same run.
   ansible.builtin.apt:  # noqa: no-handler
     update_cache: true
-  when: pkg_apt_repo is changed
+  when: pkg_apt_repo is changed or 'Refresh the apt package index' | pinka_owed

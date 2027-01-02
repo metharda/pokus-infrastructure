@@ -13,6 +13,8 @@
     owner: root
     group: root
     mode: "0755"
+  vars:
+    pinka_then: Enable and load the split guard
   register: firewall_split_guard_program
 
 - name: Write the split guard's settings
@@ -22,6 +24,8 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Enable and load the split guard
   register: firewall_split_guard_spec
 
 - name: Install the split guard's unit
@@ -31,6 +35,8 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Enable and load the split guard
   register: firewall_split_guard_unit
 
 # A pairing made before the peer's address was recorded loads the guard
@@ -42,6 +48,7 @@
     state: >-
       {{ 'restarted' if (firewall_split_guard_program is changed
                          or firewall_split_guard_spec is changed
-                         or firewall_split_guard_unit is changed) else 'started' }}
-    daemon_reload: "{{ firewall_split_guard_unit is changed }}"
+                         or firewall_split_guard_unit is changed
+                         or 'Enable and load the split guard' | pinka_owed) else 'started' }}
+    daemon_reload: true
   when: not ansible_check_mode or 'pinka-split-guard.service' in pinka_present.units

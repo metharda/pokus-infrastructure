@@ -84,6 +84,8 @@
   loop: "{{ active_platform.accounts }}"
   loop_control:
     label: "{{ item.name }}"
+  vars:
+    pinka_then: Stop what still runs of the platform with its old configuration
   register: platform_accounts_written
 
 - name: Create the platform's directories
@@ -107,6 +109,8 @@
   loop: "{{ active_platform.config_files }}"
   loop_control:
     label: "{{ item.path }}"
+  vars:
+    pinka_then: Stop what still runs of the platform with its old configuration
   register: platform_config_written
 
 - name: Write the services' secrets
@@ -119,6 +123,8 @@
   loop: "{{ active_platform.secrets }}"
   loop_control:
     label: "{{ item.path }}"
+  vars:
+    pinka_then: Stop what still runs of the platform with its old configuration
   register: platform_secrets_written
   no_log: true
 
@@ -136,6 +142,8 @@
 - name: Write the principals and endpoints files
   ansible.builtin.command:
     argv: ["{{ platform_tool }}", deploy, principals, --run, "{{ platform_plan.run_dir }}"]
+  vars:
+    pinka_then: Stop what still runs of the platform with its old configuration
   register: platform_principals
   changed_when: (platform_principals.stdout | from_json).changed
 
@@ -194,6 +202,8 @@
   loop: "{{ active_platform.units }}"
   loop_control:
     label: "{{ item.name }}"
+  vars:
+    pinka_then: Stop what still runs of the platform with its old configuration
   register: platform_units_written
   notify: Reload systemd for the platform
 

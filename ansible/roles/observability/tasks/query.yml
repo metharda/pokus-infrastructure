@@ -41,12 +41,11 @@
     group: root
     mode: "0644"
   loop: [pinka-otlp-agent.socket, pinka-otlp-agent.service]
-  register: observability_agent_units
 
 - name: Enable and start the agent OTLP socket
   ansible.builtin.systemd_service:
     name: pinka-otlp-agent.socket
     enabled: true
     state: started
-    daemon_reload: "{{ observability_agent_units is changed }}"
+    daemon_reload: true
   when: not ansible_check_mode or 'pinka-otlp-agent.socket' in pinka_present.units

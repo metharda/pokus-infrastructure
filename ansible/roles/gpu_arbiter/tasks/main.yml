@@ -61,6 +61,8 @@
     group: root
     mode: "0644"
   loop: "{{ gpu_arbiter_units }}"
+  vars:
+    pinka_then: Start the arbiter's socket
   register: gpu_arbiter_unit_files
 
 - name: Stop and disable contract v1's deploy helper
@@ -88,7 +90,9 @@
 - name: Start the arbiter's socket
   ansible.builtin.systemd_service:
     name: pinka-gpu-arbiter.socket
-    state: "{{ 'restarted' if gpu_arbiter_unit_files.changed else 'started' }}"
+    state: >-
+      {{ 'restarted' if (gpu_arbiter_unit_files is changed
+                         or "Start the arbiter's socket" | pinka_owed) else 'started' }}
   when: not ansible_check_mode or 'pinka-gpu-arbiter.socket' in pinka_present.units
 
 # Bootstrap ends with vLLM serving the chosen deployment: the

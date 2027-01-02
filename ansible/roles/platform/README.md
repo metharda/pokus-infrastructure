@@ -97,7 +97,8 @@ command `/usr/local/libexec/pinka/pinka-platform`):
    through the `active_platform` role.
 9. **Switch** (`tasks/switch.yml`): a running release is drained and
    stopped now if step 8 changed its accounts, configuration, secrets,
-   units, or its `principals.json` and `endpoints.toml`; a new release's
+   units, or its `principals.json` and `endpoints.toml`, in this run or in
+   an earlier one that stopped before this point; a new release's
    `migrate` hook runs and, with a database, schema `restricted` is checked
    (a failure of either ends the deployment with the platform stopped);
    then `deploy activate` writes the `current` links,

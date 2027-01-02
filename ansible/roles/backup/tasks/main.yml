@@ -216,14 +216,13 @@
     label: "{{ item.0.name }}.{{ item.1 }}"
   vars:
     backup_job: "{{ item.0 }}"
-  register: backup_units
 
 - name: Enable the timers of the configured jobs and disable the others
   ansible.builtin.systemd_service:
     name: "{{ item.name }}.timer"
     enabled: "{{ item.enabled | bool }}"
     state: "{{ 'started' if item.enabled | bool else 'stopped' }}"
-    daemon_reload: "{{ backup_units is changed }}"
+    daemon_reload: true
   loop: "{{ backup_jobs }}"
   loop_control:
     label: "{{ item.name }}.timer"

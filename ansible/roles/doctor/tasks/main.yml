@@ -384,7 +384,7 @@
     name: pinka-doctor.timer
     enabled: true
     state: started
-    daemon_reload: "{{ doctor_periodic_units is changed }}"
+    daemon_reload: true
   when: not ansible_check_mode
 
 - name: Read doctor's periodic report

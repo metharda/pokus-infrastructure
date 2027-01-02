@@ -69,6 +69,8 @@
     owner: root
     group: root
     mode: "0644"
+  vars:
+    pinka_then: Restart journald with these settings
   register: base_journald
 
 - name: Restart journald with these settings
@@ -77,7 +79,7 @@
   ansible.builtin.systemd_service:  # noqa: no-handler
     name: systemd-journald
     state: restarted
-  when: base_journald is changed
+  when: base_journald is changed or 'Restart journald with these settings' | pinka_owed
 
 - name: Find the persistent journal
   ansible.builtin.stat:
@@ -119,14 +121,20 @@
 
 - name: Give this machine's persistent journal journald's group and modes
   ansible.builtin.command:
-    argv: "{{ item }}"
-  loop:
-    - [systemd-tmpfiles, --create, --prefix, "{{ base_journal_dir }}"]
-    - [journalctl, --rotate]
+    argv: [systemd-tmpfiles, --create, --prefix, "{{ base_journal_dir }}"]
+  vars:
+    pinka_then: Start new journal files
+  register: base_journal_given
   changed_when: true
   when: >-
     base_journal.stat.exists
     and (base_journal.stat.gr_name | default('') != 'systemd-journal' or not base_journal.stat.isgid)
+
+- name: Start new journal files
+  ansible.builtin.command:
+    argv: [journalctl, --rotate]
+  changed_when: true
+  when: base_journal_given is changed or 'Start new journal files' | pinka_owed
 
 - name: Find this machine's persistent journal again
   ansible.builtin.stat:
@@ -188,11 +196,10 @@
     owner: root
     group: root
     mode: "0644"
-  register: base_services_slice
 
 # Now, not in a handler: Docker and the lab units place themselves in the slice
 # later in this play. A running slice takes a changed CPU set at the next lab
 # start (doctor check resources.cpusets reports the difference).
 - name: Load the slice of the lab services
   ansible.builtin.systemd_service:
-    daemon_reload: "{{ base_services_slice is changed }}"
+    daemon_reload: true

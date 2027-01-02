@@ -52,14 +52,13 @@
     owner: root
     group: root
     mode: "0644"
-  register: provider_baremetal_inhibitor
   when: power_policy == 'lab_session_inhibit'
 
 - name: Let pinka-lab.target pull in the sleep inhibitor
   ansible.builtin.systemd_service:
     name: pinka-sleep-inhibit.service
     enabled: true
-    daemon_reload: "{{ provider_baremetal_inhibitor is changed }}"
+    daemon_reload: true
   when:
     - power_policy == 'lab_session_inhibit'
     - not ansible_check_mode or 'pinka-sleep-inhibit.service' in pinka_present.units
