@@ -722,6 +722,7 @@ class Context:
         keep_for_data: Components that stay because they hold kept data, with why.
         incus_listed: Incus answered every question (plan_incus), so the plan knows all it holds.
         incus_unread: Why the plan does not know what Incus holds, or "".
+        packages_unread: Why the plan does not know which packages are installed, or "".
         incus_note: What the plan says of Incus's data beside whose it is.
         personal_networks: The researchers' networks in Incus, whosever they are.
         docker_root: Docker's data root (``docker info``), /var/lib/docker by default.
@@ -730,6 +731,7 @@ class Context:
     incus_listed = False
     incus_note = ""
     incus_unread = ""
+    packages_unread = ""
     personal_networks: Sequence[str] = ()
 
     def __init__(self, host: Host, params: Mapping[str, Any]) -> None:
@@ -1725,14 +1727,28 @@ def plan_tailscale(ctx: Context) -> list[Item]:
     return items
 
 
-def installed_packages(ctx: Context) -> dict[str, str]:
-    """The installed packages and their versions, from the package manager."""
-    rc, out, _ = ctx.host.run(ctx.family["list"])
-    found = {}
-    for line in out.splitlines() if rc == 0 else []:
-        parts = line.split(None, 1)
-        if len(parts) == 2:  # noqa: PLR2004 - name and version
-            found[parts[0]] = parts[1].strip()
+class PackagesUnreadError(Exception):
+    """The package manager did not list the packages: which are installed is not known."""
+
+
+def listed_packages(ctx: Context) -> dict[str, bool]:
+    """The packages the package manager lists, and whether each is installed.
+
+    dpkg also lists a package that was removed and not purged, for its
+    configuration only (state config-files): that one is not installed.
+
+    Raises:
+        PackagesUnreadError: The listing failed. It never counts as "none".
+    """
+    rc, out, err = ctx.host.run(ctx.family["list"])
+    if rc != 0:
+        raise PackagesUnreadError(said_by(ctx.family["list"][0], error_line(rc, out, err)))
+    found: dict[str, bool] = {}
+    for line in out.splitlines():
+        name, _, state = [*line.split(), "", "", ""][:3]
+        if name:
+            # A name of two architectures is installed when one of them is.
+            found[name] = found.get(name, False) or state != "config-files"
     return found
 
 
@@ -1837,7 +1853,7 @@ def plan_holds_and_repos(
 def plan_packages(ctx: Context) -> list[Item]:
     """Holds first, then repositories and keys, then pinka's packages, then their dependencies."""
     host, family, items = ctx.host, ctx.family, []
-    installed = installed_packages(ctx)
+    listed = listed_packages(ctx)
     removed_components = [
         c for c in COMPONENTS if ctx.origin(c) == "unknown" and c in ctx.remove_components
     ]
@@ -1864,7 +1880,8 @@ def plan_packages(ctx: Context) -> list[Item]:
             items.append(
                 item("packages", "package", name, "keep", "a file requirement, not a package name")
             )
-        elif name not in installed:
+        elif name not in listed or (not listed[name] and purge_kept(ctx, name)):
+            # Not there, or removed already with only a configuration that stays.
             continue
         elif name in ctx.names["never_remove_packages"]:
             items.append(
@@ -1882,7 +1899,10 @@ def plan_packages(ctx: Context) -> list[Item]:
         else:
             items.append(package_item(ctx, name))
     removing = any(i["kind"] == "package" and i["action"] == "remove" for i in items)
-    if ctx.usable and removing:
+    # An earlier run that removed some of the packages may have left dependencies.
+    removed_before = any(not n.startswith("/") and not listed.get(n) for n in names)
+    dependencies = ctx.usable and (removing or removed_before)
+    if dependencies:
         items.append(
             item(
                 "packages",
@@ -1899,7 +1919,7 @@ def plan_packages(ctx: Context) -> list[Item]:
                 ),
             )
         )
-    if removing and not ctx.purge:
+    if (removing or dependencies) and not ctx.purge:
         guarded = guard_candidates(ctx)
         items.insert(
             0,
@@ -2942,6 +2962,15 @@ def kept_incus(ctx: Context) -> tuple[bool, list[str]]:
     return gone, [i for i in ctx.names["incus"]["descriptions"] if data and i in noted]
 
 
+def primary_users(ctx: Context, gid: str) -> list[str]:
+    """The accounts that stay and have a group as their primary one: the group cannot go."""
+    before = set(ctx.pre.get("users") or [])
+    going = {n for n in accounts_to_go(ctx) if n not in before}
+    return sorted(
+        name for name, entry in ctx.passwd.items() if entry[2] == gid and name not in going
+    )
+
+
 def group_item(ctx: Context, name: str, why: str) -> Item:
     """A group uninstall would remove: with --purge-data it goes, else it stays with the data.
 
@@ -2952,6 +2981,10 @@ def group_item(ctx: Context, name: str, why: str) -> Item:
         (c for c, names in sorted(ctx.names["component_groups"].items()) if name in names), ""
     )
     if ctx.purge and not (component and not ctx.removes(component)):
+        users = primary_users(ctx, ctx.groups[name][1])
+        if users:
+            stays = f"{why}; stays: it is the primary group of {', '.join(users)}, which stays"
+            return item("accounts", "group", name, "keep", stays)
         return item("accounts", "group", name, "remove", why)
     if ctx.purge:
         named = ctx.usable or component in ctx.remove_components
@@ -3459,7 +3492,10 @@ def build_plan(ctx: Context) -> dict[str, Any]:
     """The whole plan, in removal order."""
     items: list[Item] = ctx.planned
     for phase in PHASES:
-        items += PLANNERS[phase](ctx)
+        try:
+            items += PLANNERS[phase](ctx)
+        except PackagesUnreadError as unread:
+            ctx.packages_unread = str(unread)
     for it in items:
         rule_item(ctx, it)
     refusal = ""
@@ -3467,6 +3503,12 @@ def build_plan(ctx: Context) -> dict[str, Any]:
         refusal = (
             "--remove-component applies only on a host without a usable install record; "
             "this host's record says what pinka installed"
+        )
+    if ctx.packages_unread:
+        refusal = (
+            "the package manager does not list the installed packages "
+            f"({ctx.packages_unread}), so uninstall cannot tell which of pinka's are there. "
+            "Nothing is changed. Repair it, then run the uninstall again"
         )
     problems = lab_root_identity_problems(ctx)
     if problems:
@@ -3743,21 +3785,87 @@ def plan_text(plan: Mapping[str, Any]) -> str:
 
 # --- the removal, kind by kind ------------------------------------------------------------------
 
-GONE_RE = re.compile(r"not found|no such|does not exist|doesn't exist|unknown", re.IGNORECASE)
+# What each command says when the object it was to remove is not there. Nothing else counts:
+# "no such file or directory" of a daemon's socket, say, means that nobody was asked.
+GONE = {
+    "docker": r"no such (container|image|network)|network \S+ not found",
+    "nft": r"error: (could not process rule: )?no such file or directory",
+    "ip": r"cannot find device",
+    "systemctl": r"unit \S+ (not loaded|not found|does not exist)",
+    "tailscale": r"does not exist",
+    "gpasswd": r"does not exist|is not a member",
+    "rpm": r"is not installed",
+    "semanage": r"is not defined",
+}
+# Incus's error ends with what it did not find, which may be another object than the one to
+# remove: what each removal (the first words after ``incus``) must name. What was in a
+# project went with it.
+INCUS_GONE = {
+    "delete": "instance",
+    "image": "image",
+    "storage volume": "storage (pool|pool volume|volume)",
+    "storage": "storage pool",
+    "profile": "profile",
+    "project": "project",
+    "network acl": "network acl",
+    "network": "network",
+    "config trust": "certificate",
+}
+COMMAND_MISSING = 127
 
 
-def outcome(
-    host: Host, argv: Sequence[str], done: str = "removed", gone: re.Pattern[str] = GONE_RE
-) -> tuple[str, str]:
-    """Run a removal command: ``done``, ``already_gone`` when its error says so, else ``failed``."""
+def gone_pattern(argv: Sequence[str]) -> str:
+    """What a removal says when its object is not there; "" when nobody knows."""
+    if argv[0] != "incus":
+        return GONE.get(argv[0], "")
+    noun = INCUS_GONE.get(" ".join(argv[1:3])) or INCUS_GONE.get(argv[1])
+    return rf"\b({noun}|project) not found$" if noun else ""
+
+
+def said_by(command: str, line: str) -> str:
+    """A command's error line with the command's name before it, once."""
+    return line if line.startswith(f"{command}:") else f"{command}: {line}"
+
+
+def error_lines(rc: int, out: str, err: str) -> list[str]:
+    """What a failed command said went wrong: its error lines, else its last line.
+
+    The last line is not always the one: nft repeats the command and marks the
+    place below its error, docker ends with the exit status, and dpkg and rpm
+    give the cause in the line after the one that ends with a colon.
+    """
+    said = [
+        line.strip()
+        for line in (err.strip() or out.strip()).splitlines()
+        if line.strip(" \t^~") and not re.fullmatch(r"exit status \d+", line.strip())
+    ]
+    errors = [
+        f"{line} {said[i + 1]}" if line.endswith(":") and said[i + 1 :] else line
+        for i, line in enumerate(said)
+        if re.search(r"\b(error|failed)\b", line, re.IGNORECASE)
+    ]
+    return errors or said[-1:] or [f"exit status {rc}"]
+
+
+def error_line(rc: int, out: str, err: str, about: str = "") -> str:
+    """The first of a failed command's error lines (``about`` a name, when one names it)."""
+    lines = error_lines(rc, out, err)
+    return next((line for line in lines if about and about in re.split(r"[\s:]", line)), lines[0])
+
+
+def outcome(host: Host, argv: Sequence[str], done: str = "removed") -> tuple[str, str]:
+    """Run a command: ``done``, ``already_gone``, or ``failed`` with what it said.
+
+    Only a removal can find its object gone (``GONE``), and only when every
+    error says so; a command that sets something back has failed then.
+    """
     rc, out, err = host.run(argv)
-    message = (err.strip() or out.strip()).splitlines()
-    detail = message[-1] if message else f"exit status {rc}"
     if rc == 0:
         return done, ""
-    if gone.search(detail):
+    gone = gone_pattern(argv) if done == "removed" and rc != COMMAND_MISSING else ""
+    if gone and all(re.search(gone, x, re.IGNORECASE) for x in error_lines(rc, out, err)):
         return "already_gone", ""
-    return "failed", f"{' '.join(argv[:3])}: {detail}"
+    return "failed", f"{' '.join(argv[:3])}: {error_line(rc, out, err)}"
 
 
 def apply_stop(ctx: Context, it: Item) -> tuple[str, str]:
@@ -3768,11 +3876,10 @@ def apply_stop(ctx: Context, it: Item) -> tuple[str, str]:
         rc, out, err = host.run([ctx.names["pinka_cli"], "stop"])
         if rc == 0:
             return "removed", "drained and stopped"
-        detail = (err.strip() or out.strip()).splitlines()[-1:] or [f"exit status {rc}"]
         result, why = outcome(host, targets)
         return (
             result,
-            f"pinka stop failed ({detail[0]}); stopped with systemctl"
+            f"pinka stop failed ({error_line(rc, out, err)}); stopped with systemctl"
             if result == "removed"
             else why,
         )
@@ -3978,6 +4085,26 @@ def blocked_packages(ctx: Context, output: str, candidates: Sequence[str]) -> se
     return found & set(candidates)
 
 
+def take_off(ctx: Context, names: Sequence[str], purging: Sequence[str]) -> dict[str, str]:
+    """Remove packages, then purge some of them.
+
+    All of them go in one command, because they may require each other whichever
+    of them is purged. The purges follow (rpm and pacman have none).
+
+    Returns:
+        What each package's last command said, for a package that stays.
+    """
+    commands = [(ctx.family["remove_keeping_config"], names)]
+    if list(ctx.family["remove"]) != list(ctx.family["remove_keeping_config"]):
+        commands.append((ctx.family["remove"], purging))
+    details: dict[str, str] = {}
+    for command, group in commands:
+        if group:
+            rc, out, err = ctx.host.run([*command, *group])
+            details.update({name: error_line(rc, out, err, name) for name in group})
+    return details
+
+
 def remove_packages(ctx: Context, names: Sequence[str]) -> dict[str, tuple[str, str]]:
     """Remove packages exactly, never one another package still needs.
 
@@ -3987,20 +4114,23 @@ def remove_packages(ctx: Context, names: Sequence[str]) -> dict[str, tuple[str, 
     Returns:
         Each package's result.
     """
-    installed = installed_packages(ctx)
+    try:
+        listed = listed_packages(ctx)
+    except PackagesUnreadError as unread:
+        return dict.fromkeys(names, ("failed", f"not removed: {unread}"))
     results: dict[str, tuple[str, str]] = {
-        n: ("already_gone", "") for n in names if n not in installed
+        n: ("already_gone", "") for n in names if n not in listed
     }
-    candidates = [n for n in names if n in installed]
+    candidates = [n for n in names if n in listed]
     while candidates:
         rc, out, err = ctx.host.run([*ctx.family["test_remove"], *candidates])
         if rc == 0:
             break
         blocked = blocked_packages(ctx, f"{out}\n{err}", candidates)
         if not blocked:
-            detail = (err.strip() or out.strip()).splitlines()[-1:] or [f"exit status {rc}"]
+            detail = error_line(rc, out, err)
             results.update(
-                {n: ("failed", f"the test removal failed: {detail[0]}") for n in candidates}
+                {n: ("failed", f"the test removal failed: {detail}") for n in candidates}
             )
             return results
         for name in blocked:
@@ -4012,21 +4142,18 @@ def remove_packages(ctx: Context, names: Sequence[str]) -> dict[str, tuple[str, 
     # keeps (checked now), is removed without purging: its data and
     # configuration stay.
     deletes = {n: why for n in candidates if (why := purge_kept(ctx, n))}
-    keeping = [n for n in candidates if n in deletes]
     purging = [n for n in candidates if n not in deletes]
-    details = {}
-    for command, group in (
-        (ctx.family["remove"], purging),
-        (ctx.family["remove_keeping_config"], keeping),
-    ):
-        if group:
-            rc, out, err = ctx.host.run([*command, *group])
-            detail = (err.strip() or out.strip()).splitlines()[-1:] or [f"exit status {rc}"]
-            details.update(dict.fromkeys(group, detail[0]))
-    left = installed_packages(ctx)
+    details = take_off(ctx, candidates, purging)
+    try:
+        left = listed_packages(ctx)
+    except PackagesUnreadError as unread:
+        why = f"nobody can tell whether it is gone: {unread}"
+        return {**results, **dict.fromkeys(candidates, ("failed", why))}
     for name in candidates:
-        if name in left:
+        if left.get(name):
             results[name] = ("failed", f"still installed: {details[name]}")
+        elif name in left and name not in deletes:
+            results[name] = ("failed", f"removed, but its purge failed: {details[name]}")
         elif name in deletes:
             results[name] = ("removed", f"{NOT_PURGED}{deletes[name]}")
         else:
@@ -4035,10 +4162,16 @@ def remove_packages(ctx: Context, names: Sequence[str]) -> dict[str, tuple[str, 
 
 
 def unneeded(ctx: Context) -> list[str]:
-    """What the package manager says no package needs any more (installed as a dependency)."""
-    rc, out, _ = ctx.host.run(ctx.family["unneeded"])
-    if rc != 0:
-        return []
+    """What the package manager says no package needs any more (installed as a dependency).
+
+    Raises:
+        PackagesUnreadError: The query failed.
+    """
+    rc, out, err = ctx.host.run(ctx.family["unneeded"])
+    # pacman's exit status when there is none, which it has for its errors too.
+    none = rc == ctx.family["unneeded_none"] and not re.search(r"(?m)^error:", err)
+    if rc != 0 and not none:
+        raise PackagesUnreadError(said_by(ctx.family["unneeded"][0], error_line(rc, out, err)))
     return sorted(
         {m.group("package") for m in re.finditer(ctx.family["unneeded_line"], out, re.MULTILINE)}
     )
@@ -4061,22 +4194,31 @@ def remove_dependencies(ctx: Context, keep: Sequence[str] = ()) -> tuple[str, st
     before = {*(ctx.pre.get("packages") or {}), *keep}
     removed: list[str] = []
     configured: list[str] = []
+    failed: dict[str, str] = {}
     for _ in range(10):
-        candidates = [n for n in unneeded(ctx) if n not in before and n not in removed]
+        try:
+            listed = unneeded(ctx)
+        except PackagesUnreadError as unread:
+            failed["what no package needs any more is not known"] = str(unread)
+            break
+        candidates = [n for n in listed if n not in before and n not in removed and n not in failed]
         if not candidates:
             break
         done = remove_packages(ctx, candidates)
         now = [n for n, (result, _) in done.items() if result == "removed"]
         configured += [n for n in now if done[n][1].startswith(NOT_PURGED)]
+        failed.update({n: why for n, (result, why) in done.items() if result == "failed"})
         if not now:
             break
         removed += now
-    if not removed:
+    if not removed and not failed:
         return "already_gone", ""
-    reason = f"{len(removed)}: {', '.join(sorted(removed))}"
-    if configured:
-        reason += f"; {DEPENDENCIES_NOT_PURGED}{', '.join(sorted(configured))}"
-    return "removed", reason
+    parts = [f"{n}: {why}" for n, why in sorted(failed.items())]
+    if removed:
+        parts.append(f"{len(removed)} removed: {', '.join(sorted(removed))}")
+    if configured:  # last: the report reads the names from here to the end (not_purged)
+        parts.append(f"{DEPENDENCIES_NOT_PURGED}{', '.join(sorted(configured))}")
+    return "failed" if failed else "removed", "; ".join(parts)
 
 
 # The start of the reason of a package removed without purging, and of the
@@ -4090,8 +4232,6 @@ def not_purged(items: Sequence[Mapping[str, Any]]) -> list[str]:
     found = []
     for r in items:
         reason = str(r.get("reason") or "")
-        if r.get("result") != "removed":
-            continue
         if r.get("kind") == "package" and reason.startswith(NOT_PURGED):
             found.append(str(r["name"]))
         elif r.get("kind") == "dependencies" and DEPENDENCIES_NOT_PURGED in reason:
@@ -5138,7 +5278,9 @@ def run_module(
     counts: dict[str, int] = {}
     for r in report["items"]:
         counts[r["result"]] = counts.get(r["result"], 0) + 1
-    return {"changed": not check_mode, "counts": counts, "failed": counts.get("failed", 0)}
+    # Never a key "failed": Ansible would take the count for a failed task, and the play
+    # would end before bootstrap reads the report and answers with exit code 81.
+    return {"changed": not check_mode, "counts": counts}
 
 
 def main() -> None:  # pragma: no cover - exercised on hosts

@@ -403,6 +403,10 @@ class InstallRecordTest(unittest.TestCase):
             mod.parse_packages(rpm), {"bash": "5.2.26-6.fc44", "kernel": "0:6.16.9-200.fc44"}
         )
         self.assertEqual(mod.parse_packages("pacman 7.0.0.r6-1\n"), {"pacman": "7.0.0.r6-1"})
+        # What an uninstall removed and did not purge is no package of the host's own.
+        dpkg = "jq\t1.7.1-3\tinstalled\ndocker-ce\t5:29.8.1-1\tconfig-files\n"
+        self.assertEqual(mod.parse_packages(dpkg), {"jq": "1.7.1-3"})
+        self.assertIn("${db:Status-Status}", mod.PACKAGE_LIST["apt"][-1])
         big = self.tmp / "big"
         big.write_bytes(b"x" * (mod.MAX_FILE_BYTES + 1))
         self.assertEqual(

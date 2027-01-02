@@ -20,7 +20,7 @@ import tempfile
 import unittest
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, ClassVar, Union
 from unittest import mock
 
 import pinka_uninstall as mod
@@ -28,7 +28,7 @@ import pinka_uninstall as mod
 # The Debian family's commands (roles/uninstall/vars/debian.yml; test_uninstall.py
 # checks that this copy equals the file, which plain CPython 3.9 cannot read).
 DEBIAN: dict[str, Any] = {
-    "list": ["dpkg-query", "-W", "-f", "${Package}\t${Version}\n"],
+    "list": ["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${db:Status-Status}\n"],
     "test_remove": ["dpkg", "--dry-run", "--purge"],
     "remove": ["dpkg", "--purge"],
     "remove_keeping_config": ["dpkg", "--remove"],
@@ -46,6 +46,7 @@ DEBIAN: dict[str, Any] = {
     "blocked": r"dependency problems prevent removal of (?P<package>[^\s:]+)",
     "provides": [],
     "unneeded": ["apt-get", "--simulate", "autoremove"],
+    "unneeded_none": 0,
     "unneeded_line": r"^Remv (?P<package>\S+)",
     "hold_method": "apt_preferences",
     "hold_file": "/etc/apt/preferences.d/pinka-pins",
@@ -136,8 +137,13 @@ class FakeDpkg:
 
     ``scripts`` names, per package, what its script deletes on ``--remove``
     (and so on ``--purge`` too) and on ``--purge`` only. A path below a
-    read-only mount survives, as on a host.
+    read-only mount survives, as on a host. As the real dpkg it refuses to
+    remove a package that a package staying installed requires (``REQUIRES``),
+    and lists a removed package that has configuration files or a purge script
+    as config-files until it is purged.
     """
+
+    REQUIRES: ClassVar[dict[str, str]] = {"incus": "incus-base", "incus-base": "incus-client"}
 
     def __init__(
         self,
@@ -149,15 +155,40 @@ class FakeDpkg:
     ) -> None:
         self.fake, self.installed, self.scripts, self.readonly = fake, installed, scripts, readonly
         self.conffiles = conffiles or {}
+        self.configured: set[str] = set()
         fake.answer_with("dpkg-query", call=self.listing)
         fake.answer_with("dpkg-query", "-W", "-f", "${Conffiles}\n", call=self.conffile_lines)
-        fake.answer("dpkg", "--dry-run", rc=0)
+        fake.answer_with("dpkg", "--dry-run", "--purge", call=self.dry_run)
         fake.answer_with("dpkg", "--purge", call=self.remove)
         fake.answer_with("dpkg", "--remove", call=self.remove)
         fake.answer("apt-get", "--simulate", "autoremove", rc=0)
 
     def listing(self, argv: Sequence[str]) -> tuple[int, str, str]:
-        return 0, "".join(f"{n}\t1\n" for n in sorted(self.installed)), ""
+        states = dict.fromkeys(self.configured, "config-files")
+        states.update(dict.fromkeys(self.installed, "installed"))
+        return 0, "".join(f"{n}\t1\t{s}\n" for n, s in sorted(states.items())), ""
+
+    def required(self, names: Sequence[str]) -> list[str]:
+        """The given packages that one staying installed requires."""
+        going = set(names) & self.installed
+        blocked: list[str] = []
+        while True:
+            more = [
+                needs
+                for name, needs in self.REQUIRES.items()
+                if name in self.installed - going and needs in going
+            ]
+            if not more:
+                return blocked
+            blocked += more
+            going -= set(more)
+
+    def problems(self, blocked: Sequence[str]) -> tuple[int, str, str]:
+        message = "dpkg: dependency problems prevent removal of {}:\n"
+        return int(bool(blocked)), "", "".join(message.format(n) for n in blocked)
+
+    def dry_run(self, argv: Sequence[str]) -> tuple[int, str, str]:
+        return self.problems(self.required(argv[3:]))
 
     def conffile_lines(self, argv: Sequence[str]) -> tuple[int, str, str]:
         """dpkg-query's Conffiles field: " <path> <md5>[ obsolete]" per file."""
@@ -165,14 +196,20 @@ class FakeDpkg:
 
     def remove(self, argv: Sequence[str]) -> tuple[int, str, str]:
         purge = argv[1] == "--purge"
+        blocked = self.required(argv[2:])
         for name in argv[2:]:
+            if name in blocked or name not in self.installed | self.configured:
+                continue
             script = self.scripts.get(name, {})
             for path in script.get("remove", []) + (script.get("purge", []) if purge else []):
                 real = str(self.fake.root / path.lstrip("/"))
                 if not any(real == r or real.startswith(r + "/") for r in self.readonly):
                     shutil.rmtree(real, ignore_errors=True)
             self.installed.discard(name)
-        return 0, "", ""
+            self.configured.discard(name)
+            if not purge and (self.conffiles.get(name) or script.get("purge")):
+                self.configured.add(name)
+        return self.problems(blocked)
 
 
 def make_host(fake: FakeHost) -> mod.Host:
@@ -647,6 +684,28 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(named(purged, "kept_accounts"), {})
         self.assertEqual(named(purged, "lab_root"), {})
         self.assertNotIn(mod.KEPT_FOLLOW_UP, purged["follow_ups"])
+
+    def test_the_primary_group_of_an_account_that_stays_stays(self) -> None:
+        # Incus's package makes both, and uninstall removes no account of it: groupdel
+        # would refuse its primary group.
+        full_install(self.fake)
+        for name, line in (
+            ("etc/passwd", "incus:x:969:969:Incus user:/var/lib/incus:/usr/bin/nologin\n"),
+            ("etc/group", "incus:x:969:incus\nincus-admin:x:968:\n"),
+        ):
+            target = self.fake.root / name
+            target.write_text(target.read_text() + line)
+        plan = plan_of(self.fake, purge_data=True)
+        groups = named(plan, "group")
+        self.assertEqual(groups["incus"]["action"], "keep")
+        self.assertIn(
+            "stays: it is the primary group of incus, which stays", groups["incus"]["reason"]
+        )
+        self.assertEqual(
+            {n: g["action"] for n, g in groups.items() if n != "incus"},
+            dict.fromkeys(set(groups) - {"incus"}, "remove"),
+        )
+        self.assertIn("incus-admin", groups)
 
     def persistenced(self, *, pinkas: bool, component: bool = True) -> dict[str, Any]:
         """A full install with the account nvidia-persistenced's package created."""
@@ -1475,6 +1534,117 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(results["pinka-postgres"]["result"], "failed")
         self.assertIn("device or resource busy", results["pinka-postgres"]["reason"])
         self.assertEqual(results["pinka-core_default"]["result"], "already_gone")
+
+    def outcome(self, command: str, err: str, rc: int = 1, done: str = "removed") -> Any:
+        """What ``outcome`` makes of a command that failed with this message."""
+        argv = command.split()
+        self.fake.answer(*argv, rc=rc, err=err)
+        return mod.outcome(mod.Host(self.fake.run, str(self.fake.root)), argv, done)
+
+    def test_what_is_gone_already_is_not_failed(self) -> None:
+        # What each command says on Ubuntu 24.04 (Docker 29, Incus 6.0.7) of what is not there.
+        # A unit takes its tables, interface and network with it when it stops.
+        for command, err in (
+            (
+                "docker network rm x",
+                "Error response from daemon: network x not found\nexit status 1\n",
+            ),
+            ("docker image rm x:1", "Error response from daemon: No such image: x:1\n"),
+            (
+                "nft delete table inet x",
+                "Error: Could not process rule: No such file or directory\n"
+                "delete table inet x\n                  ^^^^^^\n",
+            ),
+            ("ip link delete x", 'Cannot find device "x"\n'),
+            ("systemctl stop a b", "Failed to stop a: Unit a not loaded.\n" * 2),
+            (
+                "incus delete --force x",
+                'Error: Failed checking instance exists "local:x": Failed to fetch instance "x" '
+                'in project "main": Instance not found\n',
+            ),
+            ("incus storage delete x", "Error: Storage pool not found\n"),
+            ("incus storage volume delete p x", "Error: Storage pool volume not found\n"),
+            ("incus storage volume delete p x", "Error: Storage pool not found\n"),
+            ("incus image delete x", "Error: Image not found\n"),
+            ("incus image delete --project p x", 'Error: Fetch project "p": Project not found\n'),
+            ("incus profile delete x", "Error: Profile not found\n"),
+            ("incus project delete x", 'Error: Fetch project "x": Project not found\n'),
+            ("incus network delete x", "Error: Failed loading network: Network not found\n"),
+            ("incus network acl delete x", "Error: Network ACL not found\n"),
+            ("incus config trust remove x", "Error: Certificate not found\n"),
+            (
+                # Another table has a name like it.
+                "nft delete table inet x",
+                "Error: No such file or directory; did you mean table 'y' in family inet?\n"
+                "delete table inet x\n                  ^\n",
+            ),
+            ("gpasswd -d x y", "gpasswd: user 'x' is not a member of 'y'\n"),
+        ):
+            self.assertEqual(self.outcome(command, err), ("already_gone", ""), command)
+
+    def test_a_failure_is_never_taken_for_gone(self) -> None:
+        dead = (
+            "failed to connect to the docker API at unix:///var/run/docker.sock; check if the path "
+            "is correct and if the daemon is running: dial unix /var/run/docker.sock: connect: no "
+            "such file or directory"
+        )
+        busy = "Failed to stop a: Unit a not loaded.\nFailed to stop b: Transaction is destructive."
+        for command, err, why in (
+            ("docker network rm x", f"{dead}\nexit status 1\n", dead),
+            ("docker rm --force x", dead, dead),
+            (
+                "docker rm --force x",
+                "Error response from daemon: cannot kill container: x: unknown",
+                None,
+            ),
+            ("incus project delete x", "Error: Only empty projects can be removed.", None),
+            # What is not there is not the instance.
+            ("incus delete --force x", "Error: Stopping x: Storage volume not found", None),
+            ("incus network acl delete x", "Error: Network not found", None),
+            ("incus unheard of", "Error: Instance not found", None),
+            (
+                "incus project delete x",
+                "Error: dial unix /var/lib/incus/unix.socket: connect: no such file or directory",
+                None,
+            ),
+            (
+                "nft delete table inet x",
+                "Error: Operation not permitted\ndelete table inet x\n       ^^^^^\n",
+                "Error: Operation not permitted",
+            ),
+            ("systemctl stop a b", busy, busy.splitlines()[0]),
+            ("systemctl stop a", "Failed to connect to bus: No such file or directory", None),
+            ("unheard of x", "warning: one\nit does not exist\n", "it does not exist"),
+            ("ip link delete x", "", "exit status 1"),
+        ):
+            expected = f"{' '.join(command.split()[:3])}: {why or err}"
+            self.assertEqual(self.outcome(command, err), ("failed", expected), command)
+        # A command the host lacks, and one that sets something back, find nothing gone.
+        gone = "Cannot find device"
+        self.assertEqual(self.outcome("ip link delete x", gone, rc=127)[0], "failed")
+        arch = "==> ERROR: module not found: 'nvidia'\n==> WARNING: errors were encountered\n"
+        for command, err in (("mkinitcpio -P", arch), ("incus config unset x", "Error: not found")):
+            self.assertEqual(self.outcome(command, err, done="restored")[0], "failed", command)
+
+    def test_the_cause_is_named_where_the_error_only_announces_it(self) -> None:
+        dpkg = (
+            "dpkg: dependency problems prevent removal of b:\n a depends on b.\n\n"
+            "dpkg: error processing package b (--remove):\n"
+            " dependency problems - not removing\n"
+            "dpkg: error processing package c (--remove):\n"
+            " installed c package pre-removal script subprocess returned error exit status 1\n"
+            "Errors were encountered while processing:\n b\n c\n"
+        )
+        self.assertEqual(
+            mod.error_line(1, "", dpkg, "b"),
+            "dpkg: error processing package b (--remove): dependency problems - not removing",
+        )
+        self.assertIn("package c (--remove): installed c", mod.error_line(1, "", dpkg, "c"))
+        rpm = "error: Failed dependencies:\n\tlibx is needed by (installed) y-1.noarch\n"
+        self.assertEqual(
+            mod.error_line(1, "", rpm),
+            "error: Failed dependencies: libx is needed by (installed) y-1.noarch",
+        )
 
 
 # Data a package script could delete, with the script that would.
@@ -2541,8 +2711,12 @@ class KeptDataTest(unittest.TestCase):
     def apply(self, phase: str, **overrides: Any) -> dict[str, dict[str, Any]]:
         p = params(self.fake, **overrides)
         mod.run_module(p, run=self.fake.run)
-        result = mod.run_module({**p, "state": "apply", "phase": phase}, run=self.fake.run)
-        return {r["name"]: r for r in result["results"]}
+        return self.applied(phase, **overrides)
+
+    def applied(self, phase: str, **overrides: Any) -> dict[str, dict[str, Any]]:
+        """Apply a phase of the plan made before."""
+        p = {**params(self.fake, **overrides), "state": "apply", "phase": phase}
+        return {r["name"]: r for r in mod.run_module(p, run=self.fake.run)["results"]}
 
     def surviving(self) -> set[str]:
         return {name for name in DATA if (self.fake.root / name.lstrip("/")).exists()}
@@ -2633,7 +2807,9 @@ class KeptDataTest(unittest.TestCase):
         purged = {n for c in self.fake.ran("dpkg", "--purge") for n in c[2:]}
         self.assertEqual(purged, {"incus-base", "tailscale"})
         removed = {n for c in self.fake.ran("dpkg", "--remove") for n in c[2:]}
-        self.assertEqual(removed, {"containerd.io", "docker-ce", "incus", "jq"})
+        self.assertEqual(
+            removed, {"containerd.io", "docker-ce", "incus", "incus-base", "jq", "tailscale"}
+        )
         self.assertIn(f"removed, not purged: {mod.NOT_LISTED}", results["docker-ce"]["reason"])
         self.assertEqual(results["tailscale"]["result"], "removed")
         self.assertEqual(self.surviving(), set())
@@ -2700,6 +2876,176 @@ class KeptDataTest(unittest.TestCase):
             self.assertNotIn("libfoo", self.installed)
             data = "/var/lib/incus/database/global/db.bin"
             self.assertEqual(data in self.surviving(), stays)
+
+    def record_the_incus_build(self) -> None:
+        """All three packages of the Incus build, each requiring the next, are pinka's."""
+        rec_path = self.fake.root / "var/lib/pinka/install-record.json"
+        rec = json.loads(rec_path.read_text())
+        rec["added"]["packages"].append("incus-client")
+        rec_path.write_text(json.dumps(rec))
+        self.installed |= {"incus", "incus-base", "incus-client"}
+
+    def test_packages_that_require_each_other_go_whichever_is_purged(self) -> None:
+        # Only incus-base's purge is checked: it is purged, incus and
+        # incus-client are only removed, and dpkg takes none of them alone.
+        self.record_the_incus_build()
+        self.fake.answer("systemctl", rc=0)
+        build = {"incus", "incus-base", "incus-client"}
+        dpkg = FakeDpkg(self.fake, set(self.installed), SCRIPTS, set())
+        results = self.apply("packages", purge_data=True)
+        self.assertEqual({results[n]["result"] for n in build}, {"removed"})
+        self.assertEqual(dpkg.installed & build, set())
+        self.assertNotIn("incus-base", dpkg.configured)
+
+    def test_a_package_left_with_its_configuration_only_is_removed(self) -> None:
+        self.record_the_incus_build()
+        conffiles = {"docker-ce": ["/etc/default/docker 0123456789abcdef0123456789abcdef"]}
+        dpkg = FakeDpkg(self.fake, self.installed, SCRIPTS, answer_the_guard(self.fake), conffiles)
+        results = self.apply("packages")
+        self.assertLessEqual({"docker-ce", "incus-base"}, dpkg.configured)
+        for name in ("docker-ce", "incus-base"):
+            self.assertEqual(results[name]["result"], "removed", results[name]["reason"])
+            self.assertIn("removed, not purged", results[name]["reason"])
+
+    def test_a_package_left_with_its_configuration_only_is_not_planned_again(self) -> None:
+        self.record_the_incus_build()
+        self.fake.answer("systemctl", rc=0)
+        dpkg = FakeDpkg(self.fake, self.installed, SCRIPTS, set())
+        dpkg.installed -= {"docker-ce", "incus-base"}
+        dpkg.configured = {"docker-ce", "incus-base"}
+        self.assertFalse({"docker-ce", "incus-base"} & set(named(plan_of(self.fake), "package")))
+        # With --purge-data the purge that is left is planned, the other is not.
+        planned = set(named(plan_of(self.fake, purge_data=True), "package"))
+        self.assertIn("incus-base", planned)
+        self.assertNotIn("docker-ce", planned)
+
+    def test_a_package_listing_that_fails_never_counts_as_none(self) -> None:
+        self.record_the_incus_build()
+        self.fake.answer("systemctl", rc=0)
+        answer_the_guard(self.fake)
+        why = "dpkg-query: error: the database is locked"
+        broken = {"rc": 2, "err": "dpkg-query: error: the database is locked\n"}
+        before = list(self.fake.answers)
+        self.fake.answer("dpkg-query", **broken)  # type: ignore[arg-type]
+        plan = plan_of(self.fake)
+        self.assertIn(f"does not list the installed packages ({why})", plan["refusal"])
+        self.assertIn("Nothing is changed", plan["refusal"])
+        # Before the removal, and after it: no package counts as gone.
+        self.fake.answers = list(before)
+        mod.run_module(params(self.fake), run=self.fake.run)
+        self.fake.answer("dpkg-query", **broken)  # type: ignore[arg-type]
+        results = self.applied("packages")
+        self.assertEqual(
+            (results["jq"]["result"], results["jq"]["reason"]),
+            ("failed", f"not removed: {why}"),
+        )
+        self.assertEqual(self.fake.ran("dpkg"), [])
+        self.fake.answers = list(before)
+        listing = [(0, "jq\t1\tinstalled\n", ""), (2, "", why)]
+        self.fake.answer_with("dpkg-query", call=lambda _argv: listing.pop(0))
+        self.fake.answer("dpkg", rc=0)
+        self.fake.answer("dpkg-query", "-W", "-f", "${Conffiles}\n", rc=0)
+        results = self.applied("packages")
+        self.assertEqual(results["jq"]["result"], "failed")
+        self.assertIn("nobody can tell whether it is gone", results["jq"]["reason"])
+
+    def test_a_package_of_two_architectures_is_installed_when_one_is(self) -> None:
+        self.fake.answer(
+            "dpkg-query", out="a\t1\tinstalled\na\t1\tconfig-files\nb\t1\tconfig-files\n"
+        )
+        ctx = mod.Context(make_host(self.fake), params(self.fake))
+        self.assertEqual(mod.listed_packages(ctx), {"a": True, "b": False})
+
+    def test_a_dependency_that_stays_is_reported_and_tried_again(self) -> None:
+        self.fake.answer("systemctl", rc=0)
+        answer_the_guard(self.fake)
+        self.installed.add("libfoo")
+        dpkg = FakeDpkg(self.fake, self.installed, SCRIPTS, set())
+        self.fake.answer("apt-get", "--simulate", "autoremove", out="Remv libfoo [1]\n")
+        cause = "dpkg: error processing package libfoo (--remove):\n its script failed\n"
+        self.fake.answer("dpkg", "--remove", "libfoo", rc=1, err=cause)
+        dependencies = "dependencies of pinka's packages"
+        result = self.apply("packages")[dependencies]
+        self.assertEqual(result["result"], "failed")
+        self.assertIn("libfoo: still installed: ", result["reason"])
+        self.assertIn("(--remove): its script failed", result["reason"])
+        # Every package of pinka's is gone or has only its configuration left now.
+        self.assertTrue(dpkg.configured)
+        self.assertEqual(set(named(plan_of(self.fake), "package")) & self.installed, set())
+        again = plan_of(self.fake)
+        self.assertIn(dependencies, named(again, "dependencies"))
+        # No package goes without the guard, a dependency neither.
+        self.assertIn("the kept data", named(again, "guard"))
+        self.assertNotIn("guard", {i["kind"] for i in plan_of(self.fake, purge_data=True)["items"]})
+        # rpm and pacman list nothing of a removed package.
+        dpkg.configured.clear()
+        again = plan_of(self.fake)
+        self.assertNotIn("remove", {i["action"] for i in named(again, "package").values()})
+        self.assertIn(dependencies, named(again, "dependencies"))
+        self.assertIn("the kept data", named(again, "guard"))
+
+    def test_what_no_package_needs_is_never_taken_for_none(self) -> None:
+        ctx = mod.Context(make_host(self.fake), params(self.fake))
+        query = ("apt-get", "--simulate", "autoremove")
+        self.fake.answer(*query, rc=100, err="E: Unmet dependencies.\n")
+        self.assertEqual(
+            mod.remove_dependencies(ctx),
+            (
+                "failed",
+                "what no package needs any more is not known: apt-get: E: Unmet dependencies.",
+            ),
+        )
+        self.fake.answer(*query, rc=127)
+        self.assertEqual(mod.remove_dependencies(ctx)[0], "failed")
+        self.fake.answer(*query, rc=1)
+        self.assertEqual(mod.remove_dependencies(ctx)[0], "failed")
+        # pacman's answers: none, none with a warning, and an error of its own.
+        ctx.family["unneeded_none"] = 1
+        for err, result in (
+            ("", "already_gone"),
+            ("warning: unknown directive\n", "already_gone"),
+            ("error: could not open the database\n", "failed"),
+        ):
+            self.fake.answer(*query, rc=1, err=err)
+            self.assertEqual(mod.remove_dependencies(ctx)[0], result, err)
+
+    def test_a_dependency_that_fails_hides_no_other(self) -> None:
+        self.fake.answer(
+            "apt-get", "--simulate", "autoremove", out="Remv libfoo [1]\nRemv libbar [1]\n"
+        )
+
+        def removed(_: Any, names: Sequence[str]) -> dict[str, tuple[str, str]]:
+            return {
+                "libbar": ("removed", f"{mod.NOT_PURGED}why"),
+                "libfoo": ("failed", "still installed: cause"),
+            }
+
+        ctx = mod.Context(make_host(self.fake), params(self.fake))
+        with mock.patch.object(mod, "remove_packages", removed):
+            result, reason = mod.remove_dependencies(ctx)
+        self.assertEqual(result, "failed")
+        self.assertIn("libfoo: still installed: cause; 1 removed: libbar; ", reason)
+        entry = {"kind": "dependencies", "result": result, "reason": reason, "name": "x"}
+        self.assertEqual(mod.not_purged([entry]), ["libbar"])
+
+    def test_a_purge_that_fails_is_reported(self) -> None:
+        self.record_the_incus_build()
+        self.fake.answer("systemctl", rc=0)
+        FakeDpkg(self.fake, self.installed, SCRIPTS, set())
+        self.fake.answer(
+            "dpkg",
+            "--purge",
+            rc=1,
+            err="dpkg: error processing package incus-base (--purge):\n its script failed\n",
+        )
+        results = self.apply("packages", purge_data=True)
+        self.assertEqual(results["incus-base"]["result"], "failed")
+        self.assertEqual(
+            results["incus-base"]["reason"].split("; ")[-1],
+            "removed, but its purge failed: dpkg: error processing package incus-base (--purge): "
+            "its script failed",
+        )
+        self.assertEqual(results["incus"]["result"], "removed")
 
     def test_dockers_data_root_is_where_docker_says(self) -> None:
         self.fake.answer(
@@ -3991,7 +4337,9 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(text.count('"result": "pending"'), 1)
         self.assertEqual(text.count(f'"reason": "{mod.PENDING_REASON}"'), 1)
         self.assertEqual(result["counts"]["pending"], 1)
-        self.assertGreater(result["failed"], 0)
+        self.assertGreater(result["counts"]["failed"], 0)
+        # Ansible takes a result's key "failed" for a failed task, whatever it counts.
+        self.assertEqual(set(result), {"changed", "counts"})
 
     def test_errors(self) -> None:
         p = params(self.fake)

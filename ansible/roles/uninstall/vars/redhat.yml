@@ -26,6 +26,7 @@ uninstall_family:
   blocked: '^\s+(?P<capability>\S+).* is needed by \(installed\)'
   provides: [rpm, -q, --qf, "%{NAME}\n", --whatprovides]
   unneeded: [dnf, repoquery, --unneeded, --qf, "%{name}\n"]
+  unneeded_none: 0  # its exit status when it finds none
   unneeded_line: '^(?P<package>[A-Za-z0-9][\w.+-]*)$'
   hold_method: dnf_versionlock
   hold_file: ""

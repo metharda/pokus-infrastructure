@@ -38,7 +38,8 @@ it removes the plan the operator confirmed, phase by phase:
    shell, expired), and every group is kept, so that no UID or GID that
    owns kept data becomes free. With `--purge-data` the accounts and groups
    go, with the data (a group of Docker's or Incus's packages only with
-   that component's data);
+   that component's data, and no group that is the primary one of an
+   account that stays, such as `incus`);
 9. `dropins`: the shared files as the record kept them (the SSH `Match`
    block's drop-in, the `Include` line pinka added to `sshd_config`,
    sudoers, journald, sysctl, the nouveau blacklist, ...), the time zone and

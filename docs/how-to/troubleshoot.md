@@ -181,8 +181,10 @@ printed the exact remediation, for example:
 - `leftover_incus_data`: Incus is not installed, but `/var/lib/incus` holds
   the data of one that was. Installing Incus would open it again. If you need
   the data, install that Incus again and re-run with `--adopt-incus`; if not,
-  move the directory away. The data that an uninstall of pinka left
-  is not refused.
+  move the directory away. The data that an uninstall of pinka without
+  `--purge-data` left is not refused. One with `--purge-data` leaves the
+  directory on Debian and Ubuntu, and no note of it: delete it
+  ([why](uninstall.md#also-delete-the-labs-data)).
 - `lab_root`: the lab root is not the one pinka recorded (its file system
   is not mounted, another one is, a symbolic link in its path leads
   elsewhere, or `pinka_root` changed), or a directory or link on the way

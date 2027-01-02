@@ -299,6 +299,15 @@ inside the home first and remove by hand only what was the account's. The
 UID of a removed account becomes free: until the home is gone, an account
 created later with that UID owns it.
 
+The rule covers the accounts of packages too. On Debian and Ubuntu, Incus's
+package makes `/var/lib/incus` the home of its account `incus`, and that account
+stays: so `/var/lib/incus` stays there too, with what is left of a storage pool on a
+loop file, `incus-base` is removed without purging, and the group `incus`
+stays with its account. When you need nothing in it any more, restart the host
+and delete `/var/lib/incus` yourself: until then the next install on this host
+stops with
+[`leftover_incus_data`](troubleshoot.md#exit-code-30).
+
 Accounts known only through a directory service (LDAP, sssd) and not in
 `/etc/passwd` are outside this guarantee: uninstall does not see their
 homes. Before `--purge-data` on such a host, check that no such home lies
@@ -327,7 +336,8 @@ sudo ./bootstrap/bootstrap.sh --uninstall --purge-data --machine <machine> --rem
 components pinka did not install. What happens to Incus depends on whether the
 first uninstall kept it:
 
-- **Incus is still installed:** it goes with everything in it, projects that
+- **Incus is still installed:** it goes with everything in it (on Debian and
+  Ubuntu its directory stays, see above), projects that
   are not pinka's included, unless one of them has a name pinka uses. The plan
   names these projects with `/var/lib/incus`: read it before you confirm.
 - **Incus is gone:** nobody can tell any more what `/var/lib/incus` holds, so
@@ -354,11 +364,14 @@ with `--purge-data` too. The plan says which question failed.
 
 2. Start the uninstall again.
 
-If you confirmed the plan already, the install record is gone. Once Incus
-answers, run the uninstall from the checkout again
-([above](#also-delete-the-labs-data)): with `--remove-component incus` only if
-pinka installed this Incus, because that option removes Incus itself; without
-it if Incus was there before pinka, and only pinka's own objects go. Without
+If you confirmed the plan already, run the uninstall from the checkout again
+once Incus answers ([above](#also-delete-the-labs-data)). When that run ended
+with [exit code 81](troubleshoot.md#exit-code-81), look whether
+`/var/lib/pinka/install-record.json` is still there. If it is, it says what pinka
+installed: leave `--remove-component` out, it is refused. If it is not, run it with
+`--remove-component incus` only if pinka installed this Incus, because that
+option removes Incus itself; without it if Incus was there before pinka, and
+only pinka's own objects go. Without
 the record, uninstall takes no researcher's project (`user-<uid>`) for
 pinka's: delete those you do not need first.
 

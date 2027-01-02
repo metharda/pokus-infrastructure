@@ -26,6 +26,7 @@ uninstall_family:
   blocked: '^\s+(?P<capability>\S+).* is needed by \(installed\)'
   provides: [rpm, -q, --qf, "%{NAME}\n", --whatprovides]
   unneeded: [zypper, --non-interactive, packages, --unneeded]
+  unneeded_none: 0  # its exit status when it finds none
   unneeded_line: '^i\S*\s*\|[^|]*\|\s*(?P<package>\S+)\s*\|'
   hold_method: zypper_lock
   hold_file: ""

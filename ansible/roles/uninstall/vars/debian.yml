@@ -7,7 +7,9 @@
 # TODO(verify): the messages of dpkg --dry-run --purge and apt-get --simulate
 # autoremove on every supported release.
 uninstall_family:
-  list: [dpkg-query, -W, -f, "${Package}\t${Version}\n"]
+  # With each package's state: dpkg lists a removed package that was not purged
+  # as config-files.
+  list: [dpkg-query, -W, -f, "${Package}\t${Version}\t${db:Status-Status}\n"]
   test_remove: [dpkg, --dry-run, --purge]
   remove: [dpkg, --purge]
   # Without --purge-data, a package whose purge deletes kept data is removed
@@ -28,6 +30,7 @@ uninstall_family:
   blocked: 'dependency problems prevent removal of (?P<package>[^\s:]+)'
   provides: []
   unneeded: [apt-get, --simulate, autoremove]
+  unneeded_none: 0  # its exit status when it finds none
   unneeded_line: '^Remv (?P<package>\S+)'
   hold_method: apt_preferences
   hold_file: /etc/apt/preferences.d/pinka-pins

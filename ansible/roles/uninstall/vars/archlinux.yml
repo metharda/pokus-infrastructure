@@ -19,6 +19,7 @@ uninstall_family:
   blocked: 'removing (?P<package>\S+) breaks dependency'
   provides: []
   unneeded: [pacman, -Qdtq]
+  unneeded_none: 1  # its exit status when it finds none
   unneeded_line: '^(?P<package>\S+)$'
   hold_method: pacman_ignorepkg
   hold_file: /etc/pacman.conf

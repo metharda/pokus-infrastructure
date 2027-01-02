@@ -190,7 +190,7 @@ CHANGED = "changed"
 ONCE_KEYS = ("incus_preexisting_networks",)
 PAIR_KEYS = {"memberships": ("user", "group"), "keys": ("user", "key")}
 PACKAGE_LIST = {
-    "apt": ["dpkg-query", "-W", "-f", "${Package}\t${Version}\n"],
+    "apt": ["dpkg-query", "-W", "-f", "${Package}\t${Version}\t${db:Status-Status}\n"],
     "dnf": ["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\n"],
     "zypper": ["rpm", "-qa", "--qf", "%{NAME}\t%{EPOCH}:%{VERSION}-%{RELEASE}\n"],
     "pacman": ["pacman", "-Q"],
@@ -471,17 +471,21 @@ def utc_now() -> str:
 def parse_packages(text: str) -> dict[str, str]:
     """Parse ``name<whitespace>version`` lines; rpm's ``(none):`` epoch is dropped.
 
+    A package dpkg lists for its configuration only (state ``config-files``:
+    removed, not purged) is not installed: an uninstall leaves such packages,
+    and the next install's record must not take them for the host's own.
+
     Args:
-        text: The package manager's listing.
+        text: The package manager's listing, on dpkg with each package's state.
 
     Returns:
         Package names and versions.
     """
     found: dict[str, str] = {}
     for line in text.splitlines():
-        parts = line.split(None, 1)
-        if len(parts) == 2:  # noqa: PLR2004 - name and version
-            found[parts[0]] = parts[1].strip().replace("(none):", "")
+        parts = line.split()
+        if len(parts) >= 2 and "config-files" not in parts[2:]:  # noqa: PLR2004 - name, version
+            found[parts[0]] = parts[1].replace("(none):", "")
     return found
 
 
