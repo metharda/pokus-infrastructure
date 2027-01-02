@@ -9,6 +9,12 @@
 # table, zone or rules and never flushes those of Docker, Incus, firewalld or ufw.
 # Shared host: the pre-existing listeners stay reachable as found; what the
 # owner consented to close, the access guard drops on every backend.
+- name: Notify the reload of firewalld an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+  vars:
+    pinka_unreached_among: [Reload firewalld]
+  when: pinka_firewall_backend == 'firewalld'
+
 - name: Apply the policy with the backend {{ pinka_firewall_backend }}
   ansible.builtin.include_tasks: "{{ pinka_firewall_backend }}.yml"
 
@@ -50,3 +56,12 @@
     daemon_reload: true
   # In check mode the unit above is not written (pinka_present: platform_facts).
   when: not ansible_check_mode or 'pinka-docker-incus-compat.service' in pinka_present.units
+
+# Last, not first: firewalld.yml runs handlers in the middle of the role, and
+# these two are to find this run's rules, script and units.
+- name: Notify the unit handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+  vars:
+    pinka_unreached_among:
+      - Reload the pinka nftables table
+      - Restart the Docker-Incus compatibility unit

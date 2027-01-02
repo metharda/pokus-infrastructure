@@ -1,0 +1,25 @@
+# Managed by pinka (ansible/tasks/unreached_handlers.yml). Local changes will be overwritten.
+#
+# Every role that has handlers imports this file (the firewall and
+# provider_baremetal roles in two places, each for the handlers it names in
+# pinka_unreached_among). A run that stopped before a notified handler ran left
+# its name in /var/lib/pinka/pending-handlers.json. The file that handler
+# answers for is already as it should be, so no other task of this run would
+# notify it. This one does, for the handlers this role knows. The callback
+# pinka_pending_handlers reads and writes the file and passes the names of
+# earlier runs in PINKA_UNREACHED_HANDLERS.
+#
+# Import it only in a file that is not itself included by a name made of facts
+# ("{{ pinka_firewall_backend }}.yml"): Ansible resolves an import without them.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.debug:
+    msg: >-
+      An earlier run stopped before these handlers of {{ role_name }} ran; this run notifies
+      them again: {{ pinka_unreached | join(', ') }}.
+  vars:
+    pinka_unreached: >-
+      {{ lookup('env', 'PINKA_UNREACHED_HANDLERS')
+         | pinka_unreached_handlers(lookup('file', role_path ~ '/handlers/main.yml'), pinka_unreached_among | default([])) }}
+  changed_when: true
+  notify: "{{ pinka_unreached }}"
+  when: pinka_unreached | length > 0

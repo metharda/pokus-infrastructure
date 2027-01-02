@@ -3,6 +3,9 @@
 # WSL2 provider. Never installs a Linux NVIDIA kernel
 # driver and never touches the Windows side: the GPU comes from the Windows
 # driver through /dev/dxg and the libraries in /usr/lib/wsl/lib.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Manage /etc/wsl.conf
   ansible.builtin.template:
     src: wsl.conf.j2

@@ -585,6 +585,7 @@ def test_filters_are_registered_with_ansible() -> None:
         "pinka_tailnet_logins",
         "pinka_tailnet_peers",
         "pinka_parents",
+        "pinka_unreached_handlers",
     }
     profile = fixture_profile("debian13-baremetal")
     result = evaluate("p | pinka_release_identity(c)", {"p": profile, "c": debian_codenames()})

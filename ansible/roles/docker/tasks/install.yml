@@ -4,6 +4,9 @@
 # the component source matrix selects, pinned and held, with a daemon.json
 # that holds only what such an install needs. The install record notes the
 # component before anything is installed.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Look up the Docker source
   ansible.builtin.set_fact:
     docker_source: "{{ pinka_component_sources | pinka_component_source('docker', pinka_source_group, pinka_distro) }}"

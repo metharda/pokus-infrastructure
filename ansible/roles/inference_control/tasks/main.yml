@@ -6,6 +6,9 @@
 # runs the root-run inference forwarder, which alone uses its client key on
 # behalf of the platform; an inference node runs
 # pinka-inference-control, mutual TLS on its tailnet address, once paired.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Check the node role
   ansible.builtin.assert:
     that:

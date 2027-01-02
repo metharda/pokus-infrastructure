@@ -4,6 +4,11 @@
 # lab_session_inhibit holds a sleep inhibitor while pinka-lab.target is up;
 # os_default changes nothing. Targets masked by pinka are unmasked again when
 # the policy changes.
+- name: Notify the reload of systemd an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+  vars:
+    pinka_unreached_among: [Reload systemd for the power policy]
+
 - name: Mask the sleep targets (never_sleep)
   ansible.builtin.systemd_service:
     name: "{{ item }}"
@@ -66,5 +71,5 @@
   loop:
     - /etc/systemd/system/pinka-lab.target.wants/pinka-sleep-inhibit.service
     - /etc/systemd/system/pinka-sleep-inhibit.service
-  notify: Reload systemd
+  notify: Reload systemd for the power policy
   when: power_policy != 'lab_session_inhibit'

@@ -8,6 +8,9 @@
 # 127.0.0.1, and a journal feed of Incus events. A new installation is initialized once from incus/preseed.yaml.j2;
 # every run then converges the same objects with pinka_incus_object, which
 # never deletes anything.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Load the Incus names of this family
   ansible.builtin.include_vars:
     file: "{{ pinka_family }}.yml"

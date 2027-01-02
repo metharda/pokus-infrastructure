@@ -13,6 +13,9 @@
 # start.yml, imported by site.yml after the lab session, starts the
 # platform and waits for its health hook.
 
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Deploy the platform
   when: platform_deploy | bool
   block:

@@ -60,7 +60,7 @@ INCLUDE_ROLE = ("ansible.builtin.include_role", "ansible.builtin.import_role")
 
 
 def managed_files() -> list[Path]:
-    files = [*PLAYS, ANSIBLE / "component-sources.yml"]
+    files = [*PLAYS, ANSIBLE / "component-sources.yml", *sorted((ANSIBLE / "tasks").glob("*.yml"))]
     files += sorted((ANSIBLE / "group_vars").rglob("*.yml*"))
     files += sorted((ANSIBLE / "inventory").rglob("*.yml"))
     for role in ROLE_NAMES:

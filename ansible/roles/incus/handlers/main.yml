@@ -4,4 +4,6 @@
     name: pinka-incus-events.service
     state: restarted
     daemon_reload: true
-  when: not ansible_check_mode or 'pinka-incus-events.service' in pinka_present.units
+  when:
+    - not ansible_check_mode or 'pinka-incus-events.service' in pinka_present.units
+    - "'/etc/systemd/system/pinka-incus-events.service' is exists"

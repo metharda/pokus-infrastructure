@@ -62,7 +62,7 @@
   when: not ansible_check_mode or 'pinka-nftables.service' in pinka_present.units
 
 # The unit runs already when the backend of an installed lab changes, so starting
-# it loads nothing, and the handler above is lost when a run stops before it.
+# it loads nothing: the table changes here, not only when the handler above runs.
 - name: Look for pinka's nftables table
   ansible.builtin.command: /usr/sbin/nft list table inet pinka_filter
   register: firewall_filter_table

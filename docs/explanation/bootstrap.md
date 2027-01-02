@@ -178,12 +178,42 @@ before the reboot happens, and the next run continues where this one stopped.
 | Log | `/var/log/pinka-bootstrap/<UTC>.log` (0600) | everything bootstrap and Ansible printed |
 | Host profile | `/etc/pinka/host-profile.json` (0644), archived in `/var/lib/pinka/preflight/` | the last accepted preflight result, with overrides |
 | State | `/etc/pinka/bootstrap-state.json` (0644) | repository commit, tree hash and dirty flag, ref, start and end time, tags, overrides, last stage, result, exit code, doctor's failed warning and error checks, signal, log file ([Platform records](../reference/platform-records.md)) |
+| Pending handlers | `/var/lib/pinka/pending-handlers.json` (0600) | the restarts and reloads the play still owes ([A run that stops halfway](#a-run-that-stops-halfway)) |
 | Events | the file named by `PINKA_EVENTS_FILE`, if set | one JSON line per stage start and end, signal and final result, for the installer TUI |
 
 The state is written at every exit once the checkout is known, also after a
 failure, so `result` (`success`, `doctor_warnings`, `doctor_failures`,
 `signal` or `failed`) tells whether the recorded commit was fully applied.
 Check mode (`--check`) writes neither the state nor the host profile.
+
+## A run that stops halfway
+
+The play changes a configuration file first and restarts or reloads the
+service that reads it later, in a *handler*, once for all changes. Ansible
+remembers notified handlers in memory only. If a run stops in between,
+because a task failed, the process was killed or the power went, the next
+run finds the file as it should be and has no reason to reload anything:
+sshd or the firewall would keep their old settings.
+
+So the play writes each notification to
+`/var/lib/pinka/pending-handlers.json` before the task that makes the change,
+and takes it out again when the handler has succeeded, or when the unit it
+is for is not installed. In the next run each role notifies what earlier
+runs left of its handlers, and shows it in the output
+(`An earlier run stopped before these handlers of ssh ran`). A handler that
+fails stays in the file and stops the next runs too, until its cause is gone:
+sshd, for example, is never reloaded with a configuration that `sshd -t`
+refuses. Check mode shows what is pending and leaves the file as it is.
+
+A handler runs with its role. What is left for a role that this run does not
+apply, or for a part of it that is switched off now (`--tags`, another firewall
+backend, `install_nvidia_driver: skip`), stays in the file, and the service
+keeps its old settings, until a run applies that part again.
+
+This covers handlers only. A few services are restarted by a task soon after
+the change instead, for example the units of the telemetry and inference
+guards. A run that stops between the two leaves such a restart undone;
+`sudo systemctl restart` of the unit, or a reboot, makes up for it.
 
 ## Errors inside bootstrap
 

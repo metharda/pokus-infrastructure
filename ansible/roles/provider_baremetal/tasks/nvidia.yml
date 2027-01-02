@@ -3,6 +3,11 @@
 # NVIDIA driver per family. Only the Ubuntu and Debian
 # methods are `supported`; elsewhere the TUI recommends install_nvidia_driver:
 # manual. Never on WSL2 (provider_wsl2 has no driver tasks at all).
+- name: Notify the rebuild of the initramfs an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+  vars:
+    pinka_unreached_among: [Rebuild the initramfs]
+
 - name: Look up the NVIDIA driver source
   ansible.builtin.set_fact:
     provider_baremetal_driver: "{{ pinka_component_sources | pinka_component_source('nvidia_driver', pinka_source_group, pinka_distro) }}"
@@ -260,8 +265,11 @@
         pkg_hold_packages: "{{ provider_baremetal_driver.packages | difference(provider_baremetal_kept_versions | default({}) | list) }}"
         pkg_versions: "{{ pinka_versions.packages | pinka_lock_packages('nvidia_driver', pinka_release_key, ansible_facts['architecture']) }}"
 
-    - name: Rebuild the initramfs now
-      ansible.builtin.meta: flush_handlers
+# After the driver's packages and before the play can end to ask for a reboot.
+# Not in the block above: a rebuild an earlier run left is due also where that
+# block does not apply any more.
+- name: Rebuild the initramfs now
+  ansible.builtin.meta: flush_handlers
 
 # Secure Boot: the driver's DKMS module is signed with
 # a key that must be enrolled as a Machine Owner Key. A pending enrollment only

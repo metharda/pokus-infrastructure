@@ -182,7 +182,7 @@
     path: "{{ platform_systemd_dir }}/{{ item }}"
     state: absent
   loop: "{{ active_platform.stale_units }}"
-  notify: Reload systemd
+  notify: Reload systemd for the platform
 
 - name: Install the units (target, services, sockets)
   ansible.builtin.copy:
@@ -195,7 +195,7 @@
   loop_control:
     label: "{{ item.name }}"
   register: platform_units_written
-  notify: Reload systemd
+  notify: Reload systemd for the platform
 
 - name: Create the directory of the CLI wrappers
   ansible.builtin.file:

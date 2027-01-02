@@ -2,6 +2,9 @@
 #
 # Base system: packages by logical name, UTC, persistent
 # journald with limits, time sync, automatic security updates, sysctl.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Load the package names of this family
   ansible.builtin.include_vars:
     file: "{{ pinka_family }}.yml"

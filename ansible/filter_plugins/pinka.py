@@ -20,6 +20,8 @@ import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+import yaml
+
 MARKER = "TODO(verify)"
 SOURCE_GROUPS = {
     "ubuntu": "ubuntu",
@@ -1834,6 +1836,27 @@ def _base_cycles(left: Sequence[str], bases: Mapping[str, str]) -> list[str]:
     return cycles
 
 
+def unreached_handlers(noted: str, handlers: str, among: Sequence[str] = ()) -> list[str]:
+    """The notifications an earlier run left open that a role's handlers answer.
+
+    Args:
+        noted: A JSON list of names, from the callback pinka_pending_handlers
+            (empty: the callback is not enabled).
+        handlers: The text of the role's ``handlers/main.yml``.
+        among: Only these names, if any are given.
+
+    Returns:
+        The names, in the order they were noted.
+    """
+    known: set[str] = set()
+    for handler in yaml.safe_load(handlers):
+        topics = handler.get("listen", [])
+        known |= {handler["name"], *([topics] if isinstance(topics, str) else topics)}
+    if among:
+        known &= set(among)
+    return [str(name) for name in json.loads(noted or "[]") if name in known]
+
+
 class FilterModule:
     """Ansible filter plugin entry point."""
 
@@ -1893,4 +1916,5 @@ class FilterModule:
             "pinka_tailnet_logins": tailnet_logins,
             "pinka_tailnet_peers": tailnet_peers,
             "pinka_parents": parents,
+            "pinka_unreached_handlers": unreached_handlers,
         }

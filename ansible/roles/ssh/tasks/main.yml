@@ -3,6 +3,9 @@
 # sshd hardening through a drop-in that sorts before the
 # distributions' own drop-ins (first value wins in sshd). Exposure is limited
 # by the firewall role: tailscale0 plus ssh_extra_allowed_interfaces only.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Install the OpenSSH server
   ansible.builtin.include_role:
     name: pkg

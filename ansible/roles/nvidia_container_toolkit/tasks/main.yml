@@ -10,6 +10,9 @@
 # (preflight stops when its CDI is off). A pinned CUDA image, run by digest,
 # proves that a container sees the GPU. A toolkit that existed before pinka
 # (install record) is used as it is: no repository, pin or hold.
+- name: Notify the handlers an earlier run did not reach
+  ansible.builtin.import_tasks: ../../../tasks/unreached_handlers.yml
+
 - name: Look up the NVIDIA Container Toolkit source
   ansible.builtin.set_fact:
     nvidia_container_toolkit_source: >-

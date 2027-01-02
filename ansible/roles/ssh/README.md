@@ -34,4 +34,6 @@ None.
 
 ## Idempotency
 
-Declarative; sshd is reloaded only when its configuration changed.
+Declarative; sshd is reloaded only when its configuration changed, also when
+an earlier run changed it and stopped before the reload
+(`ansible/tasks/unreached_handlers.yml`).
