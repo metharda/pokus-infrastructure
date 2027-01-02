@@ -23,5 +23,5 @@ readonly EXIT_INTERNAL=70          # internal error: unexpected error in bootstr
 readonly EXIT_WSL_RESTART=75       # WSL restart required: run 'wsl --terminate <distro>' on the Windows side, then re-run bootstrap
 readonly EXIT_REBOOT=76            # reboot required: reboot (and enroll the MOK if asked), then re-run bootstrap
 readonly EXIT_OPERATOR=77          # operator action required: the printed message says what to do (for example run as root, commit the changes, accept a changed host profile)
-readonly EXIT_UNINSTALL_REFUSED=80 # uninstall refused: uninstall was not confirmed (the typed machine name was missing or differed), the backup offered first failed, or an option did not apply to this host; nothing was removed
+readonly EXIT_UNINSTALL_REFUSED=80 # uninstall refused: uninstall was not confirmed (the typed machine name was missing or differed), the backup offered first failed, an option did not apply to this host, or something that must stay came after the plan was made; nothing was removed
 readonly EXIT_UNINSTALL_KEPT=81    # uninstall kept items: uninstall finished, but some items could not be removed or locked, and its records stay for the next run; the report in /var/log/pinka-uninstall names each and why

@@ -38,7 +38,8 @@ Without `--purge-data` it also keeps the lab's data, wherever it lives:
 | The platforms' releases, state and restricted data; golden images; shared files, the published signing keys, the researchers' directories | `/srv/pinka/platforms/`, `/srv/pinka/restricted/`, `/srv/pinka/images/`, `/srv/pinka/shared/` (`shared/signing-keys/`), `/srv/pinka/users/` |
 | Local backup staging (database dumps) | `/srv/pinka/backups/` |
 | The data of a Docker, Incus or Tailscale pinka installed | Docker's data root (what `docker info` names, `/var/lib/docker` by default) and `/var/lib/containerd`; `/var/lib/incus`; `/var/lib/tailscale` |
-| A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool, which `/var/lib/pinka/kept-accounts.json` names so that the next install knows it; Incus itself stays installed for it, as it does while any other project uses the pool, and when it [does not answer](#incus-that-does-not-answer) |
+| A researcher's personal Incus project with instances or volumes | the project, its network and its storage pool, which `/var/lib/pinka/kept-accounts.json` names so that the next install knows it; Incus itself stays installed for it, and when it [does not answer](#incus-that-does-not-answer) |
+| What is not pinka's in a Docker or an Incus pinka installed, also with `--purge-data` | other people's containers, volumes, projects, instances: Docker or Incus stays installed for them, with its data ([What is not pinka's in Docker or Incus](#not-ours)) |
 | The accounts and groups that own the data: pinka's, the platforms', the researchers' | kept, the accounts locked: the password locked, a login shell that lets nobody in, expired; noted in `/var/lib/pinka/kept-accounts.json` (root only), which stays in `/var/lib/pinka` |
 | The researchers' homes, also with `--purge-data` | `/home/<name>`: uninstall never deletes a home or anything in it; it only takes the SSH keys pinka added out of `~/.ssh/authorized_keys` |
 | Records, attestations, verification results | copied to `/var/lib/pinka-kept/qa/` and `/var/lib/pinka-kept/records/` before `/etc/pinka` and `/var/lib/pinka` go |
@@ -261,12 +262,12 @@ Add `--purge-data` to remove the lab's data as well, and with it the
 accounts and groups that own it: `/srv/pinka`, the data of the components
 pinka installed (for example `/var/lib/docker`), and the accounts and
 groups pinka and the platforms created. Accounts, groups and data go only
-together. An Incus that pinka installed stays, with its data, while it has a
-storage pool `pool0` or a project `main` or `build` that is not pinka's (it
-does not carry the description pinka gave its own): delete that yourself
-first. It stays also when it does not tell all that it holds
-([Incus that does not answer](#incus-that-does-not-answer)). Uninstall asks
-for the machine name a second time. The backups stay.
+together. A Docker or an Incus that pinka installed stays, with its data, while
+it holds something that is not pinka's
+([What is not pinka's in Docker or Incus](#not-ours)), or does not tell all
+that it holds ([Docker](#docker-that-does-not-answer),
+[Incus](#incus-that-does-not-answer)). Uninstall asks for the machine name a
+second time. The backups stay.
 
 The homes of the researchers stay where they are, also with
 `--purge-data`: an administrator can keep anything in a home (a backup
@@ -275,8 +276,10 @@ know), so uninstall never deletes the home of an account in `/etc/passwd`
 or anything in one. One rule holds for every path uninstall deletes, the
 lab's data, pinka's state, records, configuration and fixed paths
 included: the path stays when, as written or with its links resolved, it
-is a home, holds one or lies inside one, or when a mount point lies at it
-or below it in the host's mount table at that moment. When the mount table
+is a home, holds one or lies inside one, when a mount point lies at it
+or below it in the host's mount table at that moment, or when it is or holds
+the data of a Docker, an Incus, a Tailscale or somebody's storage pool that
+stays. When the mount table
 or `/etc/passwd` cannot be read, every path stays. The one exception is
 the home of an account of pinka's or of a platform once this uninstall has
 removed that account; not while the account is still there, not when its
@@ -333,15 +336,134 @@ sudo ./bootstrap/bootstrap.sh --uninstall --purge-data --machine <machine> --rem
 ```
 
 `<machine>` is the name this host was installed as; leave out the
-components pinka did not install. What happens to Incus depends on whether the
-first uninstall kept it:
+components pinka did not install. What happens to Docker and Incus depends on
+whether the first uninstall kept them:
 
-- **Incus is still installed:** it goes with everything in it (on Debian and
-  Ubuntu its directory stays, see above), projects that
-  are not pinka's included, unless one of them has a name pinka uses. The plan
-  names these projects with `/var/lib/incus`: read it before you confirm.
+- **Still installed:** the component goes with its data, unless it holds
+  something that is not pinka's ([below](#not-ours)); Incus's directory stays
+  on Debian and Ubuntu, as above.
+- **Docker is gone:** its data goes, unless a container or a volume is left in
+  it.
 - **Incus is gone:** nobody can tell any more what `/var/lib/incus` holds, so
   it stays. If you need nothing in it, restart the host and delete it yourself.
+
+## What is not pinka's in Docker or Incus {#not-ours}
+
+Others on the host may use the Docker or the Incus that pinka installed for
+their own work. Uninstall removes pinka's own objects from it, but the
+component itself stays, with its packages and its data, with and without
+`--purge-data`, while it holds one of these:
+
+| Component | What keeps it |
+| --- | --- |
+| Docker | a container that is not pinka's, running or not; a volume that no container of pinka's uses |
+| Incus | a project that is not pinka's, also an empty one; an instance, a volume or a storage bucket in Incus's own project `default`; a storage pool `pool0` that is not pinka's |
+
+pinka's in Incus are its projects `main` and `build` and its storage pool
+`pool0`, when they carry the description pinka gave them, and the personal
+projects (`user-<uid>`) of the lab's researchers. Incus makes such a project
+for everyone in its group `incus`: that of an account that is no researcher of
+the lab is not pinka's. On a host without an install record no personal project
+counts as pinka's. A network, an access list or a storage pool of pinka's that
+somebody else's work still uses stays too. In Docker, a container is pinka's when
+its name begins with `pinka-` or it belongs to one of pinka's Compose projects.
+
+Images, networks and profiles that are not pinka's keep neither component, and
+nor do Docker's swarm secrets and build cache, or containers that somebody runs
+with containerd alone. When the component goes, they go with its data: save an
+image you still need first (`sudo docker image save`, `sudo incus image export`).
+
+The NVIDIA driver and container toolkit that pinka installed go also when Docker
+stays: a container of somebody else's that uses the GPU then needs them installed
+again.
+
+The plan names what it found. Uninstall looks again right before it removes
+anything: when something came after it made its plan, it stops with
+[exit code 80](troubleshoot.md#exit-code-80). The installer shows the plan of a
+dry run, and the uninstall it starts makes its own: what came between the two stays
+as well, and the report names it. To let the component go:
+
+1. Answer no to the plan, and look at what is there:
+
+    <!-- qa:skip reason="only on a host others use too" -->
+    ```bash
+    sudo docker ps --all
+    sudo docker volume ls
+    sudo incus project list
+    sudo incus list --all-projects
+    sudo incus storage volume list pool0 --all-projects
+    ```
+
+2. Move what you need to another machine, and delete the rest:
+
+    <!-- qa:skip reason="deletes somebody's work" -->
+    ```bash
+    sudo docker rm --force --volumes <container>
+    sudo docker volume rm <volume>
+    sudo incus delete --force --project <project> <instance>
+    sudo incus storage volume delete --project <project> <pool> <volume>
+    sudo incus storage bucket delete --project <project> <pool> <bucket>
+    sudo incus project delete --force <project>
+    ```
+
+    `<container>`, `<volume>`, `<instance>`, `<bucket>`, `<project>` and
+    `<pool>` are the names the plan gives; it writes an Incus volume or bucket as
+    `<pool>/<name>`. `--force` stops what still runs, and `--volumes`
+    also deletes the volumes without a name that the container made, which would keep
+    Docker too; `incus project delete
+    --force` also deletes all the project holds, after a question (empty the
+    project first when your Incus does not know the option). Incus's own project
+    `default` cannot be deleted: empty it. A storage pool `pool0` that is not
+    pinka's goes with `sudo incus storage delete pool0` once nothing uses it.
+
+3. Start the uninstall again.
+
+If you confirmed the plan already, pinka is gone and the component is yours
+now: you update it, and its version stays pinned until you remove pinka's lines
+from your package manager's pin or lock file. To remove it with pinka's tools all
+the same, delete what the report names and run the uninstall from the checkout
+with `--remove-component` ([above](#also-delete-the-labs-data)); after
+[exit code 81](troubleshoot.md#exit-code-81) the install record is still there, and
+the option is left out.
+
+An install of pinka on this host takes a Docker or an Incus that is there for
+yours: it changes nothing in Docker's own settings, and asks before it uses the
+Incus. After `--purge-data` no note of pinka's storage pool is left. When `pool0`
+stayed because somebody's project uses it, take it out of use before that install:
+`sudo incus storage show pool0` lists the instances, volumes and profiles that use
+it. Move each to another pool (a stopped instance with
+`sudo incus move <instance> --project <project> --storage <pool>`) or delete it,
+then `sudo incus storage delete pool0`.
+
+When `docker_data_root` puts Docker's data below the lab root, the whole lab root
+stays while Docker does, also with `--purge-data`: delete the lab's directories
+beside it yourself. The same holds for a storage pool of somebody else's there,
+and while an Incus that stays does not say where its storage pools are.
+
+## Docker that does not answer {#docker-that-does-not-answer}
+
+Uninstall asks Docker for its containers, volumes, networks and images. When
+Docker does not answer, or one of these questions fails, it may hold something
+that is not pinka's. So nothing in it is removed, and Docker and its data stay,
+with `--purge-data` too. The plan says which question failed.
+
+1. Answer no to the plan, and start Docker:
+
+    <!-- qa:skip reason="only when Docker does not answer" -->
+    ```bash
+    sudo systemctl start docker.socket docker.service
+    sudo docker ps --all
+    ```
+
+    When the second command lists the containers, Docker answers. If not,
+    `sudo journalctl -u docker.service` says why.
+
+2. Start the uninstall again.
+
+If you confirmed the plan already, run the uninstall from the checkout again
+once Docker answers, as for Incus below: after
+[exit code 81](troubleshoot.md#exit-code-81) without `--remove-component`, after
+0 with `--remove-component docker`, and only if pinka installed this Docker.
 
 ## Incus that does not answer {#incus-that-does-not-answer}
 
@@ -349,7 +471,9 @@ Uninstall asks Incus for its projects, storage pools, instances, volumes,
 images, profiles, networks, network ACLs and certificates. When Incus does not
 answer, or one of these lists fails, it may hold something that is not
 pinka's. So nothing in it is removed, and Incus and `/var/lib/incus` stay,
-with `--purge-data` too. The plan says which question failed.
+with `--purge-data` too. When Incus does not say where its storage pools are, the
+lab root stays as well: one of somebody else's could be in it. The plan says which
+question failed.
 
 1. Answer no to the plan, and start Incus:
 
@@ -379,7 +503,8 @@ If pinka installed this Incus and it cannot be started any more, look into `/var
 still need, for example with the help of its backups. Then remove the
 packages whose names begin with `incus` with your package manager, restart
 the host, and delete `/var/lib/incus`. A storage pool on a disk of its own
-also leaves its LVM volume group `pool0` there (`sudo vgs`).
+also leaves its LVM volume group `pool0` there (`sudo vgs`). To delete the lab's
+data too, run the uninstall with `--purge-data` once more after that.
 
 ## The lab root {#the-lab-root}
 
@@ -606,9 +731,10 @@ names of pinka's Incus storage pool (`pool0`) and projects (`main` and
 `build`) too, so each of these goes only when it carries the description
 pinka gave it, a project with what it holds; the plan lists any other as
 kept. Name each component pinka installed
-to remove it too. An Incus with such a pool or project, or with a personal
-project (`user-<uid>`), stays all the same, with its data: the plan names
-what it found, and Incus goes once you have deleted that yourself:
+to remove it too. One that holds something that is not pinka's, a personal
+project (`user-<uid>`) in Incus included, stays all the same, with its data:
+the plan names what it found, and the component goes once you have deleted
+that yourself ([What is not pinka's in Docker or Incus](#not-ours)):
 
 <!-- qa:skip reason="removes components from the host" -->
 ```bash

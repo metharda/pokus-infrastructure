@@ -1316,9 +1316,47 @@ stage_uninstall_profile() {
   leave_stage
 }
 
+# plan_still_holds DIR: right before the removal, compute the plan again (in
+# DIR/now): the backup and the confirmation take time, and others may use the
+# host meanwhile. Returns EXIT_UNINSTALL_REFUSED when uninstall would refuse
+# now, when Docker or Incus, which the confirmed plan removes, now has to
+# stay, or when data that must stay came into a path that plan removes; the new
+# plan then takes the place of the old one.
+plan_still_holds() {
+  local now=$1/now why
+  (umask 077 && mkdir -p -- "$now" && cp -- "$1/host-profile.json" "$now/") || return "$EXIT_INTERNAL"
+  log_info "checking once more that nothing that must stay came since the plan"
+  run_uninstall_play plan "$now" || return "$?"
+  why=$(pinka_python -c '
+import json, os, sys
+plans = []
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as handle:
+        plans.append(json.load(handle))
+shown, now = plans
+why = [now["refusal"]] if now.get("refusal") else []
+for name, reason in sorted((now.get("keep_for_data") or {}).items()):
+    if name not in (shown.get("keep_for_data") or {}):
+        why.append(f"{name}: {reason}")
+going = [str(i["name"]) for i in shown.get("items") or [] if i["action"] == "remove"]
+going = [os.path.realpath(p) for p in going if p.startswith("/")]
+for what, place in now.get("kept_data") or [] if not why else []:
+    real = os.path.realpath(place)
+    new = [what, place] not in (shown.get("kept_data") or [])
+    if new and any(real == p or real.startswith(p + "/") for p in going):
+        why.append(f"{place} is {what}")
+print("\n".join(why))
+' "$1/plan.json" "$now/plan.json") || return "$EXIT_INTERNAL"
+  [[ -n $why ]] || return 0
+  mv -f -- "$now/plan.json" "$1/plan.json"
+  log_error "the host changed since the plan was shown, and nothing was removed: $why"
+  return "$EXIT_UNINSTALL_REFUSED"
+}
+
 # uninstall_flow DIR REPORT_DIR STATE_FILE: compute and show the plan (in
 # DIR); with --dry-run stop there; then offer a backup, take the typed
-# confirmation, remove, remove /opt/pinka last and report in REPORT_DIR.
+# confirmation, check the plan again, remove, remove /opt/pinka last and
+# report in REPORT_DIR.
 # Sets FINAL_RC; a refusal ends bootstrap with 80.
 uninstall_flow() {
   local dir=$1 plan=$1/plan.json refusal count summary notes line failed
@@ -1344,6 +1382,7 @@ uninstall_flow() {
     "$3 is missing, so the machine name is unknown: pass --machine NAME, the name this host was installed as"
   offer_backup "$plan" "$PINKA_LAB" || exit "$?"
   uninstall_confirmed || fail "$EXIT_UNINSTALL_REFUSED" "uninstall not confirmed; nothing was removed"
+  plan_still_holds "$dir" || exit "$?"
   # Logging out a node pinka joined ends an SSH session over the tailnet:
   # uninstall goes on without its terminal, and its report says how it ended.
   trap '' HUP

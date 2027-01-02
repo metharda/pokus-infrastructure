@@ -432,15 +432,18 @@ def full_install(fake: FakeHost) -> None:
         "ps",
         out=json.dumps(
             {
+                "ID": "id-pinka-postgres",
                 "Names": "pinka-postgres",
                 "Labels": "com.docker.compose.project=pinka-core",
                 "Image": "docker.io/library/postgres@sha256:" + "1" * 64,
             }
         )
-        + "\n"
-        + json.dumps({"Names": "owner-web", "Labels": "", "Image": "nginx"})
         + "\n",
     )
+    fake.answer_with(
+        "docker", "container", "inspect", call=lambda argv: (0, json.dumps({"Id": argv[5]}), "")
+    )
+    fake.answer("docker", "volume", "ls", out="")
     fake.answer(
         "docker",
         "network",
@@ -452,7 +455,6 @@ def full_install(fake: FakeHost) -> None:
         + json.dumps({"Name": "bridge", "Labels": ""})
         + "\n",
     )
-    fake.answer("docker", "inspect", "--format", "{{.Image}}", "owner-web", out="sha256:cafe\n")
     fake.answer_with(
         "docker",
         "image",
@@ -470,7 +472,6 @@ def full_install(fake: FakeHost) -> None:
         ],
         "/1.0/instances?all-projects=true&recursion=1": [
             {"name": "t1", "project": "main"},
-            {"name": "mine", "project": "default"},
         ],
         "/1.0/images?all-projects=true&recursion=1": [
             {
@@ -502,7 +503,9 @@ def full_install(fake: FakeHost) -> None:
             },
             {"name": "eth0", "managed": False},
         ],
-        "/1.0/network-acls": ["/1.0/network-acls/pinka-run-default"],
+        "/1.0/network-acls?recursion=1": [
+            {"name": "pinka-run-default", "used_by": ["/1.0/networks/r-abc"]}
+        ],
         "/1.0/certificates?recursion=1": [
             {"name": "pinka-metrics", "fingerprint": "f" * 64},
             {"name": "owner-laptop", "fingerprint": "e" * 64},
@@ -532,6 +535,606 @@ def full_install(fake: FakeHost) -> None:
     fake.answer("systemctl", "is-enabled", "ssh.service", out="enabled\n")
 
 
+INSPECT = ("docker", "container", "inspect", "--format", "{{json .}}")
+
+
+def other_containers(fake: FakeHost, *names: str, **details: Any) -> None:
+    """Containers of somebody else's next to pinka's, each of the image ``cuda``."""
+    _, out, _ = fake.run(["docker", "ps"])
+    own = [line for line in out.splitlines() if "pinka-postgres" in line]
+    other = [
+        json.dumps({"ID": f"id-{n}", "Names": n, "Labels": "", "Image": "nginx"}) for n in names
+    ]
+    fake.answer("docker", "ps", out="\n".join([*own, *other]))
+    for name in names:
+        answer = json.dumps({"Name": name, "Image": "sha256:cafe", **details})
+        fake.answer(*INSPECT, f"id-{name}", out=answer)
+
+
+class StrangersTest(unittest.TestCase):
+    """What is not pinka's in a Docker or an Incus pinka installed keeps that component."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.fake = FakeHost(Path(self._tmp.name))
+        full_install(self.fake)
+        for path in ("var/lib/docker/volumes/metadata.db", "var/lib/incus/database/x"):
+            self.fake.file(path)
+        self.record = self.fake.root / "var/lib/pinka/install-record.json"
+        self.recorded = json.loads(self.record.read_text())
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def incus(self, url: str, answer: object) -> None:
+        self.fake.answer("incus", "query", url, out=json.dumps(answer))
+
+    def plans(self, **options: Any) -> list[dict[str, Any]]:
+        """The plan without and with --purge-data."""
+        options["component_packages"] = {
+            **params(self.fake)["component_packages"],
+            "incus": ["incus"],
+        }
+        options["component_repos"] = {"docker": ["docker-deb"], "incus": ["zabbly-incus-lts"]}
+        return [plan_of(self.fake, purge_data=purge, **options) for purge in (False, True)]
+
+    def stays(self, component: str, *named_in_it: str, **options: Any) -> None:
+        """The component stays whole, with and without --purge-data, and the plan says for what."""
+        title, data, package = {
+            "docker": ("Docker Engine", "/var/lib/docker", "docker-ce"),
+            "incus": ("Incus", "/var/lib/incus", "incus"),
+        }[component]
+        for plan in self.plans(**options):
+            self.assertEqual(set(plan["keep_for_data"]), {component})
+            why = plan["keep_for_data"][component]
+            for words in named_in_it:
+                self.assertIn(words, why)
+            self.assertEqual(named(plan, "component")[title]["action"], "keep")
+            self.assertEqual(named(plan, "component")[title]["reason"], why)
+            self.assertNotIn(data, named(plan, "data"))
+            self.assertEqual(named(plan, "package")[package]["action"], "keep")
+            # The other component goes all the same.
+            other = {"docker": "incus", "incus": "docker-ce"}[component]
+            self.assertEqual(named(plan, "package")[other]["action"], "remove")
+
+    def goes(self, component: str, data: str, **options: Any) -> None:
+        plain, purged = self.plans(**options)
+        self.assertEqual((plain["keep_for_data"], purged["keep_for_data"]), ({}, {}), component)
+        self.assertEqual(named(purged, "data")[data]["action"], "remove")
+
+    # Incus
+
+    def test_a_lab_alone_in_its_incus_and_docker_goes(self) -> None:
+        self.goes("incus", "/var/lib/incus")
+        self.goes("docker", "/var/lib/docker")
+
+    def test_a_project_of_somebody_elses_keeps_incus(self) -> None:
+        projects = [{"name": "default"}, {"name": "webshop"}, {"name": "user-1001"}]
+        self.incus("/1.0/projects?recursion=1", projects)
+        self.incus("/1.0/instances?all-projects=true&recursion=1", [])
+        # Also one without an instance: it may hold images, networks or profiles.
+        self.stays(
+            "incus",
+            "the project webshop (no instance or volume)",
+            "delete that yourself",
+            "also with --purge-data",
+        )
+        self.incus(
+            "/1.0/instances?all-projects=true&recursion=1",
+            [{"name": n, "project": "webshop"} for n in ("shop2", "shop1")],
+        )
+        self.incus(
+            "/1.0/storage-pools/default/volumes?all-projects=true&recursion=1",
+            [{"name": "orders", "type": "custom", "project": "webshop"}],
+        )
+        self.stays("incus", "the project webshop (instances shop1, shop2; volume default/orders). ")
+        # Pinka's own objects in it go all the same.
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "project")["user-1001"]["action"], "remove")
+        self.assertNotIn("webshop", named(plan, "project"))
+
+    def test_what_somebody_put_into_the_project_default_keeps_incus(self) -> None:
+        instances = "/1.0/instances?all-projects=true&recursion=1"
+        volumes = "/1.0/storage-pools/pool0/volumes?all-projects=true&recursion=1"
+        pools = "/1.0/storage-pools?recursion=1"
+        pool = {"name": "pool0", "description": "pinka instances"}
+        self.incus(instances, [{"name": "mine", "project": "default"}])
+        self.stays("incus", "the project default (instance mine)")
+        self.incus(instances, [])
+        image = {"name": "f" * 64, "type": "image", "project": "default"}
+        self.incus(volumes, [image])
+        self.goes("incus", "/var/lib/incus")
+        self.incus(volumes, [image, {"name": "v", "type": "custom", "project": "default"}])
+        self.stays("incus", "the project default (volume pool0/v)")
+        self.incus(volumes, [])
+        for url in ("/1.0/storage-pools/pool0/buckets/b", "/1.0/storage-pools/pool0/buckets/b?x=1"):
+            self.incus(pools, [{"name": "default"}, {**pool, "used_by": [url]}])
+            self.stays("incus", "the project default (bucket pool0/b)")
+        # A profile of Incus's own is no work of anybody's.
+        profile = "/1.0/profiles/default"
+        self.incus(pools, [{"name": "default", "used_by": [profile]}, pool])
+        self.goes("incus", "/var/lib/incus")
+
+    def test_a_personal_project_is_pinkas_only_for_an_account_of_the_labs(self) -> None:
+        # Anyone in the group incus gets one: owner1 (1000) is no researcher.
+        for uid, whose in (("1000", "the host's"), ("4242", "nobody's")):
+            projects = [{"name": "default"}, {"name": "user-1001"}, {"name": f"user-{uid}"}]
+            self.incus("/1.0/projects?recursion=1", projects)
+            networks = [{"name": f"incusbr-{u}", "managed": True} for u in ("1001", uid)]
+            self.incus("/1.0/networks?recursion=1", networks)
+            self.incus("/1.0/instances?all-projects=true&recursion=1", [])
+            self.stays("incus", f"the project user-{uid} (no instance or volume)")
+            plan = plan_of(self.fake, purge_data=True)
+            going = {i["name"] for i in plan["items"] if i["action"] == "remove"}
+            self.assertTrue({"user-1001", "incusbr-1001"} <= going, whose)
+            self.assertFalse({f"user-{uid}", f"incusbr-{uid}"} & going, whose)
+        # A host account that is a researcher of the lab has pinka's.
+        lab = json.loads((self.fake.root / "etc/pinka/lab.json").read_text())
+        lab["accounts"]["researchers"].append({"name": "owner1"})
+        self.fake.file("etc/pinka/lab.json", json.dumps(lab))
+        projects = [{"name": "default"}, {"name": "user-1000"}]
+        self.incus("/1.0/projects?recursion=1", projects)
+        self.incus("/1.0/profiles?project=user-1000&recursion=1", [])
+        self.goes("incus", "/var/lib/incus")
+
+    def test_without_a_record_the_named_incus_stays_for_others_too(self) -> None:
+        self.record.unlink()
+        self.incus("/1.0/projects?recursion=1", [{"name": "default"}, {"name": "webshop"}])
+        self.incus("/1.0/instances?all-projects=true&recursion=1", [])
+        for plan in self.plans(remove_components=["incus"]):
+            self.assertIn("the project webshop (", plan["keep_for_data"]["incus"])
+            self.assertEqual(named(plan, "package"), {"incus": named(plan, "package")["incus"]})
+            self.assertEqual(named(plan, "package")["incus"]["action"], "keep")
+
+    def test_a_network_and_an_acl_that_something_uses_stay(self) -> None:
+        mark = mod.NAMES["incus"]["run_network_description"]
+        shop = "/1.0/instances/shop?project=webshop"
+        self.incus("/1.0/projects?recursion=1", [{"name": "default"}, {"name": "webshop"}])
+        rules = [f"-A DOCKER-USER -i {n} -j ACCEPT" for n in ("r-+", "pinka-build0", "incusbr-+")]
+        self.fake.answer("iptables", "-S", "DOCKER-USER", out="\n".join(rules))
+
+        def planned(build: list[str], run: list[str], acl: list[str]) -> tuple[dict[str, str], int]:
+            self.incus(
+                "/1.0/networks?recursion=1",
+                [
+                    {"name": "pinka-build0", "managed": True, "used_by": build},
+                    {"name": "r-abc", "managed": True, "description": mark, "used_by": run},
+                ],
+            )
+            self.incus(
+                "/1.0/network-acls?recursion=1", [{"name": "pinka-run-default", "used_by": acl}]
+            )
+            plan = plan_of(self.fake)
+            found = {
+                i["name"]: i["action"]
+                for i in plan["items"]
+                if i["phase"] == "incus" and i["kind"] in ("network", "acl")
+            }
+            return found, len(named(plan, "docker_user_rule"))
+
+        names = ("pinka-build0", "r-abc", "pinka-run-default")
+        own = ["/1.0/instances/t1?project=main"]
+        run = ["/1.0/networks/r-abc"]
+        self.incus("/1.0/projects?recursion=1", [*PINKAS, {"name": "webshop"}])
+        for used, actions, rules_going in (
+            ((own, own, run), ("remove", "remove", "remove"), 3),
+            (([shop], [], run), ("keep", "remove", "remove"), 2),
+            (([], [shop], run), ("remove", "keep", "keep"), 2),
+            (([], [], [*run, shop]), ("remove", "remove", "keep"), 3),
+        ):
+            found, rules_planned = planned(*used)
+            self.assertEqual(tuple(found[n] for n in names), actions, used)
+            self.assertEqual(rules_planned, rules_going, used)
+
+    # Docker
+
+    def test_a_container_of_somebody_elses_keeps_docker(self) -> None:
+        other_containers(self.fake, "owner-web", "owner-db")
+        self.fake.file("etc/docker/daemon.json", "{}\n")
+        self.stays("docker", "the containers owner-db, owner-web. ", "also with --purge-data")
+        for plan in self.plans():
+            # Pinka's own container goes, and its pin and repository stay with Docker.
+            self.assertEqual(named(plan, "container")["pinka-postgres"]["action"], "remove")
+            self.assertNotIn("owner-web", named(plan, "container"))
+            self.assertEqual(named(plan, "hold")["docker"]["action"], "keep")
+            self.assertEqual(set(a["action"] for a in named(plan, "repo_file").values()), {"keep"})
+            self.assertNotEqual(
+                named(plan, "file").get("/etc/docker/daemon.json", {}).get("action"), "remove"
+            )
+            self.assertNotIn("docker.service", named(plan, "unit_state"))
+
+    def test_a_volume_of_somebody_elses_keeps_docker(self) -> None:
+        volume = {"Name": "shopdata", "Labels": "", "Driver": "local"}
+        self.fake.answer("docker", "volume", "ls", out=json.dumps(volume))
+        self.stays("docker", "the volume shopdata. ")
+        # Pinka's: of its Compose project, or used by its container.
+        own = {**volume, "Labels": "com.docker.compose.project=pinka-core"}
+        self.fake.answer("docker", "volume", "ls", out=json.dumps(own))
+        self.goes("docker", "/var/lib/docker")
+        self.fake.answer("docker", "volume", "ls", out=json.dumps(volume))
+        mounts = [{"Type": "volume", "Name": "shopdata"}]
+        self.fake.answer(*INSPECT, "id-pinka-postgres", out=json.dumps({"Mounts": mounts}))
+        self.goes("docker", "/var/lib/docker")
+        mounts[0]["Type"] = "bind"
+        self.fake.answer(*INSPECT, "id-pinka-postgres", out=json.dumps({"Mounts": mounts}))
+        self.stays("docker", "the volume shopdata. ")
+
+    def test_a_network_another_container_is_attached_to_stays(self) -> None:
+        networks: dict[str, Any] = {"Networks": {"pinka-core_default": {}}}
+        other_containers(self.fake, "owner-web", NetworkSettings=networks)
+        network = named(plan_of(self.fake), "network")["pinka-core_default"]
+        self.assertEqual(network["action"], "keep")
+        self.assertIn("the container owner-web, which is not pinka's", network["reason"])
+
+    def docker_stays_unread(self, why: str, keeps: bool, **options: Any) -> None:
+        for plan in self.plans(**options):
+            (entry,) = (i for i in plan["items"] if i["phase"] == "compose")
+            self.assertEqual((entry["name"], entry["action"]), ("Docker Engine", "keep"), why)
+            self.assertIn(why, entry["reason"])
+            self.assertTrue(any(w.startswith(why) for w in plan["warnings"]), plan["warnings"])
+            self.assertEqual("docker" in plan["keep_for_data"], keeps)
+            self.assertNotIn("/var/lib/docker", named(plan, "data"))
+
+    def test_a_docker_listing_that_fails_never_counts_as_empty(self) -> None:
+        other_containers(self.fake, "owner-web")
+        before = list(self.fake.answers)
+        adopted = json.loads(json.dumps(self.recorded))
+        adopted["added"]["components"] = {"incus": True}
+        for text, keeps in ((self.recorded, True), (adopted, False)):
+            self.record.write_text(json.dumps(text))
+            self.fake.calls.clear()
+            plan_of(self.fake)
+            asked = [
+                tuple(c[:3]) if c[1] not in ("container",) else tuple(c)
+                for c in self.fake.ran("docker")
+                if c[1] != "info"
+            ]
+            self.assertEqual(
+                {a[1] for a in asked}, {"ps", "network", "volume", "image", "container"}
+            )
+            for question in sorted(set(asked)):
+                answers: list[dict[str, Any]] = [{"rc": 1, "err": "Cannot connect"}]
+                if question[1] != "image":
+                    answers += [{"out": "not json\n"}, {"out": "[]\n"}]
+                for answer in answers:
+                    self.fake.answers = list(before)
+                    self.fake.answer(*question, **answer)
+                    self.docker_stays_unread("Docker did not list its ", keeps)
+            self.fake.answers = list(before)
+
+    def test_an_image_that_is_not_there_is_no_failure(self) -> None:
+        self.fake.answer(
+            "docker",
+            "image",
+            "inspect",
+            rc=1,
+            out="\n",
+            err="Error response from daemon: No such image: x:1\n",
+        )
+        plan = plan_of(self.fake)
+        images = [i for i in plan["items"] if i["phase"] == "compose" and i["kind"] == "image"]
+        self.assertEqual((images, plan["warnings"]), ([], []))
+
+    def test_a_docker_that_does_not_answer_stays_with_its_data(self) -> None:
+        self.fake.answer("docker", "info", rc=1)
+        self.docker_stays_unread("Docker does not answer", keeps=True)
+        why = plan_of(self.fake)["keep_for_data"]["docker"]
+        self.assertIn("sudo systemctl start docker.socket docker.service", why)
+        self.assertIn("(/var/lib/docker, /var/lib/containerd)", why)
+        # Its configuration says where the data is when it does not.
+        self.fake.file("etc/docker/daemon.json", '{"data-root": "/srv/pinka/docker"}\n')
+        why = plan_of(self.fake)["keep_for_data"]["docker"]
+        self.assertIn("(/srv/pinka/docker, /var/lib/containerd)", why)
+
+    def test_the_data_of_a_docker_that_is_gone_goes_only_without_containers_and_volumes(
+        self,
+    ) -> None:
+        self.record.unlink()
+        self.fake.commands.discard("docker")
+        self.goes("docker", "/var/lib/docker", remove_components=["docker"])
+        # A later run without a record: the directories tell what Docker held.
+        for path, what in (
+            ("var/lib/docker/volumes/shopdata/_data/x", "1 volume,"),
+            ("var/lib/docker/containers/0123/config.v2.json", "1 container and 1 volume,"),
+        ):
+            self.fake.file(path)
+            plan = plan_of(self.fake, purge_data=True, remove_components=["docker"])
+            self.assertIn(f"still holds {what}", plan["keep_for_data"]["docker"])
+            self.assertNotIn("/var/lib/docker", named(plan, "data"))
+            # Without --purge-data the data stays anyway.
+            self.assertEqual(plan_of(self.fake, remove_components=["docker"])["keep_for_data"], {})
+
+    # Data of a component that stays, inside what goes
+
+    def test_the_lab_root_stays_while_it_holds_the_data_of_what_stays(self) -> None:
+        self.fake.file("srv/pinka/docker/volumes/shopdata/_data/x")
+        root = ("docker", "info", "--format", "{{.DockerRootDir}}")
+        self.fake.answer(*root, out="/srv/pinka/docker\n")
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "remove")
+        other_containers(self.fake, "owner-web")
+        plan = plan_of(self.fake, purge_data=True)
+        lab = named(plan, "data")["/srv/pinka"]
+        self.assertEqual(lab["action"], "keep")
+        self.assertIn("it holds docker's data (/srv/pinka/docker), which stays", lab["reason"])
+        # So it does for a Docker that was there before pinka.
+        adopted = json.loads(json.dumps(self.recorded))
+        adopted["added"]["components"] = {"incus": True}
+        self.record.write_text(json.dumps(adopted))
+        plan = plan_of(self.fake, purge_data=True)
+        self.assertEqual(named(plan, "data")["/srv/pinka"]["action"], "keep")
+
+    def test_the_lab_root_stays_while_it_holds_a_storage_pool_of_somebody_elses(self) -> None:
+        self.fake.file("srv/pinka/theirs/x")
+        pools = [
+            {"name": "default", "config": {"source": "/srv/pinka/theirs"}},
+            {"name": "pool0", "description": "pinka instances"},
+        ]
+        self.incus("/1.0/storage-pools?recursion=1", pools)
+        self.incus("/1.0/projects?recursion=1", [*PINKAS, {"name": "webshop"}])
+        lab = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(lab["action"], "keep")
+        self.assertIn("the data of a storage pool in Incus (/srv/pinka/theirs)", lab["reason"])
+
+    def test_a_lab_root_that_lies_beside_or_in_the_data_of_what_stays_goes(self) -> None:
+        # Only what is or holds that data stays: an empty pool directory of pinka's goes.
+        self.recorded["added"]["components"] = {"docker": True}
+        self.recorded["added"]["paths"] = ["/var/lib/incus/disks"]
+        self.record.write_text(json.dumps(self.recorded))
+        (self.fake.root / "var/lib/incus/disks").mkdir()
+        made = named(plan_of(self.fake), "created_dir")["/var/lib/incus/disks"]
+        ctx = mod.Context(make_host(self.fake), params(self.fake))
+        self.assertEqual(mod.apply_created_dir(ctx, made), ("removed", ""))
+
+    def test_a_pool_is_known_also_when_incus_fails_to_list_something(self) -> None:
+        # In pinka's state directory: the deletion rule itself keeps it, not only the lab root.
+        for path in ("srv/pinka/theirs/x", "var/lib/pinka/theirs/x"):
+            self.fake.file(path)
+            source = f"/{path[:-2]}"
+            pools = [
+                {"name": "default", "config": {"source": source}},
+                {"name": "pool0", "description": "pinka instances"},
+            ]
+            self.incus("/1.0/storage-pools?recursion=1", pools)
+            self.fake.answer("incus", "query", "/1.0/instances?all-projects=true&recursion=1", rc=1)
+            plan = plan_of(self.fake, purge_data=True)
+            self.assertIn("Incus did not list its instances", plan["keep_for_data"]["incus"])
+            self.assertIn(("the data of a storage pool in Incus", source), plan["kept_data"])
+            ctx = mod.Context(make_host(self.fake), params(self.fake, purge_data=True))
+            ctx.kept_data = plan["kept_data"]
+            self.assertIn(f"({source}), which stays", ctx.delete(str(Path(source).parent)))
+            self.assertTrue((self.fake.root / path).exists())
+
+    def test_the_lab_root_stays_while_nobody_knows_whose_pool_is_in_it(self) -> None:
+        adopted = json.loads(json.dumps(self.recorded))
+        adopted["added"]["components"] = {"docker": True}
+        before = list(self.fake.answers)
+        for recorded in (self.recorded, adopted):
+            self.record.write_text(json.dumps(recorded))
+            for question in ("/1.0", "/1.0/projects?recursion=1", "/1.0/storage-pools?recursion=1"):
+                self.fake.answers = [
+                    (("incus", "query", question), (1, "", "no answer")),
+                    *(a for a in before if a[0] != ("incus", "query", question)),
+                ]
+                if question == "/1.0":
+                    self.fake.answer("incus", rc=1)
+                plan = plan_of(self.fake, purge_data=True)
+                lab = named(plan, "data")["/srv/pinka"]
+                self.assertEqual(lab["action"], "keep", question)
+                self.assertIn("somebody's storage pool may be", lab["reason"])
+                # It is the lab's own data: guarded while packages go.
+                guard = named(plan_of(self.fake), "guard")["the kept data"]["paths"]
+                self.assertIn("/srv/pinka", guard)
+                self.assertTrue(any("so does the lab root" in w for w in plan["warnings"]))
+        # Only the client, or a server never started: no pool is on this host.
+        (self.fake.root / "var/lib/incus/database/x").unlink()
+        (self.fake.root / "var/lib/incus/database").rmdir()
+        lab = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(lab["action"], "remove")
+        # An Incus that is gone says nothing any more, and keeps the lab root no longer.
+        self.fake.file("var/lib/incus/database/x")
+        self.fake.commands.discard("incus")
+        lab = named(plan_of(self.fake, purge_data=True), "data")["/srv/pinka"]
+        self.assertEqual(lab["action"], "remove")
+
+    def run_phases(self, *phases: str, **options: Any) -> dict[str, dict[str, Any]]:
+        """Plan with the module, then carry out phases; every command of theirs is in ``calls``."""
+        commands = mock.patch.object(mod.Host, "has", lambda _, name: name in self.fake.commands)
+        commands.start()
+        self.addCleanup(commands.stop)
+        base = params(self.fake, **options)
+        mod.run_module(base, run=self.fake.run)
+        self.fake.calls.clear()
+        found: list[dict[str, Any]] = []
+        for phase in phases:
+            step = {**base, "state": "apply", "phase": phase, "results": found}
+            found = found + mod.run_module(step, run=self.fake.run)["results"]
+        return {r["name"]: r for r in found}
+
+    def test_what_stays_for_others_is_left_alone_when_the_plan_is_carried_out(self) -> None:
+        data = ("srv/pinka/docker/volumes/shopdata/_data/x", "var/lib/containerd/x")
+        for path in (*data, "srv/pinka/models/m1/weights.bin"):
+            self.fake.file(path)
+        self.fake.file("etc/docker/daemon.json", '{"data-root": "/srv/pinka/docker"}\n')
+        root = ("docker", "info", "--format", "{{.DockerRootDir}}")
+        self.fake.answer(*root, out="/srv/pinka/docker\n")
+        other_containers(self.fake, "owner-web")
+        self.fake.answer("docker", "rm", rc=0)
+        self.fake.answer("systemctl", rc=0)
+        for purge in (True, False):
+            readonly = answer_the_guard(self.fake)
+            installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+            dpkg = FakeDpkg(self.fake, installed, {}, readonly)
+            results = self.run_phases("compose", "packages", "dropins", "paths", purge_data=purge)
+            self.assertEqual(self.fake.ran("docker", "rm")[0][-1], "id-pinka-postgres")
+            self.assertTrue({"docker-ce", "containerd.io"} <= dpkg.installed)
+            self.assertNotIn("incus", dpkg.installed)
+            stopped = {u for c in self.fake.ran("systemctl", "stop") for u in c[2:]}
+            touched = stopped | {c[-1] for c in self.fake.ran("systemctl", "disable")}
+            self.assertFalse(touched & set(mod.NAMES["component_units"]["docker"]))
+            for path in data:
+                self.assertTrue((self.fake.root / path).exists(), (path, purge))
+            self.assertEqual(results["/srv/pinka"]["result"], "kept")
+            self.assertTrue((self.fake.root / "etc/docker/daemon.json").exists())
+            self.assertEqual(self.fake.ran("sysctl", "-w"), [])
+            self.record.parent.mkdir(exist_ok=True)
+            self.record.write_text(json.dumps(self.recorded))
+
+    def test_the_plans_kept_data_counts_when_it_is_carried_out(self) -> None:
+        self.fake.file("srv/pinka/theirs/x")
+        pools = [
+            {"name": "default", "config": {"source": "/srv/pinka/theirs"}},
+            {"name": "pool0", "description": "pinka instances"},
+        ]
+        self.incus("/1.0/storage-pools?recursion=1", pools)
+        self.incus("/1.0/projects?recursion=1", [*PINKAS, {"name": "webshop"}])
+        self.run_phases(purge_data=True)
+        plan_file = self.fake.root / "run/pinka-uninstall/plan.json"
+        plan = json.loads(plan_file.read_text())
+        for entry in plan["items"]:
+            if entry["name"] == "/srv/pinka" and entry["kind"] == "data":
+                entry["action"] = "remove"
+        plan_file.write_text(json.dumps(plan))
+        step = {**params(self.fake), "state": "apply", "phase": "paths"}
+        results = mod.run_module(step, run=self.fake.run)["results"]
+        (lab,) = (r for r in results if r["name"] == "/srv/pinka")
+        self.assertEqual(lab["result"], "kept")
+        self.assertIn("the data of a storage pool in Incus (/srv/pinka/theirs)", lab["reason"])
+        self.assertTrue((self.fake.root / "srv/pinka/theirs/x").exists())
+
+    def test_the_guard_leaves_out_the_data_of_what_goes_on_running(self) -> None:
+        for path in ("docker/volumes/x", "models/m1", "state/postgres/PG_VERSION", "top"):
+            self.fake.file(f"srv/pinka/{path}")
+        root = ("docker", "info", "--format", "{{.DockerRootDir}}")
+        self.fake.answer(*root, out="/srv/pinka/docker\n")
+        guard = named(plan_of(self.fake), "guard")["the kept data"]["paths"]
+        self.assertTrue({"/srv/pinka", "/srv/pinka/docker"} <= set(guard))
+        other_containers(self.fake, "owner-web")
+        guard = named(plan_of(self.fake), "guard")["the kept data"]["paths"]
+        self.assertEqual(guard[:2], ["/srv/pinka/models", "/srv/pinka/state"])
+        self.assertFalse([p for p in guard if "docker" in p or "containerd" in p])
+        # A lab root inside somebody's pool is the lab's own there.
+        pools = [
+            {"name": "default", "config": {"source": "/srv"}},
+            {"name": "pool0", "description": "pinka instances"},
+        ]
+        self.incus("/1.0/storage-pools?recursion=1", pools)
+        self.incus("/1.0/projects?recursion=1", [*PINKAS, {"name": "webshop"}])
+        self.fake.answer(*root, out="/var/lib/docker\n")
+        guard = named(plan_of(self.fake), "guard")["the kept data"]["paths"]
+        self.assertIn("/srv/pinka", guard)
+
+    def test_forwarding_stays_on_for_what_stays(self) -> None:
+        setting = "net.ipv4.ip_forward"
+        self.assertEqual(named(plan_of(self.fake), "sysctl")[setting]["action"], "restore")
+        other_containers(self.fake, "owner-web")
+        kept = named(plan_of(self.fake), "sysctl")[setting]
+        self.assertEqual(kept["action"], "keep")
+        self.assertIn("Docker and what runs in it need it", kept["reason"])
+        # A Docker that was there before set it itself: back to that value, as before.
+        self.recorded["added"]["components"] = {"incus": True}
+        self.recorded["added"]["changed"][f"sysctl:{setting}"] = "1"
+        self.record.write_text(json.dumps(self.recorded))
+        self.assertEqual(named(plan_of(self.fake), "sysctl")[setting]["action"], "restore")
+
+    def test_the_hosts_own_settings_do_not_turn_forwarding_off_below_what_stays(self) -> None:
+        drop = {"reload": "sysctl"}
+        for others, value, again in ((True, "1", 1), (True, "0", 0), (False, "1", 0)):
+            ctx = mod.Context(make_host(self.fake), params(self.fake))
+            ctx.keep_for_data = {"docker": "why"} if others else {}
+            self.fake.answer("sysctl", rc=0)
+            self.fake.answer("sysctl", "-n", "net.ipv4.ip_forward", out=f"{value}\n")
+            self.fake.calls.clear()
+            self.assertEqual(mod.reload_after(ctx, str(drop["reload"]))[0], True)
+            set_again = self.fake.ran("sysctl", "-w", "net.ipv4.ip_forward=1")
+            self.assertEqual(len(set_again), again, (others, value))
+            self.assertIn(["sysctl", "--system"], self.fake.calls)
+
+    def test_a_container_is_asked_for_by_its_id_and_shown_by_its_own_name(self) -> None:
+        # A link gives the container the other's name too.
+        listed = {"ID": "77", "Names": "web/pinka-db,shop-db", "Labels": "", "Image": "x"}
+        self.fake.answer("docker", "ps", out=json.dumps(listed))
+        self.stays("docker", "the container shop-db. ")
+        self.assertIn([*INSPECT, "77"], self.fake.calls)
+        # Gone between the two questions: that is an answer.
+        gone = "error: no such container: 77\n"
+        self.fake.answer(*INSPECT, "77", rc=1, err=gone)
+        self.stays("docker", "the container shop-db. ")
+        self.fake.answer(*INSPECT, "77", rc=1, err=f"{gone}error: i/o timeout\n")
+        self.docker_stays_unread("Docker did not list its container shop-db", keeps=True)
+
+    def test_the_personal_project_of_a_removed_researcher_is_pinkas(self) -> None:
+        projects = [*PINKAS, {"name": "user-1077"}]
+        self.incus("/1.0/projects?recursion=1", projects)
+        self.incus("/1.0/profiles?project=user-1077&recursion=1", [])
+        self.stays("incus", "the project user-1077 (")
+        gone = {"name": "left1", "uid": 1077, "gid": 1077, "home": "/home/left1", "run": "x"}
+        self.fake.file(
+            "var/lib/pinka-kept/removed-accounts.json", json.dumps({"accounts": [gone]}), 0o600
+        )
+        self.fake.commands.add("getent")
+        self.fake.answer("getent", "passwd", rc=2)
+        with mock.patch.object(mod, "untrusted", return_value=""):
+            self.goes("incus", "/var/lib/incus")
+            self.fake.answer("getent", "passwd", rc=1)  # nobody can tell
+            self.stays("incus", "the project user-1077 (")
+            # Its UID belongs to an account of a directory service, or of the host's, now.
+            self.fake.answer("getent", "passwd", "1077", out="far:x:1077:1077::/home/far:/bin/sh")
+            self.stays("incus", "the project user-1077 (")
+            self.fake.answer("getent", "passwd", rc=2)
+            passwd = self.fake.root / "etc/passwd"
+            passwd.write_text(passwd.read_text() + "other:x:1077:1077::/home/other:/bin/bash\n")
+            self.stays("incus", "the project user-1077 (")
+
+    def test_without_a_record_what_is_not_named_keeps_its_pin_and_its_repository(self) -> None:
+        self.record.unlink()
+        for plan in self.plans(remove_components=["incus"]):
+            self.assertEqual(named(plan, "hold")["docker"]["action"], "keep")
+            self.assertEqual({i["action"] for i in named(plan, "repo_file").values()}, {"keep"})
+        for plan in self.plans(remove_components=["docker"]):
+            self.assertEqual(named(plan, "hold"), {})
+            self.assertEqual({i["action"] for i in named(plan, "repo_file").values()}, {"remove"})
+        self.fake.commands.discard("docker")
+        for plan in self.plans():
+            self.assertEqual({i["action"] for i in named(plan, "repo_file").values()}, {"remove"})
+
+    def test_what_only_incus_itself_still_uses_ends_with_it(self) -> None:
+        profile = ["/1.0/profiles/default"]
+        networks = [{"name": "pinka-build0", "managed": True, "used_by": profile}]
+        self.incus("/1.0/networks?recursion=1", networks)
+        acls = [{"name": "pinka-run-default", "used_by": profile}]
+        self.incus("/1.0/network-acls?recursion=1", acls)
+        for plan in self.plans():
+            self.assertEqual(plan["keep_for_data"], {})
+            for entry in (
+                named(plan, "network")["pinka-build0"],
+                named(plan, "acl")["pinka-run-default"],
+            ):
+                self.assertEqual(entry["action"], "keep")
+                self.assertIn("so it goes with Incus", entry["reason"])
+
+    def test_an_unread_docker_of_before_pinka_is_named_once(self) -> None:
+        self.recorded["added"]["components"] = {"incus": True}
+        self.record.write_text(json.dumps(self.recorded))
+        self.fake.answer("docker", "info", rc=1)
+        plan = plan_of(self.fake)
+        entries = [i for i in plan["items"] if i["name"] == "Docker Engine"]
+        self.assertEqual([i["phase"] for i in entries], ["compose"])
+
+    def test_the_data_of_an_incus_that_goes_says_what_a_later_purge_does(self) -> None:
+        plan = plan_of(self.fake)
+        self.assertIn(
+            "--purge-data would remove it with Incus now; once Incus is gone, nobody can tell",
+            named(plan, "data")["/var/lib/incus"]["reason"],
+        )
+
+
+PINKAS = [
+    {"name": "default"},
+    {"name": "main", "description": "pinka official benchmark runs"},
+]
+
+
 class PlanTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -558,7 +1161,9 @@ class PlanTest(unittest.TestCase):
         self.assertTrue(named(plan, "unit")["pinka-gpu-job@.service"]["template"])
 
     def test_docker_keeps_what_another_container_uses(self) -> None:
-        plan, _items = self.full_plan()
+        full_install(self.fake)
+        other_containers(self.fake, "owner-web")
+        plan = plan_of(self.fake)
         # Docker: pinka's container, network and images; an image another
         # container uses stays.
         self.assertEqual(list(named(plan, "container")), ["pinka-postgres"])
@@ -991,7 +1596,7 @@ class PlanTest(unittest.TestCase):
                 {"name": r, "managed": True, "description": "mine"},
                 {"name": "r-none", "managed": True},
             ],
-            "/1.0/network-acls": [f"/1.0/network-acls/{r}"],
+            "/1.0/network-acls?recursion=1": [{"name": r}],
             "/1.0/certificates?recursion=1": [{"name": r, "fingerprint": "e" * 64}],
         }
         for url, answer in answers.items():
@@ -1118,29 +1723,6 @@ class PlanTest(unittest.TestCase):
             (planned,) = named(plan_of(self.fake), "kept_accounts").values()
             self.assertIs(planned["entries"]["incus_data"], known, (kept_data, note))
 
-    def test_the_plan_names_what_goes_with_pinkas_incus(self) -> None:
-        full_install(self.fake)
-        (self.fake.root / "var/lib/incus").mkdir(parents=True, exist_ok=True)
-        self.fake.answer(
-            "incus",
-            "query",
-            "/1.0/instances?all-projects=true&recursion=1",
-            out=json.dumps([{"name": n, "project": n} for n in ("main", "default", "webshop")]),
-        )
-        reason = named(plan_of(self.fake, purge_data=True), "data")["/var/lib/incus"]["reason"]
-        why = "with all that the Incus projects default, webshop hold, which are not pinka's"
-        self.assertIn(why, reason)
-        # A project is named also when it holds only images, networks or buckets.
-        query = ("incus", "query")
-        self.fake.answer(*query, "/1.0/instances?all-projects=true&recursion=1", out="[]")
-        listed = [{"name": "default"}, {"name": "webshop"}]
-        self.fake.answer(*query, "/1.0/projects?recursion=1", out=json.dumps(listed))
-        reason = named(plan_of(self.fake, purge_data=True), "data")["/var/lib/incus"]["reason"]
-        self.assertIn("all that the Incus projects webshop hold", reason)
-        # Afterwards no Incus can tell what the data holds.
-        reason = named(plan_of(self.fake), "data")["/var/lib/incus"]["reason"]
-        self.assertIn("a later --purge-data keeps it too", reason)
-
     def test_the_note_of_a_kept_pool_is_carried_on_while_incus_does_not_answer(self) -> None:
         full_install(self.fake)
         self.fake.file(
@@ -1244,10 +1826,13 @@ class PlanTest(unittest.TestCase):
             chosen: dict[str, Any] = {"remove_components": ["incus"], "purge_data": purge}
             self.assertEqual(planned(set(), **chosen), theirs)
             plan = plan_of(self.fake, **chosen)
-            self.assertIn("pool pool0 and project build", plan["keep_for_data"]["incus"])
+            why = plan["keep_for_data"]["incus"]
+            self.assertIn("the storage pool pool0; the project build (instance build; ", why)
             self.assertEqual(named(plan, "data").get("/var/lib/incus"), None)
             self.assertEqual(planned(set(marks), **chosen)["pool:pool0"], "remove")
-            self.assertEqual(plan_of(self.fake, **chosen)["keep_for_data"], {})
+            # Then only somebody else's project is left to keep it.
+            why = plan_of(self.fake, **chosen)["keep_for_data"]["incus"]
+            self.assertIn("pinka's: the project mine (no instance or volume). Incus and", why)
 
     def test_remove_component_is_refused_where_the_record_decides(self) -> None:
         full_install(self.fake)
@@ -2704,6 +3289,9 @@ class KeptDataTest(unittest.TestCase):
         for name, text in DATA.items():
             self.fake.file(name, text)
         self.installed = {"bash", "openssh-server", *SCRIPTS, "incus"}
+        commands = mock.patch.object(mod.Host, "has", lambda _, name: name in self.fake.commands)
+        commands.start()
+        self.addCleanup(commands.stop)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -3288,6 +3876,7 @@ class KeptDataTest(unittest.TestCase):
         self.assertEqual(personal(), (False, {"keep"}))
         query = ("incus", "query")
         self.fake.answer(*query, "/1.0/projects?recursion=1", out='[{"name": "default"}]')
+        self.fake.answer(*query, "/1.0/instances?all-projects=true&recursion=1", out="[]")
         self.assertEqual(personal(remove_components=["incus"]), (True, set()))
 
     def test_an_unknown_personal_project_keeps_incus_without_a_record(self) -> None:
@@ -4528,6 +5117,7 @@ class LabRootIdentityTest(unittest.TestCase):
         self.assertIn("Nothing is changed", refusal)
 
     def test_an_interrupted_purge_of_a_lab_root_noted_only_in_the_kept_note(self) -> None:
+        self.fake.commands.discard("incus")  # the first uninstall removed it
         identity = {**json.loads(self.record_path.read_text())["lab_root"], "mount_point": False}
         self.record_path.unlink()
         note = self.fake.file(

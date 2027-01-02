@@ -431,6 +431,7 @@ says why:
 | ... is missing, so the machine name is unknown | The state file is gone; pass `--machine <machine>`, the name this host was installed as. |
 | the backup failed ... nothing was removed | Fix the backup (`sudo pinka backup now` shows the error), or add `--skip-backup` to uninstall without one. |
 | uninstall refused: --remove-component applies only on a host without a usable install record | Leave out `--remove-component`: the install record already says which components pinka installed. |
+| the host changed since the plan was shown | Right before it removes anything, uninstall looks once more. Somebody's container, project or storage pool came into Docker or Incus in the meantime, or one of them no longer answers. The next run's plan shows it. |
 
 Then run the same `--uninstall` command again. See
 [How to uninstall pinka](uninstall.md).

@@ -2244,11 +2244,17 @@ def uninstall_flow(
     plan: dict[str, Any],
     failed: int = 0,
     notes: dict[str, Any] | None = None,
+    *,
+    now: dict[str, Any] | None = None,
 ) -> tuple[int, str, list[str]]:
-    """Run uninstall_flow with the play stubbed: plan mode writes PLAN, apply mode a report."""
+    """Run uninstall_flow with the play stubbed: plan mode writes PLAN, apply mode a report.
+
+    The plan computed again right before the removal is NOW, or PLAN again.
+    """
     work, reports, calls = tmp_path / "work", tmp_path / "reports", tmp_path / "calls"
     work.mkdir()
     reports.mkdir()
+    (work / "host-profile.json").write_text("{}")
     state = write_state(tmp_path / "state.json", "lab1")
     items = [{"result": "failed"}] * failed + [{"result": "removed"}, {"result": "pending"}]
     report = json.dumps({**(notes or {}), "items": items}, indent=2)
@@ -2257,6 +2263,13 @@ def uninstall_flow(
         OPT_EXISTED=true
         {setup}
         run_uninstall_play() {{
+          [[ -f $2/host-profile.json ]] || return 70
+          if [[ $2 == */now ]]; then
+            echo "play plan again" >>{q(calls)}
+            [[ -z ${{AGAIN_FAILS:-}} ]] || return 50
+            printf '%s' {q(json.dumps(now or plan))} >"$2/plan.json"
+            return 0
+          fi
           echo "play $1" >>{q(calls)}
           if [[ $1 == plan ]]; then
             printf '%s' {q(json.dumps(plan))} >"$2/plan.json"
@@ -2334,9 +2347,54 @@ def test_a_confirmed_uninstall_removes_and_reports(tmp_path: Path, failed: int, 
     code, out, calls = uninstall_flow(tmp_path, "OPT_CONFIRM_MACHINE=lab1", PLAN, failed)
     assert code == 0, out
     assert f"final={final}" in out
-    assert calls == ["play plan", "play apply", "tooling /opt/pinka"]
+    assert calls == ["play plan", "play plan again", "play apply", "tooling /opt/pinka"]
     if failed:
         assert "2 item(s) could not be removed" in out
+
+
+def test_what_came_since_the_plan_and_must_stay_stops_the_uninstall(tmp_path: Path) -> None:
+    web: dict[str, Any] = {"docker": "it holds the container web"}
+    srv = [{"name": "/srv", "action": "remove"}, {"name": "x.service", "action": "remove"}]
+    shown: dict[str, Any] = {**PLAN, "keep_for_data": {"incus": "it holds the project webshop"}}
+    for number, (plan, now, why) in enumerate(
+        (
+            (PLAN, {**PLAN, "keep_for_data": web}, "docker: it holds the container web"),
+            (shown, {**shown, "keep_for_data": {**web, **shown["keep_for_data"]}}, "docker: it"),
+            (PLAN, {**PLAN, "refusal": "the lab root changed"}, "the lab root changed"),
+            (
+                {**shown, "kept_data": [["Incus's data", "/var/lib/incus"]], "items": srv},
+                {**shown, "kept_data": [["Incus's data", "/var/lib/incus"], ["a pool", "/srv/x"]]},
+                "/srv/x is a pool",
+            ),
+        )
+    ):
+        where = tmp_path / str(number)
+        where.mkdir()
+        code, out, calls = uninstall_flow(where, "OPT_CONFIRM_MACHINE=lab1", plan, now=now)
+        assert code == 80, out
+        assert f"the host changed since the plan was shown, and nothing was removed: {why}" in out
+        assert calls == ["play plan", "play plan again"]
+        # What --json prints then.
+        assert json.loads((where / "work" / "plan.json").read_text()) == now
+
+
+def test_a_second_plan_that_fails_stops_the_uninstall(tmp_path: Path) -> None:
+    code, _, calls = uninstall_flow(tmp_path, "OPT_CONFIRM_MACHINE=lab1\nAGAIN_FAILS=true", PLAN)
+    assert code == 50
+    assert calls == ["play plan", "play plan again"]
+
+
+def test_what_the_confirmed_plan_kept_or_what_left_since_stops_nothing(tmp_path: Path) -> None:
+    shown: dict[str, Any] = {**PLAN, "keep_for_data": {"incus": "it holds the project webshop"}}
+    elsewhere = {**shown, "kept_data": [["a pool", "/data/x"]]}  # no path of the plan's
+    for number, now in enumerate(
+        ({**shown, "keep_for_data": {"incus": "other words"}}, PLAN, elsewhere)
+    ):
+        where = tmp_path / str(number)
+        where.mkdir()
+        code, out, calls = uninstall_flow(where, "OPT_CONFIRM_MACHINE=lab1", shown, now=now)
+        assert code == 0, out
+        assert calls[-2:] == ["play apply", "tooling /opt/pinka"]
 
 
 def test_the_summary_says_where_the_backup_key_is_why_to_reboot_and_what_is_left(

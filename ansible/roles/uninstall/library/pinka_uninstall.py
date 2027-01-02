@@ -47,7 +47,7 @@ import stat
 import tempfile
 import textwrap
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -689,6 +689,18 @@ def untrusted(host: Host, name: str) -> str:
     return ""
 
 
+def docker_root(host: Host) -> str:
+    """Docker's data root: what it says itself, else its configuration, else its default."""
+    root = ""
+    if host.has("docker"):
+        rc, out, _ = host.run(["docker", "info", "--format", "{{.DockerRootDir}}"])
+        root = out.strip() if rc == 0 else ""
+    if not root.startswith("/"):
+        daemon = read_json(host, "/etc/docker/daemon.json")
+        root = str(daemon.get("data-root") or "") if isinstance(daemon, dict) else ""
+    return root if root.startswith("/") else "/var/lib/docker"
+
+
 class Context:
     """What the plan is computed from: the record, the lab, the platforms, the host.
 
@@ -719,20 +731,26 @@ class Context:
         remove_components: The components named with --remove-component.
         component_packages: Each component's packages (every source group).
         component_repos: Each component's repositories (every source group).
-        keep_for_data: Components that stay because they hold kept data, with why.
+        keep_for_data: Components uninstall would remove that stay: for the researchers' work,
+            for what is not pinka's in them, or because they did not tell what they hold; with why.
         incus_listed: Incus answered every question (plan_incus), so the plan knows all it holds.
         incus_unread: Why the plan does not know what Incus holds, or "".
         packages_unread: Why the plan does not know which packages are installed, or "".
-        incus_note: What the plan says of Incus's data beside whose it is.
+        docker_unread: Why the plan does not know what Docker holds, or "".
+        pool_sources: The paths the storage pools that are not pinka's keep their data at; None
+            when Incus did not say.
+        kept_data: At apply time, from the plan: the data of what stays (all_kept_places).
         personal_networks: The researchers' networks in Incus, whosever they are.
         docker_root: Docker's data root (``docker info``), /var/lib/docker by default.
     """
 
     incus_listed = False
-    incus_note = ""
     incus_unread = ""
     packages_unread = ""
+    docker_unread = ""
+    pool_sources: Sequence[str] | None = None
     personal_networks: Sequence[str] = ()
+    kept_data: Sequence[Sequence[str]] | None = None
 
     def __init__(self, host: Host, params: Mapping[str, Any]) -> None:
         """Read everything the plan needs."""
@@ -741,8 +759,7 @@ class Context:
         self.family: dict[str, Any] = dict(params.get("family") or {})
         self.component_packages: dict[str, list[str]] = dict(params.get("component_packages") or {})
         self.component_repos: dict[str, list[str]] = dict(params.get("component_repos") or {})
-        # Components pinka installed that stay because they hold kept data
-        # (Incus with the researchers' instances), with the reason.
+        # See above; plan_compose and plan_incus fill it, apply takes it from the plan.
         self.keep_for_data: dict[str, str] = {}
         # The items planned so far (build_plan fills it phase by phase).
         self.planned: list[Item] = []
@@ -811,13 +828,7 @@ class Context:
         # The lab root's identity (the install record's lab_root, or the one an earlier
         # uninstall copied into the kept-accounts note), and the lab roots kept elsewhere.
         self.lab_root_identity, self.kept_lab_roots = lab_root_sources(self.record, self.kept)
-        rc, out, _ = (
-            host.run(["docker", "info", "--format", "{{.DockerRootDir}}"])
-            if host.has("docker")
-            else (1, "", "")
-        )
-        root = out.strip()
-        self.docker_root = root if rc == 0 and root.startswith("/") else "/var/lib/docker"
+        self.docker_root = docker_root(host)
 
     def component_data(self, component: str) -> list[str]:
         """Where a component keeps its data on this host."""
@@ -860,7 +871,7 @@ class Context:
     def removes(self, component: str) -> bool:
         """Whether uninstall removes a component: pinka's, or named with --remove-component.
 
-        Never one that stays because it holds kept data.
+        Never one that the plan keeps (keep_for_data).
         """
         if component in self.keep_for_data:
             return False
@@ -887,8 +898,9 @@ COMPONENT_COMMANDS = {
 
 
 def kept_component(ctx: Context, phase: str, component: str, title: str) -> list[Item]:
-    """The keep item of a shared component uninstall leaves, when it is there."""
-    if not ctx.host.has(COMPONENT_COMMANDS[component]):
+    """The keep item of a shared component uninstall leaves, when it is there and has none yet."""
+    named = any(i["kind"] == "component" and i["name"] == title for i in ctx.planned)
+    if named or not ctx.host.has(COMPONENT_COMMANDS[component]):
         return []
     origin = ctx.origin(component)
     if origin == "pre-existing":
@@ -1023,43 +1035,192 @@ def is_pinka_container(ctx: Context, container: Mapping[str, Any]) -> bool:
     """A container of pinka's Compose projects, or one named like pinka's."""
     project = labels(container).get("com.docker.compose.project", "")
     return (
-        str(container.get("Names", "")).startswith(ctx.names["container_prefix"])
+        shown_name(container).startswith(ctx.names["container_prefix"])
         or project in ctx.names["compose_projects"]
     )
 
 
+class DockerUnreadError(Exception):
+    """Docker did not answer a question: what it holds is not known."""
+
+
+def shown_name(container: Mapping[str, Any]) -> str:
+    """A container's own name; ``docker ps`` lists the names its links give it too (``web/db``)."""
+    names = str(container.get("Names") or "").split(",")
+    return next((n for n in names if n and "/" not in n), names[0])
+
+
+def docker_list(ctx: Context, what: str, *argv: str) -> list[dict[str, Any]]:
+    """A listing of Docker's, one JSON object per line; empty only when Docker says so.
+
+    Args:
+        ctx: The host.
+        what: What is listed, for the operator.
+        *argv: The command after ``docker``.
+
+    Raises:
+        DockerUnreadError: The command failed, or a line of its answer is no object.
+    """
+    rc, out, _ = ctx.host.run(["docker", *argv, "--format", "{{json .}}"])
+    found = json_lines(out)
+    if rc != 0 or len(found) != sum(1 for line in out.splitlines() if line.strip()):
+        raise DockerUnreadError(what)
+    return found
+
+
+def docker_gone_answer(rc: int, out: str, err: str) -> bool:
+    """Whether Docker said that the object asked for is not there, and nothing else."""
+    return rc != COMMAND_MISSING and all(
+        re.search(GONE["docker"], line, re.IGNORECASE) for line in error_lines(rc, out, err)
+    )
+
+
+def docker_container(ctx: Context, container: Mapping[str, Any]) -> dict[str, Any]:
+    """What ``docker inspect`` says of a listed container; {} when it has gone since.
+
+    Raises:
+        DockerUnreadError: Docker did not say it.
+    """
+    rc, out, err = ctx.host.run(
+        ["docker", "container", "inspect", "--format", "{{json .}}", str(container.get("ID"))]
+    )
+    if rc != 0 and docker_gone_answer(rc, out, err):
+        return {}
+    found = json_lines(out)
+    if rc != 0 or len(found) != 1:
+        raise DockerUnreadError(f"container {shown_name(container)}")
+    return found[0]
+
+
 def plan_compose(ctx: Context) -> list[Item]:
-    """Pinka's containers, Compose networks and images; nobody else's."""
-    host = ctx.host
-    if not host.has("docker") or not host.ok(["docker", "info", "--format", "{{.ID}}"]):
+    """What goes of Docker; neither it nor its data while it holds what is not pinka's.
+
+    As with Incus (plan_incus), a question that Docker does not answer never
+    counts as "there is none".
+    """
+    if not ctx.host.has("docker"):
+        return docker_gone(ctx)
+    if not ctx.host.ok(["docker", "info", "--format", "{{.ID}}"]):
+        return not_read(
+            ctx,
+            "docker",
+            "Docker does not answer",
+            "start it ('sudo systemctl start docker.socket docker.service'; then 'sudo docker ps "
+            "--all' answers)",
+        )
+    try:
+        return docker_objects(ctx)
+    except DockerUnreadError as unread:
+        return not_read(
+            ctx,
+            "docker",
+            f"Docker did not list its {unread}",
+            "find out why ('sudo journalctl -u docker.service')",
+        )
+
+
+def docker_gone(ctx: Context) -> list[Item]:
+    """A Docker that is not installed any more: its data stays while it holds containers or volumes.
+
+    Their directories tell without Docker. Pinka's own containers went with the
+    uninstall that removed Docker, and they have no volumes.
+    """
+    if not (ctx.purge and ctx.removes("docker")):
         return []
-    rc, out, _ = host.run(["docker", "ps", "--all", "--no-trunc", "--format", "{{json .}}"])
-    containers = json_lines(out) if rc == 0 else []
+    left = []
+    for root in (ctx.docker_root, f"{ctx.docker_root}/[0-9]*.[0-9]*"):  # the second: userns-remap
+        for kind in ("containers", "volumes"):
+            count = sum(1 for p in ctx.host.glob(f"{root}/{kind}/*") if ctx.host.is_dir(p))
+            if count:
+                left.append(f"{count} {kind if count > 1 else kind[:-1]}")
+    if not left:
+        return []
+    ctx.keep_for_data["docker"] = (
+        f"Docker is not installed any more, and its data ({ctx.docker_root}) still holds "
+        f"{' and '.join(left)}, which may not be pinka's: it stays, with any package left of it. "
+        "If you need nothing in it, remove it yourself (docs/how-to/uninstall.md, What is not "
+        "pinka's in Docker or Incus)"
+    )
+    return [item("compose", "component", "Docker Engine", "keep", ctx.keep_for_data["docker"])]
+
+
+def docker_strangers(
+    ctx: Context, ours: Sequence[Mapping[str, Any]], others: Sequence[str]
+) -> list[str]:
+    """What Docker holds that is not pinka's: containers and volumes, by name.
+
+    A volume is pinka's when a container of pinka's uses it or its Compose
+    project is pinka's.
+    """
+    mounted = {
+        str(mount.get("Name"))
+        for container in ours
+        for mount in docker_container(ctx, container).get("Mounts") or []
+        if mount.get("Type") == "volume"
+    }
+    volumes = sorted(
+        str(v.get("Name"))
+        for v in docker_list(ctx, "volumes", "volume", "ls")
+        if v.get("Name") not in mounted
+        and labels(v).get("com.docker.compose.project", "") not in ctx.names["compose_projects"]
+    )
+    return [
+        f"the {kind}{'' if len(names) == 1 else 's'} {', '.join(names)}"
+        for kind, names in (("container", others), ("volume", volumes))
+        if names
+    ]
+
+
+def delete_first(title: str) -> str:
+    """What to do about what is not pinka's in a component that would go without it."""
+    return (
+        f"{title} and its data stay for it, also with --purge-data. If {title} is to go, stop "
+        "here, delete that yourself (move what you need to another machine first), and start the "
+        "uninstall again (docs/how-to/uninstall.md, What is not pinka's in Docker or Incus)"
+    )
+
+
+def docker_objects(ctx: Context) -> list[Item]:
+    """Pinka's containers, Compose networks and images; nobody else's.
+
+    Raises:
+        DockerUnreadError: Docker did not answer one of the questions.
+    """
+    host = ctx.host
+    containers = docker_list(ctx, "containers", "ps", "--all", "--no-trunc")
     ours = [c for c in containers if is_pinka_container(ctx, c)]
     items = [
-        item("compose", "container", str(c["Names"]), "remove", "pinka's container") for c in ours
+        item(
+            "compose", "container", shown_name(c), "remove", "pinka's container", object=c.get("ID")
+        )
+        for c in ours
     ]
-    rc, out, _ = host.run(["docker", "network", "ls", "--no-trunc", "--format", "{{json .}}"])
-    for network in json_lines(out) if rc == 0 else []:
-        project = labels(network).get("com.docker.compose.project", "")
-        if (
-            network.get("Name") in ctx.names["docker_networks"]
-            or project in ctx.names["compose_projects"]
-        ):
-            items.append(
-                item("compose", "network", str(network["Name"]), "remove", "pinka's network")
-            )
-    others = {str(c.get("Names")) for c in containers if c not in ours}
+    others = {shown_name(c): c for c in containers if c not in ours}
     used: dict[str, str] = {}
-    for name in sorted(others):
-        rc, out, _ = host.run(["docker", "inspect", "--format", "{{.Image}}", name])
-        if rc == 0:
-            used.setdefault(out.strip(), name)
+    attached: dict[str, str] = {}
+    for name, listed in sorted(others.items()):
+        container = docker_container(ctx, listed)
+        used.setdefault(str(container.get("Image")), name)
+        for network in (container.get("NetworkSettings") or {}).get("Networks") or {}:
+            attached.setdefault(network, name)
+    for network in docker_list(ctx, "networks", "network", "ls", "--no-trunc"):
+        name = str(network.get("Name"))
+        project = labels(network).get("com.docker.compose.project", "")
+        if name in ctx.names["docker_networks"] or project in ctx.names["compose_projects"]:
+            user = attached.get(name)
+            why = f"the container {user}, which is not pinka's, is attached to it"
+            items.append(
+                item("compose", "network", name, "keep", why)
+                if user
+                else item("compose", "network", name, "remove", "pinka's network")
+            )
     for ref in compose_images(ctx, ours):
-        rc, out, _ = host.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref])
+        rc, out, err = host.run(["docker", "image", "inspect", "--format", "{{.Id}}", ref])
         if rc != 0:
+            if not docker_gone_answer(rc, out, err):
+                raise DockerUnreadError(f"image {ref}")
             continue
-        user = used.get(out.strip())
+        user = used.get(out.strip(), "")
         if user:
             items.append(
                 item(
@@ -1072,6 +1233,14 @@ def plan_compose(ctx: Context) -> list[Item]:
             )
         else:
             items.append(item("compose", "image", ref, "remove", "pulled by pinka"))
+    strangers = docker_strangers(ctx, ours, sorted(others))
+    if strangers and ctx.removes("docker"):
+        ctx.keep_for_data["docker"] = (
+            f"it holds what is not pinka's: {'; '.join(strangers)}. {delete_first('Docker')}"
+        )
+        items.append(
+            item("compose", "component", "Docker Engine", "keep", ctx.keep_for_data["docker"])
+        )
     return items
 
 
@@ -1145,14 +1314,14 @@ def plan_incus(ctx: Context) -> list[Item]:
         "--all-projects' answers)"
     )
     if not isinstance(incus_query(ctx, "/1.0"), dict):
-        return incus_not_read(ctx, "Incus does not answer", start)
+        return not_read(ctx, "incus", "Incus does not answer", start)
     try:
         items = incus_objects(ctx)
     except IncusUnreadError as unread:
-        ctx.incus_note = ""
         ctx.keep_for_data.pop("incus", None)
-        return incus_not_read(
+        return not_read(
             ctx,
+            "incus",
             f"Incus did not list its {unread}",
             "find out why ('sudo journalctl -u incus.service')",
         )
@@ -1160,39 +1329,110 @@ def plan_incus(ctx: Context) -> list[Item]:
     return items
 
 
-def incus_not_read(ctx: Context, why: str, remedy: str) -> list[Item]:
-    """Incus stays as it is, with its data, because nobody can tell all that it holds.
+def not_read(ctx: Context, component: str, why: str, remedy: str) -> list[Item]:
+    """Docker or Incus stays as it is, with its data: nobody can tell all that it holds.
 
     Args:
-        ctx: The host; ``keep_for_data`` and ``incus_unread`` are set.
-        why: What Incus did not answer.
+        ctx: The host; ``keep_for_data`` and ``docker_unread`` or ``incus_unread`` are set.
+        component: ``docker`` or ``incus``.
+        why: What it did not answer.
         remedy: What the operator can do about it.
 
     Returns:
         The one item that says so.
     """
-    ctx.incus_unread = why
+    name = {"docker": "Docker", "incus": "Incus"}[component]
+    phase, title = {"docker": ("compose", "Docker Engine"), "incus": ("incus", "Incus")}[component]
+    setattr(ctx, f"{component}_unread", why)
     again = f"Stop here, {remedy}, and start the uninstall again"
-    if ctx.removes("incus"):
-        data = ctx.names["component_data"]["incus"][0]
-        ctx.keep_for_data["incus"] = (
-            f"{why}, so it may hold what is not pinka's: nothing in it is removed, and Incus and "
+    if ctx.removes(component):
+        data = ", ".join(ctx.component_data(component))
+        ctx.keep_for_data[component] = (
+            f"{why}, so it may hold what is not pinka's: nothing in it is removed, and {name} and "
             f"its data ({data}) stay. {again}; or remove them yourself afterwards "
-            "(docs/how-to/uninstall.md, Incus that does not answer)"
+            f"(docs/how-to/uninstall.md, {name} that does not answer)"
         )
-        return [item("incus", "component", "Incus", "keep", ctx.keep_for_data["incus"])]
+        return [item(phase, "component", title, "keep", ctx.keep_for_data[component])]
     whose = "its origin is unknown (no install record)"
-    if ctx.origin("incus") == "pre-existing":
+    if ctx.origin(component) == "pre-existing":
         whose = "it existed before pinka"
     return [
         item(
-            "incus",
+            phase,
             "component",
-            "Incus",
+            title,
             "keep",
             f"{whose}; {why}, so what pinka made in it stays too. {again} to have that removed",
         )
     ]
+
+
+def directory_account(host: Host, uid: str) -> bool:
+    """Whether an account has the UID, or nobody can tell (getent ends with 2 when none has)."""
+    return host.has("getent") and host.run(["getent", "passwd", uid])[0] != GETENT_NONE
+
+
+GETENT_NONE = 2
+
+
+def personal_uids(ctx: Context) -> set[str]:
+    """The UIDs of the lab's accounts, the removed ones too: incus-user names a project after each.
+
+    Anyone in the group incus gets such a project, the host's other accounts too.
+    """
+    names = {*lab_researchers(ctx), *accounts_to_go(ctx)}
+    # An account that is gone: no account that is there now has its UID.
+    earlier = {str(e.get("uid")) for e in [*ctx.removed, *ctx.kept_notes] if isinstance(e, dict)}
+    taken = {entry[1] for entry in ctx.passwd.values() if len(entry) > 1}
+    # Also an account of a directory service, which is not in /etc/passwd.
+    taken |= {uid for uid in earlier - taken if directory_account(ctx.host, uid)}
+    return {ctx.passwd[n][1] for n in names if n in ctx.passwd} | (earlier - taken)
+
+
+def incus_strangers(
+    listed: Mapping[str, Mapping[str, Any]],
+    lab: set[str],
+    instances: Sequence[Mapping[str, Any]],
+    volumes: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[str]:
+    """The projects in Incus that are not pinka's, each with what it holds.
+
+    Args:
+        listed: The projects and storage pools as Incus lists them (``kind:name``).
+        lab: Pinka's projects and the researchers'.
+        instances: Every instance.
+        volumes: Every pool's volumes.
+
+    Returns:
+        One phrase each. Incus's own project default counts only with an
+        instance, a custom volume or a bucket in it, which are named.
+    """
+    held: dict[str, dict[str, list[str]]] = {}
+
+    def add(project: object, kind: str, name: str) -> None:
+        held.setdefault(str(project), {}).setdefault(kind, []).append(name)
+
+    for instance in instances:
+        add(instance.get("project"), "instance", str(instance.get("name")))
+    for pool, entries in volumes.items():
+        for volume in entries:
+            if volume.get("type") == "custom":
+                add(volume.get("project"), "volume", f"{pool}/{volume.get('name')}")
+        for url in listed[f"pool:{pool}"].get("used_by") or []:
+            parts = urlsplit(str(url))
+            _, _, bucket = parts.path.partition("/buckets/")
+            if bucket:
+                project = parse_qs(parts.query).get("project", ["default"])[0]
+                add(project, "bucket", f"{pool}/{bucket}")
+    projects = {i.partition(":")[2] for i in listed if i.startswith("project:")} - {"default"}
+    found = []
+    for project in sorted((projects | set(held)) - lab):
+        what = [
+            f"{kind}{'' if len(names) == 1 else 's'} {', '.join(sorted(names))}"
+            for kind, names in sorted(held.get(project, {}).items())
+        ]
+        found.append(f"the project {project} ({'; '.join(what) or 'no instance or volume'})")
+    return found
 
 
 def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one pass over Incus's objects in removal order
@@ -1204,13 +1444,14 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
     host, names = ctx.host, ctx.names["incus"]
     mode, recorded = incus_scope(ctx)
     personal = names["personal_project_patterns"] + names["personal_network_patterns"]
+    uids = personal_uids(ctx)
 
     def ours(kind: str, name: str, patterns: Sequence[str] = ()) -> bool:
         if not_described(f"{kind}:{name}"):
             return False
         if mode == "recorded":
             return f"{kind}:{name}" in recorded
-        if mode == "names" and matches(name, personal):
+        if matches(name, personal) and (mode == "names" or name.rpartition("-")[2] not in uids):
             return False
         return name in names[f"{kind}s"] or matches(name, patterns)
 
@@ -1228,10 +1469,18 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
         wanted = names["descriptions"].get(ident)
         return wanted is not None and listed.get(ident, {}).get("description") != wanted
 
+    pools = [i.partition(":")[2] for i in listed if i.startswith("pool:")]
+    # Before any other question: where somebody's data is must be known even when one fails.
+    ctx.pool_sources = [
+        source
+        for pool in pools
+        if not ours("pool", pool)
+        and (source := str((listed[f"pool:{pool}"].get("config") or {}).get("source") or ""))
+        and source.startswith("/")
+    ]
     projects = [i.partition(":")[2] for i in listed if i.startswith("project:")]
     our_projects = [p for p in projects if ours("project", p, names["personal_project_patterns"])]
     instances = incus_list(ctx, "instances", "/1.0/instances?all-projects=true&recursion=1")
-    pools = [i.partition(":")[2] for i in listed if i.startswith("pool:")]
     volumes = {
         pool: incus_list(
             ctx,
@@ -1256,22 +1505,16 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
         for p in projects
         if mode == "names" and matches(p, names["personal_project_patterns"])
     ]
-    holding = {str(i.get("project")) for i in instances} | {
-        str(v.get("project")) for vs in volumes.values() for v in vs if v.get("type") == "custom"
-    }
-    # Any other project is somebody's; Incus's own, default, only when it holds something.
-    strangers = sorted((holding | set(projects) - {"default"}) - set(our_projects) - set(held))
-    if strangers:
-        ctx.incus_note = (
-            f" with all that the Incus projects {', '.join(strangers)} hold, which are not pinka's"
-        )
+    strangers = [
+        *(f"the storage pool {i.partition(':')[2]}" for i in others if i.startswith("pool:")),
+        *incus_strangers(listed, {*our_projects, *held}, instances, volumes),
+    ]
     if ctx.removes("incus"):
         # Its data would go with Incus now (--purge-data), or find no Incus to run it.
-        if others or unknown:
-            found = " and ".join(i.replace(":", " ") for i in [*others, *unknown])
+        if strangers:
             ctx.keep_for_data["incus"] = (
-                f"it has {found}, which may not be pinka's: "
-                "delete what you do not need yourself first if Incus is to go"
+                f"it holds what is not, or may not be, pinka's: {'; '.join(strangers)}. "
+                f"{delete_first('Incus')}"
             )
         elif held:
             ctx.keep_for_data["incus"] = (
@@ -1386,6 +1629,8 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
         n for n in incus_list(ctx, "networks", "/1.0/networks?recursion=1") if n.get("managed")
     ]
     networks = [str(n.get("name", "")) for n in managed]
+    # Incus deletes no network that something uses either.
+    attached = {str(n.get("name", "")): pool_users(n, our_projects) for n in managed}
     run_networks = {
         str(n.get("name", ""))
         for n in managed
@@ -1417,14 +1662,46 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
         if (n in run_networks or ours("network", n, names["personal_network_patterns"]))
         and n not in held_networks
     ]
+    # Only Incus's own profiles are left then: anything more would keep Incus.
+    ends_with_incus = (
+        "a profile of Incus's own uses it, so it goes with Incus (a bridge that is left ends when "
+        "the host restarts)"
+    )
     our_networks.sort(key=lambda n: (n not in run_networks, n))
-    items += [
-        item("incus", "network", n, "remove", "pinka's network", object=n) for n in our_networks
-    ]
-    for acl in incus_list(ctx, "network ACLs", "/1.0/network-acls", str):
-        name = str(acl).rsplit("/", 1)[-1]
-        if ours("acl", name):
-            items.append(item("incus", "acl", name, "remove", "pinka's network ACL", object=name))
+    for network in our_networks:
+        users = attached[network]
+        items.append(
+            item(
+                "incus",
+                "network",
+                network,
+                "keep",
+                ends_with_incus
+                if ctx.removes("incus")
+                else f"projects that stay use it ({', '.join(users)})",
+            )
+            if users
+            else item("incus", "network", network, "remove", "pinka's network", object=network)
+        )
+    going = {n for n in our_networks if not attached[n] or ctx.removes("incus")}
+    for acl in incus_list(ctx, "network ACLs", "/1.0/network-acls?recursion=1"):
+        name = str(acl.get("name", ""))
+        if not ours("acl", name):
+            continue
+        users = acl_users(acl, our_projects, going)
+        items.append(
+            item(
+                "incus",
+                "acl",
+                name,
+                "keep",
+                ends_with_incus
+                if ctx.removes("incus")
+                else f"what stays uses it ({', '.join(users)})",
+            )
+            if users
+            else item("incus", "acl", name, "remove", "pinka's network ACL", object=name)
+        )
     platform_certificates = {
         str(c.get("name"))
         for c in (ctx.rendered or {}).get("incus_certificates", [])
@@ -1456,7 +1733,11 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
             if not held:
                 why = f"projects that stay use it ({', '.join(using[pool])})"
             if ctx.purge:
-                why += "; no note of it stays, so remove it yourself before another install"
+                why += (
+                    "; no note of it stays, so before another install move what uses it to a pool "
+                    "of its own and delete it (docs/how-to/uninstall.md, What is not pinka's in "
+                    "Docker or Incus)"
+                )
             items.append(item("incus", "pool", pool, "keep", why, object=pool))
         else:
             items.append(
@@ -1509,8 +1790,27 @@ def incus_objects(ctx: Context) -> list[Item]:  # noqa: PLR0912, PLR0915 - one p
     return items + kept_component(ctx, "incus", "incus", "Incus")
 
 
+def acl_users(
+    acl: Mapping[str, Any], removed: Sequence[str], networks: Collection[str]
+) -> list[str]:
+    """What stays and uses a network ACL: networks, and projects by their instances and profiles.
+
+    Args:
+        acl: The ACL, as Incus lists it.
+        removed: The projects that are removed with what they hold.
+        networks: The networks that are removed.
+    """
+    urls = [str(u) for u in acl.get("used_by") or []]
+    of_networks = [u for u in urls if urlsplit(u).path.startswith("/1.0/networks/")]
+    names = {urlsplit(u).path.rsplit("/", 1)[-1] for u in of_networks}
+    return [
+        *(f"the network {n}" for n in sorted(names - set(networks))),
+        *pool_users({"used_by": [u for u in urls if u not in of_networks]}, removed),
+    ]
+
+
 def pool_users(pool: Mapping[str, Any], removed: Sequence[str]) -> list[str]:
-    """The projects that stay and use a storage pool; Incus refuses to delete such a pool.
+    """The projects that stay and use a storage pool or a network; Incus does not delete it then.
 
     Args:
         pool: The pool, as Incus lists it (``used_by``: the URLs of what uses it).
@@ -1567,19 +1867,24 @@ def firewall_cmd(ctx: Context) -> list[str] | None:
 
 
 def kept_bridges(ctx: Context) -> set[str]:
-    """The bridge patterns of the personal networks that stay, whose rules stay with them.
+    """The bridge patterns of the networks that stay with Incus, whose rules stay with them.
 
-    They stay whenever Incus does with such a network in it, whosever it is, or
-    with what nobody knows.
+    The personal networks' stays whenever Incus does with such a network in it, whosever
+    it is, or with what nobody knows; the others' with a network of pinka's that something uses.
     """
     if ctx.removes("incus") or not ctx.host.has("incus"):
         return set()
-    going = {
-        i["name"]
-        for i in ctx.planned
-        if i["phase"] == "incus" and i["kind"] == "network" and i["action"] == "remove"
+    networks = [i for i in ctx.planned if i["phase"] == "incus" and i["kind"] == "network"]
+    going = {i["name"] for i in networks if i["action"] == "remove"}
+    staying = {i["name"] for i in networks if i["action"] == "keep"}
+    kept = {
+        pattern
+        for pattern in ctx.names["bridge_patterns"]
+        if any(matches(name, [pattern.replace("+", "*")]) for name in staying)
     }
-    return {"incusbr-+"} if ctx.incus_unread or set(ctx.personal_networks) - going else set()
+    if ctx.incus_unread or set(ctx.personal_networks) - going:
+        kept.add("incusbr-+")
+    return kept
 
 
 def docker_user_rules(ctx: Context) -> list[Item]:
@@ -1793,7 +2098,30 @@ def guard_candidates(ctx: Context) -> list[str]:
     for component in sorted(ctx.names["component_data"]):
         if ctx.removes(component):
             paths += ctx.component_data(component)
-    return paths
+    kept = [place for _, place in kept_places(ctx) if ctx.host.exists(place)]
+    return [part for path in paths for part in guard_around(ctx.host, path, kept)]
+
+
+def guard_around(host: Host, path: str, kept: Sequence[str]) -> list[str]:
+    """What is guarded of a path: all of it, or all but the data of what stays and goes on running.
+
+    A path that lies inside that data is the lab's own there, and is guarded.
+
+    Args:
+        host: The host.
+        path: A kept data directory.
+        kept: Where a component that stays writes its data.
+    """
+    real = host.real(path)
+    met = {meets(real, host.real(place)) for place in kept}
+    if "same" in met:
+        return []
+    if "holds" not in met:
+        return [path]
+    below = sorted(
+        f"{real}/{p.name}" for p in host.path(real).iterdir() if p.is_dir() and not p.is_symlink()
+    )
+    return [part for child in below for part in guard_around(host, child, kept)]
 
 
 def plan_holds_and_repos(
@@ -1803,14 +2131,23 @@ def plan_holds_and_repos(
     host, family, items = ctx.host, ctx.family, []
     method = family["hold_method"]
     files_before = ctx.pre.get("files") or {}
-    kept = sorted(ctx.keep_for_data)
+    # Without a record, one that is there and was not named stays too (kept_component).
+    unnamed = {
+        c: "its origin is unknown (no install record)"
+        for c in COMPONENTS
+        if ctx.origin(c) == "unknown"
+        and c not in ctx.remove_components
+        and host.has(COMPONENT_COMMANDS[c])
+    }
+    stays = {**unnamed, **ctx.keep_for_data}
+    kept = sorted(stays)
     kept_repos = {f"pinka-{r}." for c in kept for r in ctx.component_repos.get(c, [])}
     if method in ("apt_preferences", "pacman_ignorepkg"):
         path = family["hold_file"]
         blocks = hold_blocks(host.read(path))
         mine = [b for b in blocks if b not in kept]
         items += [
-            item("packages", "hold", b, "keep", f"{b} stays: {ctx.keep_for_data[b]}")
+            item("packages", "hold", b, "keep", f"{b} stays: {stays[b]}")
             for b in blocks
             if b in kept
         ]
@@ -2192,10 +2529,57 @@ def deletion_refusal(ctx: Context, path: str, exempt: bool = True) -> str:
     uninstall removes, and only the written home ``/`` exempt; and (b) no mount
     point lies at it or below it, from the host's mount table read now; a mount
     table that cannot be read keeps it, and so does an /etc/passwd that cannot be
-    read. Without ``exempt`` no home is exempt (rule_homes).
+    read; and (c) it neither is nor holds the data of a component or a storage
+    pool that stays. Without ``exempt`` no home is exempt (rule_homes).
     """
     paths = list(dict.fromkeys([os.path.normpath(path), ctx.host.real(path)]))
-    return home_refusal(ctx, paths, exempt) or mount_refusal(ctx.host, paths)
+    return (
+        home_refusal(ctx, paths, exempt)
+        or mount_refusal(ctx.host, paths)
+        or kept_data_refusal(ctx, paths)
+    )
+
+
+def all_kept_places(ctx: Context) -> list[tuple[str, str]]:
+    """What rule (c) keeps, by what it is: the plan's at apply time, when Docker may be gone."""
+    if ctx.kept_data is not None:
+        return [(str(what), str(place)) for what, place in ctx.kept_data]
+    return kept_places(ctx) + unsure_places(ctx)
+
+
+def kept_places(ctx: Context) -> list[tuple[str, str]]:
+    """The data of the components and storage pools that stay, by what it is."""
+    kept = [
+        (f"{component}'s data", place)
+        for component in sorted(ctx.names["component_data"])
+        if not ctx.removes(component)
+        for place in ctx.component_data(component)
+    ]
+    if not ctx.removes("incus"):
+        what = "the data of a storage pool in Incus"
+        kept += [(what, place) for place in ctx.pool_sources or []]
+    return kept
+
+
+def unsure_places(ctx: Context) -> list[tuple[str, str]]:
+    """The lab roots, while an Incus that stays does not say where its storage pools are."""
+    if ctx.pool_sources is not None or ctx.removes("incus") or not ctx.host.has("incus"):
+        return []
+    if not ctx.host.glob(f"{ctx.names['component_data']['incus'][0]}/*"):
+        return []  # only the client, or a server that was never started: no pool is here
+    what = "a directory where somebody's storage pool may be, which Incus did not say"
+    roots = [ctx.pinka_root, *(str(root["path"]) for root in ctx.kept_lab_roots)]
+    return [(what, root) for root in dict.fromkeys(roots)]
+
+
+def kept_data_refusal(ctx: Context, paths: Sequence[str]) -> str:
+    """Rule (c): why the data of what stays keeps the paths, or "" (deletion_refusal)."""
+    for what, place in all_kept_places(ctx):
+        verb = home_met(ctx.host, paths, place) if ctx.host.exists(place) else ""
+        # What lies inside is not the component's: a directory pinka made for its pool, say.
+        if verb in ("is", "holds"):
+            return f"it {verb} {what} ({place}), which stays"
+    return ""
 
 
 def home_refusal(ctx: Context, paths: Sequence[str], exempt: bool) -> str:
@@ -3115,6 +3499,22 @@ def plan_dropin(ctx: Context, dropin: Mapping[str, Any]) -> list[Item]:  # noqa:
     return [item("dropins", "file", path, "keep", "origin unknown (no install record)")]
 
 
+# The setting pinka turns on that the networks of Docker and of Incus need too.
+FORWARDING = "net.ipv4.ip_forward"
+
+
+def needs_forwarding(ctx: Context) -> str:
+    """The component that stays and whose networks end without IP forwarding, or ""."""
+    return next(
+        (
+            title
+            for component, title in (("docker", "Docker"), ("incus", "Incus"))
+            if ctx.host.has(component) and not ctx.removes(component)
+        ),
+        "",
+    )
+
+
 def plan_dropins(ctx: Context) -> list[Item]:  # noqa: PLR0912 - one kind of file or setting each
     """Drop-in files and edits, and the settings pinka changed, set back."""
     host, names, items = ctx.host, ctx.names, []
@@ -3183,6 +3583,11 @@ def plan_dropins(ctx: Context) -> list[Item]:  # noqa: PLR0912 - one kind of fil
                 )
         elif key.startswith("sysctl:"):
             setting = key[len("sysctl:") :]
+            needed = needs_forwarding(ctx) if setting == FORWARDING and str(before) == "0" else ""
+            if needed:
+                why = f"{needed} and what runs in it need it; {before} before pinka"
+                items.append(item("dropins", "sysctl", setting, "keep", why))
+                continue
             items.append(
                 item(
                     "dropins",
@@ -3211,7 +3616,7 @@ def plan_dropins(ctx: Context) -> list[Item]:  # noqa: PLR0912 - one kind of fil
                 )
     if ctx.usable:
         enabled_before = set(ctx.pre.get("units_enabled") or [])
-        # A component that stays because it holds kept data keeps its units running.
+        # A component that the plan keeps keeps its units running.
         staying = {u for c in ctx.keep_for_data for u in names["component_units"].get(c, [])}
         for unit in names["distribution_units"]:
             if unit in staying:
@@ -3371,8 +3776,7 @@ def plan_paths(ctx: Context) -> list[Item]:  # noqa: PLR0912 - one kind of path 
             data.append((path, what))
     for component in sorted(names["component_data"]):
         if ctx.removes(component):
-            what = f"{component}'s data" + (ctx.incus_note if component == "incus" else "")
-            data += [(p, what) for p in ctx.component_data(component)]
+            data += [(p, f"{component}'s data") for p in ctx.component_data(component)]
     for path, what in data:
         if host.exists(path):
             if ctx.purge:
@@ -3468,11 +3872,14 @@ def warnings_for(ctx: Context, items: Sequence[Item]) -> list[str]:
         found.append(
             "WSL: restart the distribution afterwards (wsl --terminate <distro> on Windows)."
         )
-    if ctx.incus_unread:
-        found.append(
-            f"{ctx.incus_unread}: nothing of it is removed, and its data stays. The plan's entry for "
-            "Incus says what you can do about it."
-        )
+    for name, unread in (("Docker Engine", ctx.docker_unread), ("Incus", ctx.incus_unread)):
+        if unread:
+            root = name == "Incus" and bool(unsure_places(ctx))
+            found.append(
+                f"{unread}: nothing of it is removed, and its data stays"
+                f"{', and so does the lab root, where a storage pool may be' if root else ''}. "
+                f"The plan's entry for {name} says what you can do about it."
+            )
     if ctx.kept_refused:
         found.append(
             f"Uninstall ignores the note of the kept accounts: {ctx.kept_refused}. Check it: "
@@ -3545,6 +3952,7 @@ def build_plan(ctx: Context) -> dict[str, Any]:
         "backup": backup,
         "to_remove": sum(1 for i in items if changes_something(i)),
         "keep_for_data": ctx.keep_for_data,
+        "kept_data": all_kept_places(ctx),
         "opt_existed": ctx.opt_existed,
         "kept_dir": ctx.names["keep_dir"],
         "backup_access": backup_access(ctx, items),
@@ -4406,7 +4814,11 @@ def reload_after(ctx: Context, reload: str) -> tuple[bool, str]:
     elif reload == "journald":
         host.run(["systemctl", "restart", "systemd-journald"])
     elif reload == "sysctl":
+        # It sets what the host's other files say: not to off below what stays and needs it.
+        on = needs_forwarding(ctx) and host.run(["sysctl", "-n", FORWARDING])[1].strip() == "1"
         host.run(["sysctl", "--system"])
+        if on:
+            host.run(["sysctl", "-w", f"{FORWARDING}=1"])
     elif reload == "ldconfig":
         host.run(["ldconfig"])
     elif reload == "daemon-reload":
@@ -4800,7 +5212,7 @@ APPLIERS: dict[str, Callable[[Context, Item], tuple[str, str]]] = {
     "stop": apply_stop,
     "unit": apply_unit,
     "container": lambda ctx, it: outcome(
-        ctx.host, ["docker", "rm", "--force", "--volumes", it["name"]]
+        ctx.host, ["docker", "rm", "--force", "--volumes", str(it["object"])]
     ),
     "network": lambda ctx, it: (
         apply_incus(ctx, it)
@@ -5250,6 +5662,7 @@ def run_module(
             },
         )
         ctx.keep_for_data = dict(plan.get("keep_for_data") or {})
+        ctx.kept_data = list(plan.get("kept_data") or [])
         accounts = [i for i in plan["items"] if i.get("kind") == "account"]
         earlier = [r for r in params.get("results") or [] if isinstance(r, Mapping)]
         # A service account's home may go only once its account went (none before
